@@ -3,7 +3,8 @@
     "What Spoolwarden says about its releases. This file is the only source; the website holds a copy made by a script.",
     "A row is one fact. Its key is id plus from. 'from' and 'until' are both releases in which the row is true: 'until' is the last of them, and an empty 'until' means still true. Versions compare as numbers. At most one row per id is true for any release.",
     "'checked_for' is the release the row was last compared with. No copy is made of a row that was not checked for the release being built.",
-    "'proof' names files looked up in that release's tag or candidate: 'has' and 'lacks' are text the file holds or does not hold, 'only_here' is a name no other Hub program file uses. What is packed is proved by the packing step, an event by the place that raises it. 'result' says what the proof shows, 'test_result' what a test run gave. Code, tests and release are three different things."
+    "'proof' names files looked up in that release's tag or candidate: 'has' and 'lacks' are text the file holds or does not hold, 'only_here' is a name no other Hub program file uses. What is packed is proved by the packing step, an event by the place that raises it. 'result' says what the proof shows, 'test_result' what a test run gave. Code, tests and release are three different things.",
+    "'places' of the Hub name a guide and its heading, or a file and text in it; they are looked up in the files here, so the guides carry no marks. 'no_claim' lists the documents that state nothing of this kind, each with the reason; a file name may be a pattern. Every document is in one of the two."
   ],
   "states": {
     "released": "In the release and offered.",
@@ -24,7 +25,88 @@
     "qualification-open": "experimental",
     "deferred": "deferred"
   },
-  "no_claim": [],
+  "no_claim": [
+    {
+      "file": "release-notes/v0.[4-7]*.md",
+      "reason": "A past release: says what that release brought."
+    },
+    {
+      "file": "release-notes/v0.8.[01].md",
+      "reason": "A past release: says what that release brought."
+    },
+    {
+      "file": "release-notes/next.md",
+      "reason": "Draft of the next release; read for 0.9.0."
+    },
+    {
+      "file": "THIRD-PARTY.md",
+      "reason": "Licence notices of other authors."
+    },
+    {
+      "file": "services/vision/THIRD-PARTY.md",
+      "reason": "Licence notices of other authors."
+    },
+    {
+      "file": "docs/going-back-to-spoolman.md",
+      "reason": "About the earlier inventory program; retired with the old code, no row."
+    },
+    {
+      "file": "docs/update-from-spoolman.md",
+      "reason": "About the earlier inventory program; retired with the old code, no row."
+    },
+    {
+      "file": "docs/architecture/EXTENSIBILITY_FRAMEWORKS.md",
+      "reason": "For contributors: how to extend the program."
+    },
+    {
+      "file": "docs/architecture/MAINTAINABILITY_STANDARDS.md",
+      "reason": "Rules for contributors."
+    },
+    {
+      "file": "docs/architecture/REFACTOR_LOG.md",
+      "reason": "A log for contributors."
+    },
+    {
+      "file": "docs/architecture/VISION_REPOSITORY_MOVE.md",
+      "reason": "A record of a source move."
+    },
+    {
+      "file": "docs/architecture/printer-maintenance-ownership.md",
+      "reason": "Which part of the program owns what."
+    },
+    {
+      "file": "docs/architecture/datastore-mode.md",
+      "reason": "Not in 0.8.2; read for 0.9.0."
+    },
+    {
+      "file": "docs/print-management-multisite-adr.md",
+      "reason": "A design record; it offers nothing."
+    },
+    {
+      "file": "docs/diagrams/0[0-9]-*.html",
+      "reason": "Drawings of how the parts connect; what is offered stands in the rows."
+    },
+    {
+      "file": "docs/diagrams/1[0-3]-*.html",
+      "reason": "Drawings of how the parts connect; what is offered stands in the rows."
+    },
+    {
+      "file": "docs/diagrams/index.html",
+      "reason": "The list of the drawings."
+    },
+    {
+      "file": "station/panel/BENCH-14.md",
+      "reason": "A test plan for the panel."
+    },
+    {
+      "file": "tokens/README.md",
+      "reason": "For contributors: the design tokens."
+    },
+    {
+      "file": "tokens/ADJUSTMENTS.md",
+      "reason": "For contributors: colour changes."
+    }
+  ],
   "claims": [
     {
       "id": "sample-data",
@@ -60,6 +142,11 @@
         {
           "repo": "site",
           "file": "features/filament-inventory.html"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
         }
       ],
       "date": "2026-12-27"
@@ -114,6 +201,26 @@
         {
           "repo": "site",
           "file": "index.html"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Supported printers"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Prusa CORE One L"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Hardware and deployment"
         }
       ],
       "date": "2026-12-27"
@@ -193,6 +300,11 @@
         {
           "repo": "site",
           "file": "compatibility/index.html"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/print-management-webhooks.md",
+          "heading": "Print Management Scoped Webhooks"
         }
       ],
       "date": "2026-12-27"
@@ -354,6 +466,26 @@
           "file": "docs/images/spoolwarden-architecture-dark.svg",
           "has": "Windows &amp; Linux companion",
           "lacks": "macOS"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Pair your PC"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Slicer Sync on Linux"
+        },
+        {
+          "repo": "hub",
+          "file": "pc-sync/README.md",
+          "heading": "Slicer Sync"
+        },
+        {
+          "repo": "hub",
+          "file": "release-notes/v0.8.2.md",
+          "heading": "Spoolwarden 0.8.2"
         }
       ],
       "date": "2026-12-27"
@@ -421,6 +553,1084 @@
         {
           "repo": "site",
           "file": "index.html"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Supported printers"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Hardware and deployment"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "hub-platform",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "The Hub runs on Ubuntu 24.04 or newer; there is no Hub for Windows.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The computer the Hub is installed on.",
+      "proof": [
+        {
+          "file": "install/install.sh",
+          "has": "die \"Ubuntu 24.04 or newer is required"
+        }
+      ],
+      "result": "The installer refuses other systems.",
+      "test_result": "not run for this row",
+      "limit": "Other Linux systems are refused. Ubuntu inside WSL on a Windows PC works as Ubuntu, with WSL's network limits.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-server.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-server.md",
+          "heading": "Running the Hub in WSL"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "What you need"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "android-app",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "The Android app needs Android 10 or newer.",
+      "platforms": [
+        "Android"
+      ],
+      "scope": "The phone app.",
+      "proof": [
+        {
+          "file": "android/app/build.gradle.kts",
+          "has": "minSdk = 29"
+        }
+      ],
+      "result": "The app is built for Android 10 (API 29) and newer.",
+      "test_result": "not run for this row",
+      "limit": "",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "The phone app"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-android-app.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "What you need"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "iphone-web-app",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "There is no iPhone app; an iPhone uses the web app in its browser.",
+      "platforms": [
+        "Web"
+      ],
+      "scope": "iPhone and iPad.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/web/__main__.py"
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "lacks": ".ipa"
+        }
+      ],
+      "result": "The release builds no iPhone app.",
+      "test_result": "not run for this row",
+      "limit": "Not confirmed on a physical iPhone. Away from home it needs web access set up.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "The phone app"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-iphone-web-app.md",
+          "heading": "Use the web app on an iPhone"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "slicers",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Slicer Sync installs presets for Bambu Studio and Orca Slicer; PrusaSlicer and SuperSlicer presets are installed by a command you run.",
+      "platforms": [
+        "Windows",
+        "Linux"
+      ],
+      "scope": "Slicer presets built by the Hub.",
+      "proof": [
+        {
+          "file": "pc-sync/sw_sync/studio.py"
+        },
+        {
+          "file": "pc-sync/sw_sync/orca_opc.py"
+        },
+        {
+          "file": "pc-sync/sw_sync/superslicer.py"
+        }
+      ],
+      "result": "Each slicer has its part in the desktop client.",
+      "test_result": "not run for this row",
+      "limit": "PrusaSlicer and SuperSlicer are not installed automatically.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What it does"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Slicer presets in Bambu Studio"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Slicer presets in Orca Slicer"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "PrusaSlicer and SuperSlicer"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "klipper",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Klipper printers work through Moonraker.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Klipper printers.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/bridge/klipper/moonraker.py"
+        },
+        {
+          "file": "server/spoolwarden/bridge/klipper/usage.py"
+        }
+      ],
+      "result": "The Moonraker link is part of the Hub.",
+      "test_result": "not run for this row",
+      "limit": "What works depends on the printer's Moonraker setup; recorded filament use cannot be undone in the Hub.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Supported printers"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/klipper.md",
+          "heading": "Klipper printers"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "klipper-pack",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "The printer pack for Klipper printers is a release download; the Hub works without it.",
+      "platforms": [
+        "Klipper printer"
+      ],
+      "scope": "The optional add-on on the printer.",
+      "proof": [
+        {
+          "file": ".github/workflows/release.yml",
+          "has": "spoolwarden-printer-pack.zip"
+        }
+      ],
+      "result": "The release attaches the pack.",
+      "test_result": "not run for this row",
+      "limit": "",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "printer-pack/README.md",
+          "heading": "Spoolwarden printer pack (Klipper)"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/klipper.md",
+          "heading": "The Klipper add-on (optional, runs on the printer)"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "bambu-models",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Every Bambu Lab model in the printer data file is supported.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Bambu Lab printers and their AMS units.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/bridge/bambu_hardware.xml"
+        }
+      ],
+      "result": "The models are listed in the data file.",
+      "test_result": "not run for this row",
+      "limit": "Some printers accept commands only in LAN Only mode with Developer Mode on. Slot mapping is tested on fewer models (row bambu-tested).",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Supported printers"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Bambu Lab printers"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/android-app.md",
+          "heading": "2. Set up a printer"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-server.md",
+          "heading": "What you need"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "weigh-station",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "The Weigh Station needs a DYMO M10 USB scale and a PN532 tag reader.",
+      "platforms": [
+        "Weigh Station"
+      ],
+      "scope": "The optional Weigh Station.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/station/__init__.py",
+          "has": "DYMO M10"
+        },
+        {
+          "file": "server/spoolwarden/station/nfc.py",
+          "has": "PN532"
+        }
+      ],
+      "result": "The service reads these two devices.",
+      "test_result": "not run for this row",
+      "limit": "The hardware is bought or built by you.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Features"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Weigh Station"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "weigh-panel-wifi",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "experimental",
+      "sentence": "The Weigh Station panel can use Wi-Fi; this is not confirmed on a real panel.",
+      "platforms": [
+        "Weigh Station"
+      ],
+      "scope": "The button panel, firmware 14.",
+      "proof": [
+        {
+          "file": "station/panel/firmware/VERSION",
+          "has": "14"
+        },
+        {
+          "file": "server/spoolwarden/cli/cmd_station.py",
+          "has": "panel-wifi"
+        }
+      ],
+      "result": "Built and shipped; no physical test.",
+      "test_result": "not run for this row",
+      "limit": "Wi-Fi was tested on the host only; USB remains an alternative.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "station/PANEL.md",
+          "heading": "The panel over Wi-Fi"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Hardware and deployment"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "tag-reader",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "A Tag Reader is a small ESP32-C3 box that loads a spool into a printer slot by its NFC tag.",
+      "platforms": [
+        "Tag Reader"
+      ],
+      "scope": "The optional Tag Reader.",
+      "proof": [
+        {
+          "file": "tools/make_release.sh",
+          "has": "reader/firmware/printer-station.bin"
+        }
+      ],
+      "result": "The release carries its firmware.",
+      "test_result": "not run for this row",
+      "limit": "The box is built by you.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Tag Reader"
+        },
+        {
+          "repo": "hub",
+          "file": "reader/README.md",
+          "heading": "Spoolwarden Printer Station (ESP32-C3)"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "home-assistant",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "The Hub pairs with a Home Assistant integration, read-only unless control is added.",
+      "platforms": [
+        "Home Assistant"
+      ],
+      "scope": "The Hub's side of the pairing.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/cmd_devices.py",
+          "has": "--home-assistant"
+        }
+      ],
+      "result": "The pairing command is in the Hub.",
+      "test_result": "not run for this row",
+      "limit": "The integration is installed from its own repository and is not part of this release.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Home Assistant"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "web-remote",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "The Claude connector and access away from home are off until you set them up with an https address.",
+      "platforms": [
+        "Web"
+      ],
+      "scope": "Web access and remote access.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/web/mcp_tools.py"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "has": "install/remote/"
+        }
+      ],
+      "result": "The connector and the remote setup are packed.",
+      "test_result": "not run for this row",
+      "limit": "A public name needs your own domain and open ports 443 and 80.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Claude connector and web app"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Remote access"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "label-reader-cloud",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Cloud label reading is off until you turn it on and needs your own Anthropic API key.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The Label Reader's cloud engine.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/plugins/ai_intake/plugin.py"
+        }
+      ],
+      "result": "A separate Feature of the Hub.",
+      "test_result": "not run for this row",
+      "limit": "Manual entry works without it.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/install-server.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Features"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "label-reader-local",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Label reading on your own computer needs a separate reader program, downloaded from its own release.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The Label Reader on this Hub.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/local_intake_install.py",
+          "has": "spoolwarden-vision"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "lacks": "services/vision"
+        }
+      ],
+      "result": "The release does not pack the reader.",
+      "test_result": "not run for this row",
+      "limit": "The reader is not part of the Hub's release.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Label Reader: On this Hub"
+        },
+        {
+          "repo": "hub",
+          "file": "services/vision/README.md",
+          "heading": "Spoolwarden Vision"
+        },
+        {
+          "repo": "hub",
+          "file": "services/vision/docs/api-contract.md",
+          "heading": "Spoolwarden Vision HTTP API, v1"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "enterprise",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Several users with sign-in, roles and an audit log come with the optional Enterprise Feature.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The Enterprise Feature.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/enterprise/scim.py"
+        },
+        {
+          "file": "server/spoolwarden/enterprise/store/cluster.py",
+          "has": "\"postgresql-16\""
+        }
+      ],
+      "result": "The Feature is part of the Hub.",
+      "test_result": "not run for this row",
+      "limit": "It adds a PostgreSQL database on the Hub computer.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Security-minded, without being obnoxious"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "What it adds"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/enterprise-reviewer-packet.md",
+          "heading": "Spoolwarden Enterprise: security reviewer packet"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/hub-manual.md",
+          "heading": "13. Enterprise"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Current Enterprise authentication controls"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/diagrams/14-enterprise.html",
+          "has": "PostgreSQL 16/18"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "print-management",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Print Management needs Enterprise, and what it can do depends on the printer.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The Print Management plugin.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/plugins/print_management/gateway/listener.py"
+        }
+      ],
+      "result": "In the Hub; no run on a printer is claimed.",
+      "test_result": "not run for this row",
+      "limit": "Tests with software or simulated printers are not a test on a printer.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Features"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Hardware and deployment"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/print-management-release-runbook.md",
+          "heading": "Print Management"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "compatible-api",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Port 7912 speaks part of the Spoolman API, without sign-in, to registered printers and listed clients only.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The compatible inventory API.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/native_inventory_service.py",
+          "has": "on the 7912 listener"
+        },
+        {
+          "file": "server/spoolwarden/inventory_api_clients.py"
+        }
+      ],
+      "result": "The listener is part of the Hub.",
+      "test_result": "not run for this row",
+      "limit": "Only part of the Spoolman API.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/compatible-inventory-api.md",
+          "heading": "Spoolman-compatible API"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Who can reach the Hub"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "backups",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "The Hub backs up every night and keeps 14 days unless you change it.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The backup Feature.",
+      "proof": [
+        {
+          "file": "install/backup.sh",
+          "has": "KEEP=14"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "has": "install/backup.sh"
+        }
+      ],
+      "result": "The nightly job is packed.",
+      "test_result": "not run for this row",
+      "limit": "The copies stay on the Hub computer unless you download them.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Backups and restore (v0.5.0)"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Where your data lives"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/workshop-operations.md",
+          "heading": "Backups"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "updates",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Updates come from signed releases; installing them automatically is off until you turn it on.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Updates of the Hub.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/release.py",
+          "has": "PUBKEY"
+        }
+      ],
+      "result": "A release is checked against the key before it is used.",
+      "test_result": "not run for this row",
+      "limit": "",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Updates and rollback"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Update"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Always on"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "alerts",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "The Hub page and the apps show alerts; with the app closed, a phone is told only when its notifications are set up.",
+      "platforms": [
+        "Hub",
+        "Android",
+        "Web"
+      ],
+      "scope": "Alerts.",
+      "proof": [
+        {
+          "file": "android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/AlertsService.kt"
+        }
+      ],
+      "result": "The Android app has its own alert service.",
+      "test_result": "not run for this row",
+      "limit": "The web app needs Web Push, which is off by default. The Android app asks the Hub only where the phone reaches it.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "The phone app"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Alerts"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/android-app.md",
+          "heading": "4. Alerts"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-iphone-web-app.md",
+          "heading": "Alerts"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "environment",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Storage observations and drying history are an optional Feature.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Environment monitoring.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/plugins/environment_monitoring/__init__.py"
+        }
+      ],
+      "result": "The Feature is part of the Hub.",
+      "test_result": "not run for this row",
+      "limit": "It keeps what is entered or reported to it; it does not dry or control anything.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Features"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/workshop-operations.md",
+          "heading": "Storage environment"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "licence",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "Spoolwarden is free software under the GPL-3.0, for home and business use.",
+      "platforms": [
+        "Hub",
+        "Android",
+        "Windows",
+        "Linux"
+      ],
+      "scope": "The licence.",
+      "proof": [
+        {
+          "file": "LICENSE",
+          "has": "Version 3, 29 June 2007"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "has": "cp LICENSE THIRD-PARTY.md"
+        }
+      ],
+      "result": "The licence travels with every release.",
+      "test_result": "not run for this row",
+      "limit": "Parts of other authors keep their own licences (THIRD-PARTY.md).",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Spoolwarden"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Security-minded, without being obnoxious"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "import-ways",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "Another inventory comes in by restoring a whole Hub, by importing a CSV list, or with two snapshot tools from the source.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Bringing an existing inventory in.",
+      "proof": [
+        {
+          "file": "install/install.sh",
+          "has": "--restore"
+        },
+        {
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "Import spools or locations from CSV"
+        },
+        {
+          "file": "tools/capture-inventory.py"
+        },
+        {
+          "file": "tools/import-inventory.py"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "lacks": "import-inventory.py"
+        }
+      ],
+      "result": "The command and the restore are in the release; the tools are in the source only.",
+      "test_result": "not run for this row",
+      "limit": "A restore takes only a Spoolwarden backup. The snapshot tools are not part of an installed release and do not put the database they make into a running Hub.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Bringing in another inventory"
+        },
+        {
+          "repo": "hub",
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "Import spools or locations from CSV"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "orca-spool-sync",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "limited",
+      "sentence": "The Spool Sync plugin for OrcaSlicer is in the source, not a release download.",
+      "platforms": [
+        "Windows"
+      ],
+      "scope": "The OrcaSlicer plugin for Klipper printers.",
+      "proof": [
+        {
+          "file": "integrations/orca-spool-sync/spool_sync.py"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "lacks": "orca-spool-sync"
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "lacks": "orca-spool-sync"
+        }
+      ],
+      "result": "Copied by hand from the source.",
+      "test_result": "not run for this row",
+      "limit": "It needs an OrcaSlicer build with the preset plugin API.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "integrations/orca-spool-sync/README.md",
+          "heading": "Spool Sync (OrcaSlicer plugin)"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/klipper.md",
+          "heading": "Slicer presets"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "orca-agent",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "built-not-qualified",
+      "sentence": "The OrcaSlicer printer agent is in the source only and is not part of a release.",
+      "platforms": [
+        "Windows",
+        "Linux"
+      ],
+      "scope": "The printer agent for Print Management.",
+      "proof": [
+        {
+          "file": "clients/orca-spoolwarden-agent/orca_spoolwarden_agent/agent.py"
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "lacks": "orca-spoolwarden-agent"
+        }
+      ],
+      "result": "No release step builds it.",
+      "test_result": "not run for this row",
+      "limit": "Not offered to users.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "clients/orca-spoolwarden-agent/README.md",
+          "heading": "Orca Spoolwarden Agent (`orca-spoolwarden-agent`)"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "filament-catalog",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "released",
+      "sentence": "The Filament Catalog is downloaded only when you ask for it or turn on its daily check.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The catalogue of filament specifications.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/library.py"
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "has": "library.tar.gz"
+        }
+      ],
+      "result": "The catalogue is a separate release download.",
+      "test_result": "not run for this row",
+      "limit": "Nothing needs it.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "The Filament Catalog"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Filament Catalog updates"
         }
       ],
       "date": "2026-12-27"

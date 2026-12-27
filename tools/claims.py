@@ -11,6 +11,7 @@ their tests must be green as well. Every other row is read by a person.
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 import subprocess
@@ -21,7 +22,7 @@ CLAIMS = ROOT / "docs" / "claims.json"  # the only source of the claims
 NEEDED = ("id", "from", "until", "checked_for", "state", "sentence", "platforms", "scope", "proof", "result",
           "test_result", "limit", "wording", "places", "date")  # the fields every row has
 PROOF_KEYS = {"file", "has", "lacks", "only_here"}  # what a proof may say
-PLACE_KEYS = {"repo", "file", "has", "lacks"}  # what a place may say
+PLACE_KEYS = {"repo", "file", "has", "lacks", "heading"}  # what a place may say
 
 
 def version(text: str) -> tuple[int, int, int]:
@@ -55,6 +56,8 @@ def shape(data: dict) -> list[str]:
         for kind, keys in (("proof", PROOF_KEYS), ("places", PLACE_KEYS)):
             wrong += [f"{name}: {kind} entry without a file or with an unknown key: {entry}" for entry in row[kind]
                       if "file" not in entry or set(entry) - keys]
+        wrong += [f"{name}: the place {entry['file']} names no heading and no text" for entry in row["places"]
+                  if entry.get("repo") == "hub" and not {"heading", "has", "lacks"} & set(entry)]
         if row["state"] not in data["states"]:
             wrong.append(f"{name}: unknown state {row['state']}")
         if row["until"] and version(row["until"]) < version(row["from"]):
@@ -116,15 +119,37 @@ def proofs(rows: list[dict], ref: str | None, root: Path = ROOT) -> list[str]:
     return wrong
 
 
+def headings(text: str) -> set[str]:
+    """The headings of a guide; a '#' line inside a code block is not one."""
+    found, fenced = set(), False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and line.startswith("#"):
+            found.add(line.lstrip("#").strip())
+    return found
+
+
 def places(rows: list[dict], root: Path = ROOT) -> list[str]:
-    """Places of the rows in this repository (pictures) that do not say what the row says."""
+    """Places of the rows in this repository that are not there or do not say what the row says."""
     wrong = []
     for row in rows:
         for place in (p for p in row["places"] if p["repo"] == "hub"):
             text = _text(root, None, place["file"])
-            if text is None or place.get("has", "") not in text or ("lacks" in place and place["lacks"] in text):
+            if text is None:
+                wrong.append(f"{row['id']}: {place['file']} is not there")
+            elif "heading" in place and place["heading"] not in headings(text):
+                wrong.append(f"{row['id']}: {place['file']} has no heading {place['heading']!r}")
+            elif place.get("has", "") not in text or ("lacks" in place and place["lacks"] in text):
                 wrong.append(f"{row['id']}: {place['file']} does not say what the row says")
     return wrong
+
+
+def unlisted(data: dict, documents: list[str]) -> list[str]:
+    """The documents that are neither the place of a row nor listed as making no claim."""
+    placed = {p["file"] for row in data["claims"] for p in row["places"] if p["repo"] == "hub"}
+    return [name for name in documents if name not in placed
+            and not any(fnmatchcase(name, entry["file"]) for entry in data["no_claim"])]
 
 
 def check(data: dict, release: str, ref: str | None = None, require_history: bool = False,

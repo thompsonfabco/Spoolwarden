@@ -15,6 +15,10 @@ _SPEC = importlib.util.spec_from_file_location("sw_claims_tool", ROOT / "tools" 
 claims = importlib.util.module_from_spec(_SPEC)  # the tool, loaded from its file
 _SPEC.loader.exec_module(claims)
 DATA = json.loads(claims.CLAIMS.read_text(encoding="utf-8"))  # the list as committed
+DOCUMENTS = ("*.md", "docs/*.md", "docs/architecture/*.md", "docs/diagrams/*.html", "release-notes/*.md",
+             "pc-sync/README.md", "reader/README.md", "printer-pack/README.md", "station/*.md", "station/panel/*.md",
+             "integrations/*/README.md", "clients/*/README.md", "services/vision/*.md", "services/vision/docs/*.md",
+             "tokens/*.md", "server/spoolwarden/cli/help_text.py")  # guides, papers, release notes and command help
 RELEASES = sorted({row["checked_for"] for row in DATA["claims"]}, key=claims.version)  # releases rows were read for
 
 
@@ -40,13 +44,35 @@ def test_the_hubs_own_places_say_what_the_rows_say():
     assert claims.places(claims.rows_for(DATA, spoolwarden.__version__)) == []
 
 
+def test_every_document_has_a_row_or_is_listed_as_no_claim():
+    found = sorted({p.relative_to(ROOT).as_posix() for pattern in DOCUMENTS for p in ROOT.glob(pattern)})
+    found = [name for name in found if name not in ("AGENTS.md", "CLAUDE.md")]  # instructions for helpers, not guides
+    assert "docs/user-guide.md" in found
+    assert claims.unlisted(DATA, found) == []
+    assert claims.unlisted(DATA, ["docs/a-new-guide.md"]) == ["docs/a-new-guide.md"]
+
+
+@pytest.mark.parametrize("place", [{"file": "docs/no-such-guide.md", "heading": "Alerts"},
+                                   {"file": "docs/user-guide.md", "heading": "No such heading"},
+                                   {"file": "docs/user-guide.md", "has": "no such text in the guide"}])
+def test_a_wrong_place_is_named(place):
+    row = copy.deepcopy(DATA["claims"][0])
+    row["places"] = [dict(place, repo="hub")]
+    assert claims.places([row])
+
+
+def test_a_comment_in_a_code_block_is_no_heading():
+    assert claims.headings("# Title\n```\n# not one\n```\n## Next\n") == {"Title", "Next"}
+
+
 def test_sample_data_row_agrees_with_the_demo_lock_of_this_version():
     row, = (row for row in claims.rows_for(DATA, spoolwarden.__version__) if row["id"] == "sample-data")
     assert demo.MOUNTABLE is (row["state"] == "released")
 
 
 @pytest.mark.parametrize("change", [{"proof": []}, {"proof": [{"file": "README.md", "hsa": "text"}]},
-                                    {"proof": [{"has": "text"}]}, {"places": [{"repo": "hub", "file": "a", "lack": "b"}]}])
+                                    {"proof": [{"has": "text"}]}, {"places": [{"repo": "hub", "file": "a", "lack": "b"}]},
+                                    {"places": [{"repo": "hub", "file": "a"}]}])
 def test_a_row_that_proves_nothing_is_refused(change):
     data = copy.deepcopy(DATA)
     data["claims"][0].update(change)

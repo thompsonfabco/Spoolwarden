@@ -1748,6 +1748,19 @@ What this does not cover:
   you made to them meanwhile, and that change can then no longer be undone.
 - **Large saves.** While the Hub writes the history of several hundred spools, another save waits some seconds for its answer.
 
+## Bringing in another inventory
+
+There are three ways to bring an inventory you already have into the Hub:
+
+- **A whole Hub.** Restore the backup of the other Hub: [Backups and restore](#backups-and-restore-v050). It takes a
+  Spoolwarden backup only.
+- **A spool list.** Import spools or locations from a CSV file on the Hub page, or with
+  `sudo spoolwarden import spools <file>`: [Importing a spool list twice](#importing-a-spool-list-twice).
+- **Two snapshot tools.** `tools/capture-inventory.py` saves an inventory to a file and `tools/import-inventory.py`
+  makes a new inventory database from that file. They are in the program's source, not in an installed release, and
+  they do not put that database into a running Hub:
+  [Offline inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#offline-inventory-migration).
+
 ## Importing a spool list twice
 
 The Hub knows a spool list by what is in the file. It does not matter whether the import was started on the Hub page, with
