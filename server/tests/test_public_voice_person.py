@@ -7,9 +7,9 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 import enterprise_seal
-from spoolwarden import config, mcp_tools, station_client
+from spoolwarden import config, station_client
 from spoolwarden.enterprise import policy, rbac, sessions, users
-from spoolwarden.web import slots
+from spoolwarden.web import mcp_tools, slots
 from spoolwarden.web.intake import IntakeApp
 from test_r88_voice_routes import StubStation
 from test_w01_save_records_r2_pg import (PASSWORD, PUBLIC, _unit_api, client, connection, hub, pg,  # noqa: F401
