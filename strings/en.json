@@ -1093,7 +1093,7 @@
   "devices_col_paired": "Paired",
   "devices_col_status": "Status",
   "devices_empty": "Nothing paired yet. Pair a phone to add spools from it.",
-  "devices_last_intake": "{time} (last intake)",
+  "devices_last_intake": "{time} (last check-in)",
   "devices_link_station": "Link a Weigh Station",
   "devices_link_sync": "Link Slicer Sync",
   "devices_meta_paired": {

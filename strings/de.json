@@ -1093,7 +1093,7 @@
   "devices_col_paired": "Gekoppelt",
   "devices_col_status": "Status",
   "devices_empty": "Noch nichts gekoppelt. Koppeln Sie ein Telefon, um darüber Spulen hinzuzufügen.",
-  "devices_last_intake": "{time} (letzte Erfassung)",
+  "devices_last_intake": "{time} (letzte Meldung)",
   "devices_link_station": "Wiegestation verknüpfen",
   "devices_link_sync": "Slicer Sync verknüpfen",
   "devices_meta_paired": {

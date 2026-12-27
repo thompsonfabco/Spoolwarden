@@ -1282,7 +1282,7 @@
     <string name="devices_col_status">Status</string>
     <string name="devices_empty">Nothing paired yet. Pair a phone to add spools from it.</string>
     <!-- 1=time -->
-    <string name="devices_last_intake">%1$s (last intake)</string>
+    <string name="devices_last_intake">%1$s (last check-in)</string>
     <string name="devices_link_station">Link a Weigh Station</string>
     <string name="devices_link_sync">Link Slicer Sync</string>
     <!-- 1=count -->

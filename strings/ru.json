@@ -1113,7 +1113,7 @@
   "devices_col_paired": "Сопряжено",
   "devices_col_status": "Статус",
   "devices_empty": "Пока ничего не сопряжено. Сопрягите телефон, чтобы добавлять с него катушки.",
-  "devices_last_intake": "{time} (последнее добавление)",
+  "devices_last_intake": "{time} (последняя связь)",
   "devices_link_station": "Привязать Весовую станцию",
   "devices_link_sync": "Привязать Slicer Sync",
   "devices_meta_paired": {
