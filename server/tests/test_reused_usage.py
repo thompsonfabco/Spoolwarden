@@ -10,6 +10,7 @@ from test_w01_t03_4 import pg  # noqa: F401  (fixture: the PostgreSQL inventory 
 
 from spoolwarden import intake_history, inventory_api_clients as clients_mod, inventory_meta, moonraker_takeover as takeover
 from spoolwarden import native_inventory_service as nis
+from spoolwarden import inventory_client, reused_usage
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.klipper import manager
 from spoolwarden.bridge.klipper import usage as klipper_usage
@@ -52,6 +53,7 @@ def hub(request, tmp_path, monkeypatch):
     with TestClient(nis.create_app(db, **extra), base_url="http://localhost") as service:
         client = Local(service)
         monkeypatch.setattr(manager, "InventoryClient", lambda url: client)
+        monkeypatch.setattr(inventory_client, "InventoryClient", lambda url: client)
         monkeypatch.setattr(manager.config, "load", lambda: {"inventory_backend": "native"})
         with TestClient(port, base_url=base, client=(PRINTER, 4000)) as own, \
                 TestClient(port, base_url=base, client=(OTHER, 4000)) as other:
@@ -119,24 +121,29 @@ def test_a_number_used_once_is_charged(hub):
     assert use(hub.own).status_code == 200 and left(hub) < 500
 
 
-def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
+def test_a_renamed_printer_keeps_its_spools_at_once_and_after_the_next_round(hub):
+    hub.client.patch("spool/1", {"location": "Voron – T0"})
     tell_port()
-    use(hub.own)
-    at = rows(hub)[0]["ended"]
-    job = {"file": "new.gcode", "status": "completed", "source": "moonraker", "spool_id": 1, "grams": 3.0}
-    klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
-                                    {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
-    assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
+    assert registry.rename(hub.pid, "Trident")
+    assert use(hub.own).status_code == 200
+    tell_port()
+    assert use(hub.own).status_code == 200
+    hub.client.patch("spool/1", {"location": "Trident – T0"})      # loaded under the new name before the next round
+    assert use(hub.own).status_code == 200
 
 
-def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
+def test_a_failed_name_lookup_keeps_the_printers_last_address(hub, monkeypatch):
+    registry.set_address(hub.pid, "voron.local")
+    hub.client.patch("spool/1", {"location": "Voron – T0"})
+    monkeypatch.setattr(reused_usage.socket, "getaddrinfo", lambda *a: [(2, 1, 6, "", (PRINTER, 0))])
     tell_port()
-    use(hub.own)
-    at = rows(hub)[0]["ended"]
-    job = {"file": "new.gcode", "status": "completed", "source": "moonraker", "spool_id": 1, "grams": 3.0}
-    klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
-                                    {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
-    assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
+
+    def fail(*a):
+        raise OSError("no such name")
+
+    monkeypatch.setattr(reused_usage.socket, "getaddrinfo", fail)
+    tell_port()
+    assert use(hub.own).status_code == 200
 
 
 def test_a_printer_with_a_read_and_write_entry_is_refused_too(hub):
@@ -145,3 +152,13 @@ def test_a_printer_with_a_read_and_write_entry_is_refused_too(hub):
         assert use(tool).status_code == 404 and left(hub) == 500
         hub.client.patch("spool/1", {"location": "Voron – T0"})
         assert use(tool).status_code == 200 and left(hub) < 500
+
+
+def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    job = {"file": "new.gcode", "status": "completed", "source": "moonraker", "spool_id": 1, "grams": 3.0}
+    klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
+                                    {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
+    assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}

@@ -10,11 +10,13 @@ import math
 import socket
 import time
 
-from . import spool_reuse
+from . import config, demo, spool_reuse
 from .bridge import registry, status as bstatus
 
 log = logging.getLogger(__name__)      # this module's logger
-KNOWN = "number_reuse"      # setting: {"spools": {number: `registered`}, "places": {printer address: [location prefix]}}
+# setting: {"spools": {number: `registered`}, "places": {printer address: [location prefix]},
+#           "printers": {printer id: {"host": as typed, "addresses": last found, "names": former and present}}}
+KNOWN = "number_reuse"
 REFUSED = "refused_usage"   # setting: the reports the printers' port refused, newest last
 KEEP = 200                  # most refused reports kept
 ERROR = "number_reused"     # `error` of a usage row that was not booked
@@ -46,24 +48,48 @@ def _addresses(host: str, local: set[str]) -> set[str]:
     return found
 
 
-def publish(client, seen: dict, local: set[str]) -> None:
+def publish(client, seen: dict, local: set[str], former: dict[str, str] | None = None) -> None:
     """The Hub's side: write which spool numbers were used before and where each Klipper printer reports from. `seen`
-    holds the answer per (number, `registered`): the logs are read only for a spool not looked at yet."""
+    holds the answer per (number, `registered`): the logs are read only for a spool not looked at yet. A printer keeps
+    its former names (`former`: the one it had just before a rename), as a rename leaves its spools' locations, and
+    its last found addresses while its name cannot be looked up."""
     spools = client.get("spool") or []
     new = [s for s in spools if (s.get("id"), s.get("registered")) not in seen]
     if new:
         reused = spool_reuse.reused_among(new)
         seen.update({(s.get("id"), s.get("registered")): s.get("id") in reused for s in new})
+    before = read(client, KNOWN, {"spools": {}, "places": {}})
+    all_printers = registry.load()
     places: dict[str, list[str]] = {}
-    for p in registry.load().values():
-        if p.family == "klipper" and p.host:
-            for address in sorted(_addresses(p.host, local)):
-                places.setdefault(address, []).append(
-                    bstatus.location(registry.display_name(p), "", family="klipper"))
+    printers: dict[str, dict] = {}
+    for pid, p in all_printers.items():
+        if p.family != "klipper" or not p.host:
+            continue
+        name, was = registry.display_name(p), before.get("printers", {}).get(pid, {})
+        addresses = _addresses(p.host, local) or set(was.get("addresses", ()) if was.get("host") == p.host else ())
+        taken = {registry.display_name(o).casefold() for other, o in all_printers.items() if other != pid}
+        names = [*was.get("names", ()), *([former[pid]] if former and pid in former else ()), name]
+        names = [n for n in dict.fromkeys(names) if n == name or n.casefold() not in taken]
+        printers[pid] = {"host": p.host, "addresses": sorted(addresses), "names": names}
+        for address in sorted(addresses):
+            places.setdefault(address, []).extend(bstatus.location(n, "", family="klipper") for n in names)
     value = {"spools": {str(s["id"]): str(s.get("registered")) for s in spools
-                        if seen.get((s.get("id"), s.get("registered")))}, "places": places}
-    if value != read(client, KNOWN, {"spools": {}, "places": {}}):
+                        if seen.get((s.get("id"), s.get("registered")))}, "places": places, "printers": printers}
+    if value != before:
         client.post(f"setting/{KNOWN}", value)
+
+
+def publish_rename(pid: str, previous: str) -> None:
+    """Tell the printers' port of a Klipper printer's new name at once; the Hub's main service may be stopped."""
+    from .bridge.klipper import usage as kusage
+    from .inventory_backends import NATIVE_URL
+    from .inventory_client import InventoryClient
+    try:
+        if demo.is_on() or config.load().get("inventory_backend") != "native":
+            return
+        publish(InventoryClient(NATIVE_URL), {}, kusage._local_addrs(), {pid: previous})
+    except Exception as exc:  # noqa: BLE001 - the rename stands; the Hub's next round tells the port
+        log.warning("the printers' port cannot be told of a printer's new name (%s)", type(exc).__name__)
 
 
 def read(client, key: str, default):

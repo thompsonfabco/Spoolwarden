@@ -797,8 +797,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         elif (operation == ["setting", "number_reuse"] and method == "POST" and not legacy
                 and not moonraker_only):      # the Hub's own note for the printers' port
             def note(db):       # checked with the store open: an outage is answered as one, whatever was sent
-                if not (isinstance(body, dict) and set(body) == {"spools", "places"}):
-                    raise InventoryError("expected spools and places", 422)
+                if not (isinstance(body, dict) and set(body) == {"spools", "places", "printers"}):
+                    raise InventoryError("expected spools, places and printers", 422)
                 return inventory_meta.put_json(db, reused_usage.KNOWN, body)
             return meta_call(note, write=True)
         elif operation == ["setting", "currency"] and method == "POST":
