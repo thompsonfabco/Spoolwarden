@@ -666,16 +666,23 @@ def _carry_install_marker(old_major: int, new_major: int) -> None:
 @contextlib.contextmanager
 def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[str], None]) -> Any:
     """For pg_upgradecluster: the old cluster has PostgreSQL's own right on pg_logical_emit_message while it is dumped.
-    Taken again when the command fails; on the new cluster bootstrap.sql takes it."""
+    Taken again when the command fails; on the new cluster bootstrap.sql takes it. A database closed to connections
+    (a restore's kept copy) makes the command refuse, so each is open while it runs and closed again after it."""
     from . import cluster
 
     given: list[str] = []      # the databases that got the right here; only these lose it again
+    opened: list[str] = []     # the closed databases opened here, to be closed again
+
+    def close() -> None:
+        cluster.set_connections_allowed(info.port, opened, False, socket_dir=info.socket_dir, run=run_fn)
 
     def allow(allowed: bool) -> None:
         cluster.set_emit_message_public(info.port, allowed, given, socket_dir=info.socket_dir, run=run_fn)
 
     try:
         try:
+            opened.extend(cluster.closed_databases(info.port, socket_dir=info.socket_dir, run=run_fn))
+            cluster.set_connections_allowed(info.port, opened, True, socket_dir=info.socket_dir, run=run_fn)
             allow(True)
         except subprocess.CalledProcessError as exc:
             raise AdminOpError("could not prepare the old cluster for pg_upgradecluster: "
@@ -685,10 +692,15 @@ def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[
         try:
             cluster.ensure_running()
             allow(False)
+            close()
         except (OSError, subprocess.SubprocessError, StoreError) as exc:
             say(f"could not close pg_logical_emit_message on the old cluster again ({exc}); "
                 "run: sudo spoolwarden modules apply")
         raise
+    try:    # the upgraded cluster took the old one's port
+        close()
+    except (OSError, subprocess.SubprocessError) as exc:
+        say(f"could not close to connections again: {', '.join(opened)} ({exc})")
 
 
 def _system_identifier(major: int, data_dir: Any, run_fn: Callable[..., Any]) -> str:

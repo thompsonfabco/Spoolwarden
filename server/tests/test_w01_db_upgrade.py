@@ -2,6 +2,7 @@
 says. No PostgreSQL: the commands and the database are stand-ins."""
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -275,3 +276,28 @@ def test_the_run_after_a_failed_one_starts_the_hub_again(upgrade):
     upgrade.fails = "systemctl is-active"    # what an earlier run stopped is not active
     upgrade.run()
     assert upgrade.at("pg_upgradecluster") < upgrade.at(f"systemctl start {hostlayout.HUB_UNIT}")
+
+
+@pytest.mark.parametrize("fails", ["", "pg_upgradecluster"], ids=["upgraded", "failed"])
+def test_a_closed_database_is_open_for_pg_upgradecluster_and_closed_again(upgrade, fails):
+    upgrade.fails = fails
+    allow = 'psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS '
+    closed = [True]                                  # the kept copy, as PostgreSQL would answer for it
+    during: list[bool] = []                          # whether it was closed while pg_upgradecluster ran
+    ran = upgrade.command
+
+    def command(cmd, **kw):
+        res = ran(cmd, **kw)
+        line = upgrade.steps[-1]
+        if line.startswith(allow):
+            closed[0] = line.endswith("false;")
+        elif line.startswith("pg_upgradecluster"):
+            during.append(closed[0])
+        elif "datallowconn" in line:
+            res.stdout = f"t|postgres\nt|spoolwarden\n{'f' if closed[0] else 't'}|spoolwarden_before_restore\n"
+        return res
+
+    upgrade.command = command
+    with contextlib.suppress(admin_ops.AdminOpError):
+        upgrade.run()
+    assert during == [False] and closed == [True]

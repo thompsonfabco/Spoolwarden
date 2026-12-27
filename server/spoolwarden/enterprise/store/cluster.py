@@ -871,6 +871,30 @@ _EMIT_OPEN_SQL = (    # "t" when PUBLIC may run pg_logical_emit_message in the d
 )
 
 
+def _psql(database: str, sql: str, port: int, socket_dir: Path | str, run: Callable[..., Any] | None) -> str:
+    """Run `sql` in one database of the local cluster as the postgres superuser; its output."""
+    cmd = ["runuser", "-u", "postgres", "--", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1",
+           "-h", Path(socket_dir).as_posix(), "-p", str(int(port)), "-d", database, "-f", "-"]
+    res = _call_run(run, cmd, check=True, capture=True, input_text=sql)
+    return getattr(res, "stdout", "") or ""
+
+
+def closed_databases(port: int, *, socket_dir: Path | str = SOCKET_DIR,
+                     run: Callable[..., Any] | None = None) -> list[str]:
+    """The cluster's databases, templates aside, that take no connections."""
+    rows = _psql("postgres", "SELECT datallowconn, datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n",
+                 port, socket_dir, run)
+    return [name for opens, _, name in (row.partition("|") for row in rows.splitlines()) if name and opens != "t"]
+
+
+def set_connections_allowed(port: int, databases: list[str], allowed: bool, *, socket_dir: Path | str = SOCKET_DIR,
+                            run: Callable[..., Any] | None = None) -> None:
+    for name in databases:
+        quoted = '"' + name.replace('"', '""') + '"'
+        _psql("postgres", f"ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS {'true' if allowed else 'false'};\n",
+              port, socket_dir, run)
+
+
 def set_emit_message_public(port: int, allowed: bool, databases: list[str], *, socket_dir: Path | str = SOCKET_DIR,
                             run: Callable[..., Any] | None = None) -> None:
     """Give PUBLIC its built-in EXECUTE on pg_logical_emit_message back (`allowed`) in every database of the local
@@ -878,10 +902,7 @@ def set_emit_message_public(port: int, allowed: bool, databases: list[str], *, s
     `databases`; or take it again in those `databases` only. A database closed to connections is opened for this and
     closed again. As the postgres superuser."""
     def psql(database: str, sql: str) -> str:
-        cmd = ["runuser", "-u", "postgres", "--", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1",
-               "-h", Path(socket_dir).as_posix(), "-p", str(int(port)), "-d", database, "-f", "-"]
-        res = _call_run(run, cmd, check=True, capture=True, input_text=sql)
-        return getattr(res, "stdout", "") or ""
+        return _psql(database, sql, port, socket_dir, run)
 
     statement = _EMIT_RIGHT_SQL % (("GRANT", "TO") if allowed else ("REVOKE", "FROM"))
     rows = psql("postgres", "SELECT datallowconn, datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n")
