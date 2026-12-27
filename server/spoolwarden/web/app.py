@@ -149,7 +149,12 @@ def _oauth_guard(app, store: auth.Store):
             elif silences and not started:
                 words = str(silences[0])
                 if "sudo " in words:    # the Hub's cure is for its administrator; these routes answer anyone
-                    words = "The Hub refuses this web unit; its administrator finds why in the Hub's log."
+                    if silences[0].http == 403:
+                        words = "The Hub refuses this web unit; its administrator finds why in the Hub's log."
+                    else:    # a 503 has its cause apart from the command: the database, say
+                        said = str((silences[0].body or {}).get("message") or "")
+                        words = said if said and "sudo " not in said else (
+                            "The Hub cannot answer now; its administrator finds why in the Hub's log.")
                 response = JSONResponse({"error": silences[0].code or "hub_unreachable", "message": words},
                                         silences[0].http or 503,
                                         headers={"Cache-Control": "no-store"})

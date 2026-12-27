@@ -90,3 +90,30 @@ def test_the_connector_is_not_told_the_command_and_no_traceback_is_logged(env, k
     assert response.status_code == 403, response.text
     assert "sudo" not in response.text
     assert not [r for r in caplog.records if r.exc_info], caplog.text
+
+
+DATABASE = "The database is an older copy than the one this installation last used."  # a 503's cause
+
+
+class _DatabaseRefused:
+    """The Hub's 503 for its database: the cause, and the command that goes with it."""
+
+    def post(self, path, body):
+        raise SlotError(f"{DATABASE} run `sudo spoolwarden datastore verify`", code="datastore_refused", http=503,
+                        body={"message": DATABASE, "action": "run `sudo spoolwarden datastore verify`"})
+
+
+@pytest.mark.parametrize("path,data", [
+    ("token", {"grant_type": "refresh_token", "refresh_token": "r", "client_id": "c"}),
+    ("authorize", {"client_id": "c", "response_type": "code", "code_challenge": "x" * 43,
+                   "code_challenge_method": "S256"}),
+])
+def test_a_hub_503_keeps_its_cause_without_the_command(env, kit, monkeypatch, path, data):
+    monkeypatch.setattr(auth.moved_store, "in_database", lambda code: code == "C29")
+    store = auth.Store(web_app.oauth_file(), kit=_DatabaseRefused())
+    app = web_app.build_app(config.load(), sm=InventoryClient("http://127.0.0.1:9"), store=store,
+                            lockout=auth.Lockout(), kit_api=kit)
+    with TestClient(app, base_url=ORIGIN, client=HOME, raise_server_exceptions=False) as client:
+        response = client.post("/" + path, data=data)
+    assert response.status_code == 503, response.text
+    assert response.json() == {"error": "datastore_refused", "message": DATABASE}
