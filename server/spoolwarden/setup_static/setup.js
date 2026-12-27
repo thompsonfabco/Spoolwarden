@@ -189,7 +189,7 @@ function refresh(at, sent) {
     }
     if (shellView) shellView.paint(false);
     document.dispatchEvent(new CustomEvent("sw:state-ready"));
-    if (nextState.apply.running) followApply();
+    if (nextState.apply.running) followApply(); else hubJobs().recall(nextState.apply);
   })();
   activeRefresh = run;
   return run;
