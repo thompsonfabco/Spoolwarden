@@ -2,6 +2,7 @@
 after the journal is removed, so an answered write is not rolled back after a power cut."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import closing
 import io
 import json
@@ -23,7 +24,44 @@ from spoolwarden.setup_console.overview_layout import _layout
 from test_w01_t06_5e import _discard_all, _preferences, source  # noqa: F401 - fixture
 
 EXTRA = 3  # what PRAGMA synchronous answers for EXTRA
-TOOL = Path(__file__).resolve().parents[2] / "tools" / "import-inventory.py"  # the standalone import utility
+ROOT = Path(__file__).resolve().parents[2]  # the repository
+TOOL = ROOT / "tools" / "import-inventory.py"  # the standalone import utility
+# Every `sqlite3.connect(` in the product without EXTRA beside it: (file, line as written) -> why it needs none there.
+EXEMPT = {
+    ("install/migrate_preflight.py", 'with closing(sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True, timeout=5)) as con:'): "read-only",
+    ("server/spoolwarden/backup_io.py", 'return sqlite3.connect(f"file:{path}?mode=ro", uri=True)'): "read-only",
+    ("server/spoolwarden/backup_io.py", 'return sqlite3.connect(path)'): "scratch copy",
+    ("server/spoolwarden/backup_source.py", 'with closing(sqlite3.connect(copy)) as dest:'): "private copy",
+    ("server/spoolwarden/backup_source.py", 'with closing(sqlite3.connect("file:" + quote(path) + "?mode=rw", uri=True)) as source:'): "only read",
+    ("server/spoolwarden/enterprise/store/conversion_freeze.py", 'with closing(sqlite3.connect(private)) as db:'): "private copy",
+    ("server/spoolwarden/enterprise/store/conversion_freeze.py", 'with closing(sqlite3.connect(private.as_uri() + "?mode=ro&immutable=1", uri=True)) as old, \\'): "read-only",
+    ("server/spoolwarden/enterprise/store/conversion_freeze.py", 'closing(sqlite3.connect(target)) as new:'): "new file",
+    ("server/spoolwarden/enterprise/store/conversion_recovery.py", 'with closing(sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True)) as db:'): "check only",
+    ("server/spoolwarden/enterprise/store/conversion_replay.py", 'with closing(sqlite3.connect(Path(path).as_uri() + "?" + query, uri=True)) as db:'): "check only",
+    ("server/spoolwarden/enterprise/store/conversion_replay.py", 'with closing(sqlite3.connect(path)) as db:'): "private copy",
+    ("server/spoolwarden/enterprise/store/damaged_discard.py", 'db = sqlite3.connect(path.resolve().as_uri() + ("?mode=rw" if write else "?mode=ro"), uri=True,'): "the removal sets it, tested below",
+    ("server/spoolwarden/enterprise/store/damaged_discard.py", 'db = sqlite3.connect(":memory:", isolation_level=None)'): "in memory",
+    ("server/spoolwarden/enterprise/store/damaged_discard.py", 'with closing(_sqlite(path, write=False)) as db, closing(sqlite3.connect(":memory:")) as copy:'): "in memory",
+    ("server/spoolwarden/enterprise/store/reverse_export_files.py", 'with closing(sqlite3.connect(path)) as db:'): "new file",
+    ("server/spoolwarden/import_adapters/delivery.py", 'sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:'): "read-only",
+    ("server/spoolwarden/import_adapters/devices.py", 'sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:'): "read-only",
+    ("server/spoolwarden/import_adapters/events.py", 'sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:'): "read-only",
+    ("server/spoolwarden/inventory/import_look.py", 'with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:'): "read-only",
+    ("server/spoolwarden/inventory/import_rows.py", 'db = sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)'): "read-only",
+    ("server/spoolwarden/inventory/sqlite_repository.py", 'with closing(sqlite3.connect(self._read_only, uri=True, timeout=2)) as db:'): "read-only",
+    ("server/spoolwarden/inventory/sqlite_repository.py", 'with closing(sqlite3.connect(self._read_write, uri=True, timeout=2)) as db:'): "only reads",
+    ("server/spoolwarden/inventory_database.py", 'db = sqlite3.connect(tmp)'): "new file",
+    ("server/spoolwarden/inventory_meta.py", 'db = sqlite3.connect(tmp)'): "new file",
+    ("server/spoolwarden/inventory_migration.py", 'with closing(sqlite3.connect(flat)) as out:'): "scratch copy",
+    ("server/spoolwarden/inventory_migration.py", 'with closing(sqlite3.connect(f"file:{copy}?mode=ro", uri=True)) as db:'): "read-only",
+    ("server/spoolwarden/inventory_migration.py", 'gate = sqlite3.connect(source.as_uri() + "?mode=rw", uri=True, timeout=5)'): "lock only, writes nothing",
+    ("server/spoolwarden/native_inventory_service.py", 'with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:'): "read-only",
+    ("server/spoolwarden/plugins/print_management/usage_cutover.py", 'with closing(sqlite3.connect(uri, uri=True)) as db:'): "read-only",
+    ("server/spoolwarden/webhooks.py", 'with closing(sqlite3.connect(":memory:")) as expected:'): "in memory",
+    ("tools/import-inventory.py", 'with closing(sqlite3.connect(uri, uri=True)) as db:'): "read-only",
+    ("tools/inventory-snapshot.py", 'return sqlite3.connect(path.resolve().as_uri() + "?mode=" + mode, uri=True)'): "restore sets it, tested below",
+    ("tools/inventory-snapshot.py", 'with closing(open_existing(source, "ro")) as src, closing(sqlite3.connect(image)) as dst:'): "private copy",
+}
 
 
 @pytest.fixture
@@ -72,6 +110,29 @@ def test_the_import_utility(closed, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", [str(TOOL), str(snapshot), str(tmp_path / "inventory.db")])
     runpy.run_path(str(TOOL), run_name="__main__")
     assert closed == [("inventory.db", EXTRA)]
+
+
+def test_the_restore_utility(closed, tmp_path):
+    source, target = tmp_path / "snapshot.db", tmp_path / "live.db"
+    create_empty(source)
+    create_empty(target)
+    closed.clear()
+    runpy.run_path(str(ROOT / "tools" / "inventory-snapshot.py"))["restore"](source, target)
+    assert closed == [("live.db", EXTRA)]
+
+
+def test_every_opener_sets_it_or_is_listed():
+    """A new or missed writing connection fails here until it sets EXTRA or its reason is listed."""
+    files = [*(ROOT / "server" / "spoolwarden").rglob("*.py"), *(ROOT / "install").rglob("*.py"),
+             *(ROOT / "tools").glob("*.py")]
+    found = Counter()
+    for path in files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines):
+            if "sqlite3.connect(" in line and "synchronous=EXTRA" not in "".join(lines[number + 1:number + 4]):
+                found[path.relative_to(ROOT).as_posix(), line.strip()] += 1
+    twice = ("server/spoolwarden/backup_source.py", "with closing(sqlite3.connect(copy)) as dest:")  # two such lines
+    assert found == Counter([*EXEMPT, twice])
 
 
 def test_observations(closed):
