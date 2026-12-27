@@ -236,7 +236,20 @@ export function alertsPanel(addToHome) {
     paint(on); return on ? SW.t("settings_alerts_on") : SW.t("status_off");
   } });
   const slot = h("div", {}, makeToggle(false));
-  ownReg().then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => { if (sub) { slot.replaceChildren(makeToggle(true)); paint(true); } }).catch(() => {});
+  // a subscription of an earlier key gets no alerts: it is dropped, and the switch stays off until it is turned on again
+  const stale = async (sub) => {
+    const made = sub.options && sub.options.applicationServerKey;
+    if (!made) return false;
+    let key;
+    try { key = b64((await pj("push/key")).key); } catch { return false; }
+    const had = new Uint8Array(made);
+    return had.length !== key.length || had.some((x, i) => x !== key[i]);
+  };
+  ownReg().then((reg) => reg && reg.pushManager.getSubscription()).then(async (sub) => {
+    if (!sub) return;
+    if (await stale(sub)) { await sub.unsubscribe(); return; }
+    slot.replaceChildren(makeToggle(true)); paint(true);
+  }).catch(() => {});
   const test = needsHub(SW.btn(SW.t("settings_alerts_test"), { action: "test", run: async () => {
     SW.busy(test, SW.t("common_working"));
     try { await pj("push/test", {}); SW.result(testBox, "ok", SW.t("settings_alerts_sent")); }
