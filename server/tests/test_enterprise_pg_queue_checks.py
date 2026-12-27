@@ -1,0 +1,143 @@
+"""The queue page asks who the caller is once per statement, not once per job (migration 0082), and shows the same jobs.
+
+PostgreSQL 16 prepares an SQL function's body anew at each call from another, so a check per job ran the page into the
+statement limit; the counted calls show the fault on every version.
+"""
+import secrets
+from pathlib import Path
+
+import pytest
+
+from spoolwarden.enterprise.store import migrate
+from test_enterprise_a1_floors_sql import _seed_key, _seed_policy
+from test_enterprise_pg_ctx_catalog_grants import _seed_session, _seed_user, _sha256
+from test_enterprise_pg_migrations import _fresh_owner_db
+
+_USER = "SELECT user_id FROM ctx.begin_user(%s)"  # opens a person's session
+_KEY = "SELECT service_account_id FROM ctx.begin_service_account(%s, NULL)"  # opens a service account
+_CODE = "SELECT ctx.begin_setup_code(%s, 'hub')"  # opens a setup code
+_STATUSES = ("all", "held", "queued", "accepted", "recovery_held", "uncertain")  # the page's filters
+_DOWN = Path(migrate.__file__).parent / "migrations_down" / "0082_w01_queue_caller_once.sql"  # holds the old function
+
+
+def _jobs(owner, user_id: str, project: str, states: tuple[str, ...]) -> None:
+    """One job with one plate per state, all of one owner and project."""
+    art = owner.execute("INSERT INTO production.artifact(owner_id,project_key,byte_length,digest) VALUES (%s,%s,1,%s) "
+                        "RETURNING artifact_id", (user_id, project, secrets.token_hex(32))).fetchone()[0]
+    for state in states:
+        job = owner.execute("INSERT INTO production.job(owner_id,project_key,artifact_id,recovery_held) "
+                            "VALUES (%s,%s,%s,%s) RETURNING job_id",
+                            (user_id, project, art, state == "held")).fetchone()[0]
+        owner.execute("INSERT INTO production.plate(job_id,artifact_id,owner_id,project_key,ordinal,state) "
+                      "VALUES (%s,%s,%s,%s,0,%s)", (job, art, user_id, project, state))
+
+
+def _world(owner) -> dict:
+    """Three people with jobs, and every kind of caller."""
+    w: dict = {}
+    with owner.transaction(), owner.cursor() as cur:
+        _seed_policy(cur, admin_min_aal=2, manager_min_aal=2)
+        w["admin_id"] = _seed_user(cur, "boss", "administrator")
+        w["member_id"] = _seed_user(cur, "member", "operator")
+        w["other_id"] = _seed_user(cur, "other", "operator")
+        restricted = _seed_user(cur, "restricted", "administrator", must_change_password=True)
+        w["callers"] = {
+            "administrator": (_USER, _seed_session(cur, w["admin_id"], aal=2)),
+            "member": (_USER, _seed_session(cur, w["member_id"], aal=2)),
+            "restricted": (_USER, _seed_session(cur, restricted, aal=2)),
+            "low assurance": (_USER, _seed_session(cur, w["admin_id"], aal=1)),
+            "service account": (_KEY, _seed_key(cur, "key", "administrator", w["admin_id"])[1]),
+        }
+        grant = secrets.token_bytes(32)
+        cur.execute("INSERT INTO auth.code_grant (ref_hash, client, admin_level, created_at, expires_at) "
+                    "VALUES (%s, 'hub', true, now(), now() + interval '45 seconds')", (_sha256(grant),))
+        w["callers"]["setup code"] = (_CODE, grant)
+    with owner.transaction():
+        for who in ("admin_id", "member_id", "other_id"):
+            _jobs(owner, w[who], "p", ("queued", "held", "accepted"))
+            _jobs(owner, w[who], "", ("queued",))
+    return w
+
+
+def _scope_on(owner, w: dict) -> None:
+    """Project 'p' of the member and the other person, mapped; the administrator and the member belong to it."""
+    with owner.transaction():
+        owner.execute("INSERT INTO production.scope_domain VALUES('metal','north','project')")
+        for who in ("member_id", "other_id"):
+            owner.execute("INSERT INTO production.scope_project_map VALUES(%s,'p','metal','north','project')", (w[who],))
+        for who in ("admin_id", "member_id"):
+            owner.execute("INSERT INTO production.scope_membership VALUES(%s,'metal','north','project','')", (w[who],))
+        owner.execute("INSERT INTO production.scope_deployment(enabled) VALUES(true)")
+
+
+def _page(conn, opener: str, tok, function: str, status, offset: int = 0, limit: int = 200):
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(opener, (tok,))
+        assert cur.fetchone() is not None
+        cur.execute(f"SELECT ctx.{function}(%s,%s,%s)", (status, offset, limit))
+        return cur.fetchone()[0]
+
+
+def _keep_old_function(su) -> None:
+    """The function as it was, beside the new one, with the same owner and caller."""
+    text = _DOWN.read_text(encoding="utf-8")
+    body = text[text.index("CREATE OR REPLACE FUNCTION"):text.index("END $$;") + len("END $$;")]
+    su.execute(body.replace("ctx.production_jobs_queue", "ctx.queue_before").encode())
+    su.execute("ALTER FUNCTION ctx.queue_before(text,integer,integer) OWNER TO sw_ctx")
+    su.execute("REVOKE ALL ON FUNCTION ctx.queue_before(text,integer,integer) FROM PUBLIC")
+    su.execute("GRANT EXECUTE ON FUNCTION ctx.queue_before(text,integer,integer) TO sw_service_r")
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["scope-off", "scope-on"])
+def test_every_caller_sees_the_same_jobs_as_before(scoped, pg_role_conn):
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    w = _world(owner)
+    if scoped:
+        _scope_on(owner, w)
+    _keep_old_function(pg_role_conn("postgres", autocommit=True))
+    svc = pg_role_conn("sw_service_r", autocommit=True)
+    totals = {}
+    for name, (opener, tok) in w["callers"].items():
+        for status in (None, *_STATUSES):
+            for offset, limit in ((0, 200), (1, 2)):
+                before = _page(svc, opener, tok, "queue_before", status, offset, limit)
+                assert _page(svc, opener, tok, "production_jobs_queue", status, offset, limit) == before, (name, status)
+        page = _page(svc, opener, tok, "production_jobs_queue", "all")
+        totals[name] = page and page["total"]
+    # The comparison is of real lists: with scope on only the mapped project 'p' shows, to its members; the
+    # administrator at low assurance sees only their own jobs, which are in no mapped project.
+    assert totals == {"administrator": 6 if scoped else 12, "member": 3 if scoped else 4, "restricted": None,
+                      "low assurance": 0 if scoped else 4, "service account": None, "setup code": None}
+
+
+def test_the_caller_is_checked_once_for_the_whole_page(pg_db, pg_role_conn):
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    w = _world(owner)
+    su = pg_role_conn("postgres", autocommit=True)
+    su.execute(f'ALTER DATABASE "{pg_db}" SET track_functions = \'all\'')
+    for who in ("administrator", "member"):
+        opener, tok = w["callers"][who]
+        svc = pg_role_conn("sw_service_r")  # one per caller: a session's counts stay pending past its transaction
+        with svc.transaction(), svc.cursor() as cur:
+            cur.execute(opener, (tok,))
+            cur.execute("SELECT ctx.production_jobs_queue('all',0,200)")
+            assert cur.fetchone()[0]["total"] > 1
+            cur.execute("SELECT funcname, calls FROM pg_stat_xact_user_functions "
+                        "WHERE schemaname='ctx' AND funcname IN ('production_visible','production_manage_all')")
+            assert dict(cur.fetchall()) == {"production_manage_all": 1}, who
+
+
+@pytest.mark.parametrize("version", [38, 81], ids=["from-0.8.2", "from-0.8.90"])
+def test_a_filled_database_takes_the_new_function(version, pg_cluster, pg_template_db, pg_role_conn):
+    with _fresh_owner_db(pg_cluster) as (db_name, owner):
+        assert migrate.run_migrations(owner, to_version=version, render=False, pre_dump=False) == version
+        with owner.transaction(), owner.cursor() as cur:
+            user = _seed_user(cur, "boss", "administrator")
+        with owner.transaction():
+            _jobs(owner, user, "", ("queued", "held"))
+        assert migrate.run_migrations(owner, pre_dump=False) == migrate.schema_requirement()[0]
+        with owner.transaction(), owner.cursor() as cur:
+            _seed_policy(cur)
+            tok = _seed_session(cur, user, aal=2)
+        svc = pg_role_conn("sw_service_r", dbname=db_name, autocommit=True)
+        assert _page(svc, _USER, tok, "production_jobs_queue", "all")["total"] == 2
