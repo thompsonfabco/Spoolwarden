@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -251,9 +252,11 @@ class ServerSessionTest {
     @Test fun trustReReadsStoredConfigWhenCollectorTimesOut() {
         var stored = config(listOf("127.0.0.9"), 1)
         val newFp = "cd".repeat(32)
+        var reads = 0 // how often the stored config was read
         val s = ServerSession(
             scope = scope,
-            configs = kotlinx.coroutines.flow.flow { emit(stored) },
+            // The re-read takes longer in real time than the wait for it, as on a loaded machine.
+            configs = kotlinx.coroutines.flow.flow { if (reads++ > 0) Thread.sleep(80); emit(stored) },
             save = { saved += it; stored = it },
             discover = { emptyList() },
             router = router,
@@ -262,8 +265,10 @@ class ServerSessionTest {
         )
         await { s.config.first { it != null } }
 
-        assertTrue(await { s.trustCertificate(cert.fingerprint(), newFp) })
+        // The session's waits run on a virtual clock here: the machine's load cannot use them up.
+        runTest { assertTrue(s.trustCertificate(cert.fingerprint(), newFp)) }
 
+        assertEquals(2, reads)
         assertEquals(newFp, s.config.value?.fingerprint)
     }
 
