@@ -515,6 +515,11 @@ def _installer_runs() -> bool:
 
 def under_way() -> bool:
     """True while an install or an update is running on this machine."""
+    return install_lock_held() or _installer_runs()
+
+
+def install_lock_held() -> bool:
+    """True while an install or an update holds its lock. Starts no program, so `status` may ask it freely."""
     if fcntl is not None:
         try:
             fd = os.open(store() / LOCK, os.O_RDONLY)
@@ -530,7 +535,7 @@ def under_way() -> bool:
                 return True
             finally:
                 os.close(fd)
-    return _installer_runs()
+    return False
 
 
 @contextlib.contextmanager

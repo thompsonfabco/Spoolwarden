@@ -158,6 +158,17 @@ export function create(o) {
       // a release without this route answers 404: reload
       if (e.status === 404) { location.reload(); return; }
       if (e.unreachable && RESTARTS.has(name || pendingName)) { restart(null, true); return; }
+      // signed out (a restore brought back the accounts): the job's answer is refused, the state still says how the run ended
+      if ((e.status === 401 || e.status === 403) && name) {
+        let a = null;
+        try { a = (await o.state()).apply; } catch (x) { /* asked again */ }
+        if (mine !== turn) return tick();
+        if (a && a.name === name && (a.run || null) === run) {
+          if (a.running) { setTimeout(tick, JOB_POLL_MS); return; }
+          last = view(a); paint(last); live = false; finish(a);
+          return;
+        }
+      }
       if (last) paint({ ...last, lost: true });
       setTimeout(tick, JOB_POLL_MS);
       return;

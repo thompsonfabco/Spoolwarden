@@ -942,6 +942,46 @@ def _removal_rows() -> Iterator[Row]:
               command, group="Hub", key="hub.removal-unfinished")
 
 
+_STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut")  # rows a run's stops turn red
+_STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fix that starts services
+
+
+def _busy() -> str:
+    """What is stopping and starting the Hub's services just now, as the words to say ("" = nothing is)."""
+    from . import cli, updates
+    from .enterprise.store import admin_ops, audit_spool
+
+    if cli._no_systemd():
+        return ""
+    if audit_spool.restore_running():
+        return catalogue_text("check_busy_restore", "A restore is running on this Hub. Wait for it to end, then look "
+                              "again.")
+    if updates.install_lock_held():
+        return catalogue_text("check_busy_update", "An install, update or setup run is going on. Wait for it to end, "
+                              "then look again.")
+    if admin_ops.upgrade_running():
+        return catalogue_text("check_busy_upgrade", "The database is being upgraded. Wait for it to end, then look "
+                              "again.")
+    if datastore_status.is_running():
+        return catalogue_text("check_busy_move", "The Hub's data is being moved. Wait for it to end, then look again.")
+    return ""
+
+
+def _stopped_by_a_run(row: Row) -> bool:
+    """True for a row that a run's stops turn red, or whose fix would start what the run stopped."""
+    return row.state != OK and bool(row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix))
+
+
+def _while_busy(row: Row) -> Row:
+    """`row` while a run goes on: what the run stops is no fault and no command starts it. Unread, so the watcher
+    neither raises nor clears its alert."""
+    text = row.text
+    if row.key.startswith("hub.service."):
+        text = catalogue_text("check_busy_service", "service {service} is stopped for now",
+                              service=row.key.removeprefix("hub.service."))
+    return UnreadRow(INFO, text, group=row.group, key=row.key)
+
+
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
          station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
          master_key: str | None = None) -> Iterator[Row]:
@@ -949,6 +989,22 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     `live_key` False: the Anthropic key is only looked at, not tried.
     `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing.
     `waiting` False: the caller adds `waiting_rows` after the rows of its own."""
+    made = _rows(cfg, client_factory, live_key=live_key, station_pairing=station_pairing, device_names=device_names,
+                 waiting=waiting, master_key=master_key)
+    busy = None    # asked only when a row needs it: a healthy Hub starts nothing more for this
+    for row in made:
+        if _stopped_by_a_run(row):
+            if busy is None:
+                busy = _busy()
+                if busy:
+                    yield Row(INFO, busy, group="Hub", key="hub.busy")
+            if busy:
+                row = _while_busy(row)
+        yield row
+
+
+def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiting, master_key) -> Iterator[Row]:
+    """`rows`, as each part finds it."""
     from . import cli
     yield from _removal_rows()      # before anything that asks the database
     cfg = cfg if cfg is not None else checks_settings()[0]

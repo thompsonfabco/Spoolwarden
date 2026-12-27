@@ -893,3 +893,18 @@ def test_ldap_claim_real_pg(pg_db, pg_store, monkeypatch, capsys):
     assert updated is not None and updated.issuer == "ldap:dc2.example.test"
     assert any(e.kind == "enterprise.sso_changed" for e in evs)
     assert any(e.kind == "enterprise.user_changed" and e.values.get("action") == "ldap_claimed" for e in evs)
+
+
+def test_db_status_names_no_start_while_the_database_is_upgraded(monkeypatch, capsys):
+    from spoolwarden.enterprise.store import cluster, health
+
+    def down():
+        raise StoreUnavailable("connection refused")
+
+    monkeypatch.setattr(cluster, "cluster_info", lambda: None)
+    monkeypatch.setattr(health, "status_row", down)
+    monkeypatch.setattr(health, "db_panel_summary", down)
+    monkeypatch.setattr(admin_ops, "upgrade_running", lambda: True)
+    rc, out, err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "status"])
+    assert rc == 1, err
+    assert "being upgraded" in out and "db start" not in out, out

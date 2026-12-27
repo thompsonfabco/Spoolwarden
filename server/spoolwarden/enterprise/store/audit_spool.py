@@ -874,6 +874,47 @@ def _restore_gate(*, restoring: bool) -> Iterator[bool]:
         os.close(fd)
 
 
+def _restore_marks() -> tuple[Path, Path]:
+    """The folders a restore locks, both outside what it swaps: the drain gate's, and the program's for the time the
+    services are stopped around the gate."""
+    return config.paths().state.parent, config.paths().opt
+
+
+@contextlib.contextmanager
+def restore_marked() -> Iterator[None]:
+    """Say that a restore runs, from before it stops the services until they are started again. Never refuses."""
+    fd = -1
+    if fcntl is not None:
+        with contextlib.suppress(OSError):
+            fd = os.open(_restore_marks()[1], os.O_RDONLY | os.O_DIRECTORY | _OPEN_FLAGS)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        yield
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def restore_running() -> bool:
+    """True while a restore holds one of its locks. Any account can ask; where it cannot be asked (Windows), False."""
+    if fcntl is None:
+        return False
+    for folder in _restore_marks():
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | _OPEN_FLAGS)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    return False
+
+
 def restore_guard():
     """Exclusive, fail-before-swap side of the cross-process drain gate."""
     return _restore_gate(restoring=True)

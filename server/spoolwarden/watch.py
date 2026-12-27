@@ -639,6 +639,20 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
     limit = s["humidity_high_pct"]
     raised = _raised(sink, "humidity-high")
     station_devs = [d for d in (devices or []) if d.get("type") == "station"]
+
+    def ended(suffix: str, reason: str) -> None:
+        sink.write("condition.cleared", raised[suffix]["subject"], HUB,
+                   {"key": f"humidity-high:{suffix}", "reason": reason})
+
+    if devices is not None:    # a station that is gone, or that nothing reads any more, sends no value
+        paired = {f"station:{d['id']}" for d in station_devs}
+        for suffix in raised:
+            if not suffix.startswith("station:"):
+                continue
+            if suffix not in paired:
+                ended(suffix, "subject_removed")
+            elif not station_url or len(station_devs) != 1:
+                ended(suffix, "reconciled")
     if station_url and len(station_devs) == 1:
         from .station_client import StationClient, StationUnreachable
         dev = station_devs[0]
@@ -657,27 +671,42 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                 _humidity_step(sink, raised, f"station:{did}",
                                {"type": "device", "id": did, "name": dev.get("name") or ""},
                                rh, limit, dev.get("name") or "Weigh Station")
+            elif f"station:{did}" in raised:    # it answers, without a humidity
+                ended(f"station:{did}", "reconciled")
+    printers = {pid: pr for pid, pr in registry.load().items() if pr.configured and pr.family == "bambu"}
+    for suffix in raised:
+        if suffix.startswith("ams:") and suffix.split(":")[1] not in printers:
+            ended(suffix, "subject_removed")
     if bambu is not None:
-        for pid, pr in registry.load().items():
-            if not pr.configured or pr.family != "bambu":
-                continue
+        for pid, pr in printers.items():
+            # taken before the status: a first report that arrives between the two ends nothing
+            report = (bambu.wait_report(pid, lambda r: True, 0)
+                      if any(s.startswith(f"ams:{pid}:") for s in raised) else None)
             st = bambu.status(pid)
             if not isinstance(st, dict):
                 continue
             pname = registry.display_name(pr)
             subject = {"type": "printer", "id": pid, "name": pname}
+            sent = {}    # this printer's units that send a humidity now, and the ones that send none
             for u in st.get("ams") or []:
                 if not isinstance(u, dict) or u.get("kind") == "ext":
                     continue
+                uid = u.get("unit")
                 rh = _ams_rh(u)
+                sent[str(uid)] = rh is not None
                 if rh is None:
                     continue
-                uid = u.get("unit")
                 ulabel = u.get("label") or str(uid)
                 if measurements is not None:
                     measurements.append(("environment.humidity", f"ams:{pid}:{uid}", rh))
                 _humidity_step(sink, raised, f"ams:{pid}:{uid}", subject,
                                rh, limit, f"{pname} AMS {ulabel}", unit=ulabel)
+            held = [s for s in raised if s.startswith(f"ams:{pid}:") and not sent.get(s.rsplit(":", 1)[1])]
+            # only a report that lists the units can say one is gone: before it, and out of reach, the alert stays
+            ams = report.get("ams") if held and isinstance(report, dict) else None
+            if isinstance(ams, dict) and isinstance(ams.get("ams"), list):
+                for suffix in held:
+                    ended(suffix, "reconciled" if suffix.rsplit(":", 1)[1] in sent else "subject_removed")
 
 
 def row_key(row) -> str:
