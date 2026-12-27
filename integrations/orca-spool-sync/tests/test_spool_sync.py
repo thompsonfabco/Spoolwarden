@@ -179,7 +179,7 @@ def test_another_kind_of_host_is_refused_naming_the_entry_to_choose(plugin, monk
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["address", "connection"])
 @pytest.mark.parametrize("host_type", ["octoprint", "moonraker"])
-def test_an_open_question_about_the_printer_says_to_allow_it(plugin, monkeypatch, host_type, wrapped):
+def test_a_printer_orca_has_not_allowed_says_how_to_allow_it(plugin, monkeypatch, host_type, wrapped):
     bundle = plugin.orca_stub.bundle = Bundle(PRESETS, ["a"])
     bundle.current_printer_preset = lambda: HostPrinter(host_type)
 
@@ -188,8 +188,20 @@ def test_an_open_question_about_the_printer_says_to_allow_it(plugin, monkeypatch
         raise plugin.urllib.error.URLError(error) if wrapped else error
     monkeypatch.setattr(plugin.urllib.request, "urlopen", refused)
     for ok, text in (plugin.run_sync(), (False, plugin.loaded_spool()[1])):
-        assert not ok and text == "allow it in Orca's question, then press Sync again", text
+        assert not ok and text == "Orca has not allowed this printer: restart Orca with it chosen, and allow it once", text
     assert plugin.orca_stub.selected == []
+
+
+@pytest.mark.parametrize("host_type", ["octoprint", "moonraker"])
+def test_a_firewall_that_blocks_orca_is_not_orcas_question(plugin, monkeypatch, host_type):
+    bundle = plugin.orca_stub.bundle = Bundle(PRESETS, ["a"])
+    bundle.current_printer_preset = lambda: HostPrinter(host_type)
+
+    def blocked(request, timeout):    # as Windows says it: an error number, wrapped by urllib
+        raise plugin.urllib.error.URLError(PermissionError(13, "access to the socket is forbidden"))
+    monkeypatch.setattr(plugin.urllib.request, "urlopen", blocked)
+    for ok, text in (plugin.run_sync(), (False, plugin.loaded_spool()[1])):
+        assert not ok and "access to the socket is forbidden" in text and "allow" not in text, text
 
 
 def test_a_second_sync_is_refused_while_one_runs(plugin, monkeypatch):
