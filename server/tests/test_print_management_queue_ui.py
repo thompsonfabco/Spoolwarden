@@ -428,7 +428,8 @@ def test_a_submission_that_cannot_be_resolved_yet_says_what_to_do(hub, tmp_path)
     const open = await until(() => document.querySelector('[data-production] [data-action="resolve-submission"]'), "row");
     open.click();
     const dialog = await until(() => document.querySelector("dialog[open]"), "resolve window");
-    typeInto(dialog.querySelector("textarea"), "checked the printer");
+    dialog.querySelector("textarea").value = "checked the printer";
+    dialog.querySelector("textarea").dispatchEvent(new Event("input", {bubbles: true}));
     [...dialog.querySelectorAll("button")].find(b => /reconcile/i.test(b.textContent)).click();
     return {text: await until(() => /conflict|cannot be recorded/i.test(dialog.textContent) && dialog.textContent, "answer")};
     """

@@ -59,7 +59,8 @@ UNCHECKED = """
 await pageUp();
 await unlockWithCode();
 const { environmentSensors } = await import("/setup/setup_environment_sensors.js");
-const panel = environmentSensors(async () => ({ stations: [{ id: "bench" }], bindings: [],
+const panel = environmentSensors(async () => ({ stations: [{ id: "bench" }], bindings: [{ device: "bench", revision: 1, location: "Dry box", model: "BME280",
+    reference: "Probe", calibration: { calibrated_at: "2026-01-10" } }],
   daily: [{ utc_day: 20815, samples: 1, valid: 0, minimum: null, maximum: null }] }));
 document.body.append(panel);
 $("summary", panel).click();
