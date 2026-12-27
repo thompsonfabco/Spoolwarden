@@ -111,6 +111,7 @@ def preferences(client, scope, authority, body=None, *, store=None):
                 records.put(tx, {"scope": scope, "authority": authority, "data": data})
         return answer
     with closing(sqlite3.connect(path)) as db, db:
+        db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS preferences (scope TEXT, authority TEXT, data TEXT, PRIMARY KEY(scope,authority))")
         args = (scope, authority)

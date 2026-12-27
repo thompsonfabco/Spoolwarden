@@ -29,6 +29,7 @@ def main():
                 verify_import(db, **snapshot)
         else:
             with closing(sqlite3.connect(args.destination)) as db:
+                db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
                 import_inventory(db, **snapshot)
     except (OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(1, f"Inventory {'verification' if args.verify else 'import'} failed: {exc}\n")

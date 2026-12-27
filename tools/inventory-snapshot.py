@@ -36,6 +36,7 @@ def restore(source, destination):
         verify(src)
         # The target is checked under its write lock, so its format cannot change before the copy is committed. SQLite's
         # backup operation cannot run inside a transaction of the target, so the rows are copied.
+        dst.execute("PRAGMA synchronous=EXTRA")  # an answered restore survives a power cut
         dst.execute("BEGIN IMMEDIATE")
         verify(dst)
         for table in ("spool", "filament", "vendor"):

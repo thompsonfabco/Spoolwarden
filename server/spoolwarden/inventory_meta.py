@@ -100,6 +100,8 @@ def open_meta(path: Path = PATH, *, write: bool = False) -> sqlite3.Connection:
     uri = Path(path).resolve().as_uri() + ("?mode=rw" if write else "?mode=ro")
     db = sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)
     try:
+        if write:
+            db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
         if db.execute("PRAGMA user_version").fetchone()[0] != USER_VERSION:
             raise ValueError("unsupported inventory meta version")
         if {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")} != {"meta", "field", "setting"}:
