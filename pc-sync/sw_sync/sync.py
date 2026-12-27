@@ -919,7 +919,7 @@ class Run:
         if stale_orca:
             self.log(f"{len(stale_orca)} Orca Slicer presets are no longer generated{STALE_WHY}; delete them in Orca Slicer: {', '.join(stale_orca)}")
         if kept:
-            self.log(f"{len(kept)} presets are already in the slicer and were left as they are (their updates, if any, are listed on the Hub: spoolwarden profiles status)")
+            self.log(f"{len(kept)} presets are already in the slicer and were left as they are (their updates, if any, are listed on the Hub: spoolwarden presets status)")
         for tree, app in (("base", BAMBU), ("orca", ORCA)):
             doubt = (edits.get(tree) or {}).get("unproven") or {}
             own = {n for n, keys in (edits.get(tree) or {}).get("edited", {}).items()
