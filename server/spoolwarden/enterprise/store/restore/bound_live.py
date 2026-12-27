@@ -257,7 +257,7 @@ def apply(conn, live: dict[str, Any], manifest: DumpManifest, dump_file: Path, w
         listing, tables = _prepare_restore_load(pg_restore, dump_file, work_dir, bound_allowed=True)
         dump_accounts, has_service_accounts = steps._dump_principals(pg_restore, dump_file, listing, tables)
         if steps._empty_live_needs_disaster(live, dump_accounts, has_service_accounts):
-            raise Refused("accounts", steps._EMPTY_LIVE_REFUSAL)
+            raise Refused("accounts", steps._EMPTY_LIVE_BOUND)
     conn.commit()       # an open transaction would make the next one a savepoint and leave the owner's identity set
     removed: list[str] = []
     roles: list[str] = []

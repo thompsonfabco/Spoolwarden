@@ -53,10 +53,10 @@ TIMEOUT = 5
 KLIPPER_HOST_TYPES = ("moonraker", "klipper")
 ASK_HOST_TYPE = "octoprint"  # Orca's default, shown as Octo/Klipper: taken when the host answers as Moonraker
 PICK_HOST_TYPE = "choose host type 'Moonraker (Klipper)' in the printer's connection settings"  # the entry to pick
-ALLOW_HOST = "allow it in Orca's question, then press Sync again"    # said while Orca has not allowed the printer
+ALLOW_HOST = "Orca has not allowed this printer: restart Orca with it chosen, and allow it once"    # the one way that works
 # Orca asks the user about a host: at load for the active printer preset's print host (one grant covers a host). A
-# grant given at first use covers one address only, so another printer is chosen before Orca is restarted. Nothing is read from disk at load:
-# Orca 2.5.4 gives a plugin its storage folder only inside a callback.
+# grant given at first use covers one address only, so another printer is chosen before Orca is restarted. Nothing is
+# read from disk at load: Orca 2.5.4 gives a plugin its storage folder only inside a callback.
 # The slot colour lives in Orca's project config, which plugins cannot write (the preset API
 # rejects "filament_colour"), so the spool colour is only shown next to the Sync button.
 
@@ -65,6 +65,11 @@ _sync_lock = threading.Lock()
 
 class HostNotAllowed(RuntimeError):
     """Orca's audit refused the request: its question about the printer is open or was not answered with yes."""
+
+
+def refused_by_orca(exc):
+    """True for the audit's own PermissionError; the system's (a firewall blocks Orca) carries an error number."""
+    return isinstance(exc, PermissionError) and exc.errno is None
 
 
 def norm(text):
@@ -107,10 +112,8 @@ def http_json(url, body=None):
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             return json.loads(response.read().decode("utf-8"))
-    except PermissionError as exc:
-        raise HostNotAllowed(ALLOW_HOST) from exc
-    except urllib.error.URLError as exc:    # refused at the connection: urllib wraps the PermissionError
-        if isinstance(exc.reason, PermissionError):
+    except OSError as exc:    # refused at the connection: urllib wraps the PermissionError as the reason
+        if refused_by_orca(exc) or refused_by_orca(getattr(exc, "reason", None)):
             raise HostNotAllowed(ALLOW_HOST) from exc
         raise
 

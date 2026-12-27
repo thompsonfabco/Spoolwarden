@@ -26,13 +26,14 @@ def failing(cfg: dict | None = None) -> list:
     """Collect core failures in order, skipping ignored emergency files and stopping before slower groups."""
     from . import status
     bad = []
-    for row in status.rows(cfg, live_key=False):
-        if row.key == "hub.ignored-emergency-files":
-            continue
-        if not _core(row.key):
-            break
-        if row.state == status.FAIL:
-            bad.append(row)
+    with status.as_found():    # a restore or move asks under its own lock, and its stopped services are the answer
+        for row in status.rows(cfg, live_key=False):
+            if row.key == "hub.ignored-emergency-files":
+                continue
+            if not _core(row.key):
+                break
+            if row.state == status.FAIL:
+                bad.append(row)
     return bad
 
 

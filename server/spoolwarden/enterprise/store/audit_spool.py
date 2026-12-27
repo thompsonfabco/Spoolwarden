@@ -874,6 +874,9 @@ def _restore_gate(*, restoring: bool) -> Iterator[bool]:
         os.close(fd)
 
 
+_MARK_SECONDS = 1.0    # how long a restore tries for its mark while somebody asks about it
+
+
 def _restore_marks() -> tuple[Path, Path]:
     """The folders a restore locks, both outside what it swaps: the drain gate's, and the program's for the time the
     services are stopped around the gate."""
@@ -887,7 +890,15 @@ def restore_marked() -> Iterator[None]:
     if fcntl is not None:
         with contextlib.suppress(OSError):
             fd = os.open(_restore_marks()[1], os.O_RDONLY | os.O_DIRECTORY | _OPEN_FLAGS)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            deadline = time.monotonic() + _MARK_SECONDS
+            while True:    # a status that asks just now holds it for a moment
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
     try:
         yield
     finally:
