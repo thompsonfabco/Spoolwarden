@@ -674,6 +674,9 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
             ended(suffix, "subject_removed")
     if bambu is not None:
         for pid, pr in printers.items():
+            # taken before the status: a first report that arrives between the two ends nothing
+            report = (bambu.wait_report(pid, lambda r: True, 0)
+                      if any(s.startswith(f"ams:{pid}:") for s in raised) else None)
             st = bambu.status(pid)
             if not isinstance(st, dict):
                 continue
@@ -695,8 +698,7 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                                rh, limit, f"{pname} AMS {ulabel}", unit=ulabel)
             held = [s for s in raised if s.startswith(f"ams:{pid}:") and not sent.get(s.rsplit(":", 1)[1])]
             # only a report that lists the units can say one is gone: before it, and out of reach, the alert stays
-            report = bambu.wait_report(pid, lambda r: True, 0) if held else None
-            ams = report.get("ams") if isinstance(report, dict) else None
+            ams = report.get("ams") if held and isinstance(report, dict) else None
             if isinstance(ams, dict) and isinstance(ams.get("ams"), list):
                 for suffix in held:
                     ended(suffix, "reconciled" if suffix.rsplit(":", 1)[1] in sent else "subject_removed")

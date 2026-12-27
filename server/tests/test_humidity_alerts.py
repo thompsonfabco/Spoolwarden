@@ -200,6 +200,9 @@ def test_check_humidity_bambu_ams_hysteresis(sink, store, monkeypatch):
         def status(self, serial):
             return {"ams": ams_units} if serial == "01P00A" else None
 
+        def wait_report(self, serial, pred, timeout):
+            return None                     # no report kept
+
     bambu = FakeBambu()
     watch.check_humidity(sink, bambu=bambu)
     assert _kinds(store) == ["humidity.high"]
@@ -288,3 +291,33 @@ def test_an_ams_alert_ends_with_its_printer_unit_or_value(sink, store, monkeypat
     assert store.is_raised("humidity-high:ams:01P00A:0") is (reason is None)
     ended = [e for e in store.read()["events"] if e["kind"] == "condition.cleared"]
     assert [e["data"]["reason"] for e in ended] == ([reason] if reason else [])
+
+
+def test_a_first_report_between_the_report_and_the_status_ends_no_ams_alert(sink, store, monkeypatch):
+    pr = registry.Printer(serial="01P00A", ip="10.0.0.5", access_code="12345678", name="Workshop X1",
+                          configured=True, family="bambu")
+    monkeypatch.setattr(registry, "load", lambda: {"01P00A": pr})
+    unit = {"unit": 0, "label": "A", "kind": "ams", "humidity_raw": 60}
+    lists = {"ams": {"ams": [{"id": "0"}]}}
+
+    class Damp:
+        def status(self, serial):
+            return {"ams": [unit]}
+
+        def wait_report(self, serial, pred, timeout):
+            return lists
+
+    class JustStarted:
+        report = None                       # none yet
+
+        def status(self, serial):
+            self.report = lists             # the first one arrives while the status is read, after an empty view
+            return {"ams": []}
+
+        def wait_report(self, serial, pred, timeout):
+            return self.report
+
+    watch.check_humidity(sink, bambu=Damp())
+    assert store.is_raised("humidity-high:ams:01P00A:0")
+    watch.check_humidity(sink, bambu=JustStarted())
+    assert store.is_raised("humidity-high:ams:01P00A:0")
