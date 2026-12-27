@@ -1180,3 +1180,18 @@ dialog = await openCare();
 return {history: [...dialog.querySelectorAll("li")].map(text)};
 """)
     assert any("Clean drive" in row and "New drive gear" in row and "15 min" in row for row in result["history"])
+
+
+def test_a_printers_row_names_the_model_not_the_code(printers_hub, tmp_path):
+    registry.upsert(registry.Printer("01P00A000000021", "Shop P1S", "C12", "192.0.2.51", "12345678", True))
+    voron = next(p for p in registry.load().values() if p.family == "klipper" and p.configured)
+    voron.model = "Voron 2.4"
+    registry.upsert(voron)
+    url, _ = printers_hub
+    page = _drive(url, tmp_path, PRE + UNLOCK + """
+location.hash = "#printers";
+await until(() => rowOf("Shop P1S"), "the rows");
+const sub = (name) => text($(".coll__sub", rowOf(name)));
+return { p1s: sub("Shop P1S"), klipper: sub(""" + json.dumps(voron.name) + """) };
+""", width=1400)
+    assert page == {"p1s": "P1S", "klipper": "Voron 2.4"}

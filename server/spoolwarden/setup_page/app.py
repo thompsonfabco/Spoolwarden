@@ -1015,8 +1015,11 @@ class SetupPage:
             return _store_error_json(exc)
 
     # ---------- reads ----------
-    def _printer_rows(self, *, unlocked: bool = True) -> list[dict]:
+    def _printer_rows(self, *, unlocked: bool = True, names: bool = False) -> list[dict]:
         out = []
+        if names:       # the model as the web app names it: "P1S" for the code C12, a Klipper printer's detected model
+            from ..api.routes_printers import _klipper_model_name
+            from ..bridge.models import model_name
         for p in registry.load().values():
             if p.family not in self.families:
                 continue
@@ -1034,6 +1037,9 @@ class SetupPage:
                 row["report_why"] = _report.why((_mapping._load_status(p.serial) or {}).get("report_wanted"))
             if p.family == "klipper":
                 row.update(host=p.host, port=p.port, api_key=bool(p.api_key), lane_data=p.lane_data)
+            if names:
+                row["model_name"] = (model_name(p.model) if p.family == "bambu" else
+                                     _klipper_model_name(p, getattr(self.printers, "klipper", None)) if p.family == "klipper" else p.model)
             row["serial_hash"] = _serial_hash(p.serial)
             if unlocked:
                 row["redacted"] = False
@@ -1156,7 +1162,7 @@ class SetupPage:
                 "on": bool(self.families),
                 "bambu": "bambu" in self.families,
                 "klipper": "klipper" in self.families,
-                "list": self._printer_rows(unlocked=printers_unlocked),
+                "list": self._printer_rows(unlocked=printers_unlocked, names=True),
                 **({"extension_families": self.printers.extension_catalogue()}
                    if isinstance(self.printers, printer_family.Printers) and self.printers.extension_names()
                    else {}),

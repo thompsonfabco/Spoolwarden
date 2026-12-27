@@ -103,9 +103,9 @@ def test_the_per_printer_replies_are_unchanged(env, helper, fleet):
     assert c.get("/setup/api/printers/states", headers=hdr).status_code == 200
     assert c.get("/setup/api/state", headers=hdr).json()["printers"]["list"] == before
     keys = {r["serial"]: set(r) for r in before}
-    assert keys[SERIAL] == {"serial", "serial_hash", "name", "model", "ip", "configured", "state", "pinned", "family",
+    assert keys[SERIAL] == {"serial", "serial_hash", "name", "model", "model_name", "ip", "configured", "state", "pinned", "family",
                             "mapping", "report_why", "redacted"}
-    assert keys[kl.serial] == {"serial", "serial_hash", "name", "model", "ip", "configured", "state", "pinned", "family",
+    assert keys[kl.serial] == {"serial", "serial_hash", "name", "model", "model_name", "ip", "configured", "state", "pinned", "family",
                                "host", "port", "api_key", "lane_data", "redacted"}
     p = registry.load()[SERIAL]
     from spoolwarden.api import routes_printers as api_printers
