@@ -2235,10 +2235,12 @@ def _status() -> dict:
     # C-I5: the Orca count (None: the build has no Orca target) and the Orca presets to delete in Orca Slicer
     orca_presets = len([p for p in rows if isinstance(p, dict) and p.get("target") == generate.ORCA])         if "orca_live_hash" in m else None
     _stamp, items, new = _update_items()
+    # the Hub page looks for the no-Bambu-presets line among the problems shown, so it goes first
+    problems = sorted(m.get("problems", []), key=lambda p: p != generate.ORCA_NO_BAMBU)
     return {"lines": n_lines, "presets": len(bambu_rows(m)), "orca_presets": orca_presets, "build": _build_view(),
             "updates": {**updates_mod.summary(items), "new": new,
                         "yours": len(updates_mod.yours(_build_folder(_stamp))) if _stamp else 0},
             "last_attempt": _attempt_view(), "installed": _installed_view(),
             "pc": _pc_view(o, meta, ups),
             "stale": list(m.get("stale", [])), "orca_stale": list(m.get("orca_stale", [])),
-            "problems": list(m.get("problems", []))[:20]}
+            "problems": problems[:20]}

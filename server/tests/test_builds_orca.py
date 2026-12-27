@@ -327,6 +327,18 @@ def test_new_pc_reporting_each_slicer_by_itself_before_its_upload_keeps_both(orc
     assert {t: (row or {}).get("stamp") for t, row in trees.items()} == {"base": b2, "orca": b2}
 
 
+def test_status_keeps_the_no_bambu_presets_line_among_the_problems_it_shows(orca_cfg, monkeypatch):
+    """The Hub page looks for that line among the problems status() gives, which are the first 20."""
+    from spoolwarden.profiles import generate
+    TB.synced(orca_cfg)
+    builds.run_build(orca_cfg, now=TG.NOW)
+    real = builds.manifest
+    many = [f"problem {i}" for i in range(25)] + [generate.ORCA_NO_BAMBU]
+    monkeypatch.setattr(builds, "manifest", lambda stamp: {**real(stamp), "problems": many})
+    shown = builds.status()["problems"]
+    assert shown == [generate.ORCA_NO_BAMBU, *many[:19]]
+
+
 # ---------- fix round 1 ----------
 
 def test_new_sync_pc_without_orca_is_never_waited_for(orca_cfg):
