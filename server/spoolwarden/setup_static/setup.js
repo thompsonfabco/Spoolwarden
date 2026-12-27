@@ -26,7 +26,7 @@ import { spoolsTab, registerSpoolsHooks } from "./setup_spools.js";
 import { fleetVisible, productionTab, productionVisible } from "./setup_production.js";
 import { analyticsTab } from "./setup_analytics.js";
 import { flashTab, registerFlashHooks } from "./setup_flash.js";
-import { enterpriseTab, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
+import { enterpriseTab, mustEnrol, enterpriseEnrolCard, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
 import { registerEntAuthHooks } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
@@ -110,6 +110,11 @@ function render() {
   if (S && S.enterprise && S.enterprise.login_required && typeof enterpriseSignInCard === "function") {
     pageTitle.textContent = SW.t("ent_signin_title");
     sections.replaceChildren(draw(enterpriseSignInCard, "signin"));
+    return;
+  }
+  if (mustEnrol()) {     // whatever the address says, also after a reload
+    pageTitle.textContent = SW.t("nav_enterprise");
+    sections.replaceChildren(draw(enterpriseEnrolCard, "enrol"));
     return;
   }
   pageTitle.textContent = SW.t(TABS[now][0]);
@@ -278,6 +283,9 @@ function settleAddress() {
   if (t && !Object.hasOwn(TABS, t)) history.replaceState(null, "", MOVED[t] ? "#" + MOVED[t] + location.hash.slice(1 + t.length) : "#overview");
 }
 
+// The refusals of a browser that has still to sign in or to finish its sign-in: the page shows that card, no message
+const SIGN_IN_FIRST = ["login_required", "password_change_required", "mfa_enroll_required", "phr_enroll_required"];
+
 async function loadPluginTabs() {
   try {
     const manifest = await api("plugins/manifest");
@@ -300,7 +308,7 @@ async function loadPluginTabs() {
     }
   } catch (e) {
     // an unreachable Hub is already said by the top bar; any other failure leaves the plugin tabs out, which the page now says
-    if (!(e && e.unreachable)) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
+    if (!(e && (e.unreachable || SIGN_IN_FIRST.includes(e.message)))) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
   }
 }
 

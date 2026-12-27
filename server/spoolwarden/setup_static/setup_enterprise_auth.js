@@ -354,7 +354,7 @@ export function passkeyBadgeEl(cred) {
   return SW.status("note", { small: true, text: SW.t(isSynced ? "ent_passkey_badge_synced" : "ent_passkey_badge_device_bound") });
 }
 
-export function buildPasskeysSection(passkeyBox) {
+export function buildPasskeysSection(passkeyBox, enrolled = null) {
   const me = (S && typeof S.enterprise_user === "object" && S.enterprise_user) || null;
   const ssoAccount = !!(me && me.source && me.source !== "local");
   const listWrap = h("div", { class: "ent__form" });
@@ -445,6 +445,7 @@ export function buildPasskeysSection(passkeyBox) {
           );
         }
         say(passkeyBox, SW.t("ent_passkey_registered"), true);
+        if (enrolled) enrolled();
         await loadPasskeys();
       } catch (err) { say(passkeyBox, entAuthErrorText(err), false); } finally { SW.idle(registerBtn); }
     },

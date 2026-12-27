@@ -410,7 +410,7 @@ class SpoolScreenSemanticsTest {
         SpoolCache.put(spoolJson(212, sealed = true).toSpoolSummary())
         val vm = LinkPreviewViewModel("04A1B2", 212, 1240.0, backend)
         host("Tag 04A1B2") { LinkPreviewScreen(vm, "04A1B2", onBack = {}, onDone = {}, onPairAgain = {}) }
-        auditAllFour(listOf("Link this tag?", "Tag 04A1B2 is linked to this spool.", "Weight with spool is recorded as 1240 g.", "Link tag", "Back"))
+        auditAllFour(listOf("Link this tag?", "Tag 04A1B2 will be linked to this spool.", "Weight with spool is recorded as 1240 g.", "Link tag", "Back"))
         rule.onNodeWithText("This spool already has a tag. Linking this one replaces it.").assertDoesNotExist()
     }
 

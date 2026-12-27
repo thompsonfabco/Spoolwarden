@@ -57,7 +57,7 @@ function entDatabaseCard(db) {
       kvRow("ent_db_panel_last_drill", drillVal), kvRow("ent_db_panel_spool", String(db.spool_backlog ?? 0))));
 }
 
-function buildMfaSection(mfaBox) {
+function buildMfaSection(mfaBox, enrolled = null) {     // `enrolled`: set on the set-up-first card, told of the confirm
   const mfaPreview = h("div", { class: "ent__form" });
   let qrBlobUrl = null;
   const clearQrUrl = () => { if (qrBlobUrl) { URL.revokeObjectURL(qrBlobUrl); qrBlobUrl = null; } };
@@ -96,6 +96,7 @@ function buildMfaSection(mfaBox) {
           const confCodes = Array.isArray(conf && conf.recovery_codes) && conf.recovery_codes.length ? conf.recovery_codes : codes;     // the confirm reply has none by design: keep the ones the enrol step gave, shown once
           mfaPreview.replaceChildren(...(confCodes.length ? [h("div", {}, h("p", { class: "muted", textContent: SW.t("ent_mfa_recovery_label") }), h("ul", { class: "ent__recovery-list" }, confCodes.map((c) => h("li", { class: "ent__recovery-item", textContent: c }))))] : []));
           say(mfaBox, SW.t("ent_mfa_confirmed"), true);
+          if (enrolled) enrolled();
         } catch (err) { say(mfaBox, err.message, false); } finally { SW.idle(confirmBtn); }
       } });
       mfaPreview.replaceChildren(h("div", { class: "ent__qr-wrap" }, ...qrKids, secretBox), codesEl, totpCode, h("div", { class: "ent__actions" }, confirmBtn));
@@ -115,7 +116,7 @@ function buildMfaSection(mfaBox) {
     if (outRes) { clearQrUrl(); mfaPreview.replaceChildren(); say(mfaBox, SW.t("ent_mfa_disabled"), true); }
   } });
   return h("section", { class: "card" }, h("h2", {}, SW.t("ent_my_mfa_title")),
-    ssoAccount ? h("p", { class: "muted", textContent: SW.t("ent_mfa_idp_handled") }) : h("div", { class: "ent__actions" }, enrollBtn, disableMfaBtn), mfaPreview, mfaBox);
+    ssoAccount ? h("p", { class: "muted", textContent: SW.t("ent_mfa_idp_handled") }) : h("div", { class: "ent__actions" }, enrollBtn, enrolled ? null : disableMfaBtn), mfaPreview, mfaBox);
 }
 
 function buildPwSection(pwBox) {
@@ -261,6 +262,26 @@ function entOverviewPanel(data, out) {
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_passkey_pol_title")), h("div", { class: "ent__form" }, waRpId, waRpName, waOrigins, waUv, waAttachment, waAllowSynced, waAllowPasswordless, waDeviceBoundRoles), h("div", { class: "ent__actions" }, saveWaBtn), waBox),
     h("div", { class: "ent__grid" }, buildMfaSection(mfaBox), buildPwSection(pwBox)),
     buildPasskeysSection(passkeyBox));
+}
+
+// The account that has to set up a factor first: the server refuses it every other read, so the page shows this alone.
+export const mustEnrol = () => {
+  const me = S && S.enterprise_user;
+  return !!(me && !me.must_change_password && (me.mfa_enroll_required
+    || (me.restrictions || []).some((r) => r === "enrol_factor" || r === "enrol_phr")));
+};
+let enrolCard = null;     // the card of one sign-in, kept: a redraw must not take away its QR code and recovery codes
+
+export function enterpriseEnrolCard() {
+  const me = S.enterprise_user, key = [me.session_id, ...(me.restrictions || [])].join();
+  if (enrolCard && enrolCard.key === key) return enrolCard.el;
+  const phr = (me.restrictions || []).includes("enrol_phr");     // then only a passkey will do
+  const next = h("div", { class: "ent__actions" });
+  const enrolled = () => next.replaceChildren(SW.btn(SW.t("auto_continue"), { cls: "btn--primary", run: () => location.reload() }));
+  const el = h("div", { class: "ent" }, h("p", { class: "muted" }, SW.t(phr ? "ent_passkey_phr_enroll_required" : "ent_enrol_first")),
+    phr ? null : buildMfaSection(h("div"), enrolled), buildPasskeysSection(h("div"), enrolled), next);
+  enrolCard = { key, el };
+  return el;
 }
 
 export function enterpriseTab() {
