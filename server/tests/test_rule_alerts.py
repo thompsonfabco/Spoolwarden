@@ -375,3 +375,8 @@ def test_an_alert_that_cannot_be_read_back_is_uncertain_and_the_round_goes_on(si
     site.loop.tick()
     assert _queue() == [(first, "claimed", "uncertain")]
     assert [a["data"]["event"] for a in _alerts()] == [str(first), str(second)]
+
+
+def test_the_russian_limit_text_names_a_duration_not_a_clock_time():
+    words = json.loads((ROOT / "strings" / "ru.json").read_text(encoding="utf-8"))
+    assert words["alert_text_rule_held"].endswith("не более часа.")
