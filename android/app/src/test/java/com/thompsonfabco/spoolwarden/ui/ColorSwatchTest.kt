@@ -53,6 +53,10 @@ class ColorSwatchTest {
         assertTrue(PrinterHelp.slotEmpty(slot(type = "", hex = "", present = false, spool = SlotSpool(id = 7))))
     }
 
+    @Test fun filamentThePrinterSeesButCannotIdentifyIsNotEmpty() {
+        assertFalse(PrinterHelp.slotEmpty(slot(type = "", hex = "", present = true)))
+    }
+
     @Test fun aSlotThePrinterSaysNothingAboutIsNotKnown() {
         assertTrue(PrinterHelp.slotUnknown(slot(type = "", hex = "")))
         assertFalse(PrinterHelp.slotUnknown(slot(type = "", hex = "", present = false)))
