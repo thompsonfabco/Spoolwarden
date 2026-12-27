@@ -1047,6 +1047,8 @@ def _finish_enterprise_and_services(
         except Exception as e:  # noqa: BLE001
             out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
             _build_again(hub_stop_units, run)    # the stop above ended the preset build
+            if hub_stop_units:
+                out("The Hub's services are stopped. As the last step, start them with: sudo spoolwarden features apply")
             return False
         if restored and restored.note:
             out(restored.note)

@@ -117,3 +117,8 @@ def test_a_failed_database_step_leaves_no_preset_build_failed(monkeypatch):
     ran, _said = _database_step_fails(monkeypatch)
     reset = next(i for i, c in enumerate(ran) if c[1] == "reset-failed" and BUILD_UNIT in c)
     assert any(c[1:3] == ["start", "--no-block"] and BUILD_UNIT in c for c in ran[reset:]), ran
+
+
+def test_a_failed_database_step_ends_with_the_command_that_starts_the_hub(monkeypatch):
+    _ran, said = _database_step_fails(monkeypatch)
+    assert said[-1].endswith("start them with: sudo spoolwarden features apply"), said
