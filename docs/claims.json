@@ -40,7 +40,7 @@
         {"file": "server/tests/test_demo.py"}
       ],
       "result": "The Hub refuses to switch the demo on.",
-      "test_result": "not run for this row",
+      "test_result": "the named tests passed at v0.8.2 on Linux, 2026-12-27",
       "limit": "The first-run screen still offers it.",
       "wording": ["Sample data cannot be switched on in this release."],
       "places": [
@@ -64,7 +64,7 @@
         {"file": "README.md", "has": "physical validation is pending"}
       ],
       "result": "In the code; no run on a printer.",
-      "test_result": "not run for this row",
+      "test_result": "the named tests passed at v0.8.2 on Linux, 2026-12-27",
       "limit": "Other Prusa models are not claimed.",
       "wording": [
         "Prusa CORE One L support is experimental and not confirmed on a printer.",
@@ -94,7 +94,7 @@
         {"file": "server/tests/test_webhook_subscriptions.py"}
       ],
       "result": "In the code with a page on the Hub.",
-      "test_result": "not run for this row",
+      "test_result": "the named tests passed at v0.8.2 on Linux, 2026-12-27",
       "limit": "No events about spools or prints.",
       "wording": [
         "Hub webhooks Limited Four events only: Hub started, Hub updated, backup finished and backup failed."
@@ -136,10 +136,11 @@
       "proof": [
         {"file": "strings/languages.xml", "has": "code=\"de\" name=\"German\" native=\"Deutsch\" file=\"de.json\" reviewed=\"false\""},
         {"file": "strings/languages.xml", "has": "code=\"ru\""},
+        {"file": "server/tests/test_languages.py"},
         {"file": "android/app/src/main/res/xml/locales_config.xml", "has": "\"en\"", "lacks": "\"de\""}
       ],
       "result": "Language packs for the Hub and web app; one language in the Android app.",
-      "test_result": "not run for this row",
+      "test_result": "the named tests passed at v0.8.2 on Linux, 2026-12-27",
       "limit": "No person has reviewed German or Russian.",
       "wording": [
         "Interface languages English, German and Russian for the Hub and web app (German and Russian are machine-translated); the Android app is English only Many community translations"
