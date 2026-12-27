@@ -31,6 +31,12 @@ class AlertParsingTest {
         assertFalse(a.events[2].condition!!.raised)
     }
 
+    @Test fun aKindTheAppDoesNotKnowNotifiesWhenTheHubSaysItIsAnAlert() {
+        val a = events("""{"events":[{"id":7,"kind":"rule.alert","severity":"bad","alert":true,"title":"Look at the farm","text":"Rule night, set off by event 6."}],"next":7}""")
+        val shown = notifyActions(a, 0L).single() as NotifyAction.Show
+        assertEquals("Look at the farm", shown.event.title)
+    }
+
     @Test fun missingFieldsAndUnknownKeysAreLenient() {
         val a = events("""{"events":[{"id":5},{"nope":1},"text",{"id":6,"alert":"yes","at":"not a time","severity":"loud"}],"extra":{}}""")
         assertEquals(listOf(5L, 6L), a.events.map { it.id })

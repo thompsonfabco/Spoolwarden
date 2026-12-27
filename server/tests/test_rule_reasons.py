@@ -55,7 +55,7 @@ def _cli(monkeypatch, capsys, *argv):
 @pytest.mark.parametrize("code", ["rule_changed", "event_gone", "too_old", "not_allowed", "owner_missing", "failed"])
 def test_pg_each_cause_leaves_its_code(hub, monkeypatch, code):
     if code == "not_allowed":
-        _save([_rule(action=OTHER)])
+        _save([_rule(action=OTHER, arguments={"scope": "x" * 161})])  # longer than the audit holds
     event = _fail(now=datetime.now(timezone.utc) - timedelta(hours=2) if code == "too_old" else None)
     assert hub.loop.rule_journal.poll() == 1
     if code == "rule_changed":

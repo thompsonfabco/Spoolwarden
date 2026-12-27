@@ -395,11 +395,11 @@ def test_alerts_view_is_the_contract(hub):
                           "humidity_high_pct"]
     assert [t["key"] for t in body["types"]] == ["runout", "paused", "failed", "printer_error", "finished", "storage",
                                                  "running_low", "device_down", "humidity", "setup_code",
-                                                 "admin_login_lost"]
+                                                 "admin_login_lost", "rule"]
     assert {t["key"]: t["on"] for t in body["types"]} == {
         "runout": True, "paused": True, "failed": True, "printer_error": True, "finished": False, "storage": True,
         "running_low": True, "device_down": False, "humidity": True, "setup_code": True,
-        "admin_login_lost": True}
+        "admin_login_lost": True, "rule": True}
     assert body["types"][0]["title"] == "Filament ran out" and body["types"][0]["events"] == ["print.runout"]
     assert body["types"][7]["description"] == "A Weigh Station or a printer stopped answering."
     assert body["types"][0]["description"] == ""
@@ -446,7 +446,7 @@ def test_save_changes_the_file_and_returns_the_view(env):
     ({"storage_warn_percent": 95}, "storage_warn_percent",
      "The storage warning must be lower than 95 % used, where storage counts as full."),
     ({"types": {"nope": True}}, "types", "nope is not an alert type. The types are: runout, paused, failed, "
-                                          "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, "
+                                          "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, rule, "
                                           "extension.environment_monitoring.battery_low, extension.presets.export_failed, extension.print_management.maintenance_due."),
     ({"types": {"runout": "yes"}}, "types", "runout must be on or off."),
     ({"last_spool_only": 1}, "last_spool_only", "last_spool_only must be on or off."),

@@ -53,13 +53,14 @@ except ImportError:  # Windows dev PCs: tests only
 
 from . import __version__, config, datastore_mode, demo, envnames, event_sink, hostlayout, modules, output, release, steps
 from .profiles import statexml
-from . import update_preflight
+from . import rule_alerts, update_preflight
 from .release import ReleaseError
 
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between automatic checks, by schedule name
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
 MODULE = "updates"                # the module name the automatic update is switched on under
 QUESTIONS_SINCE = "0.9.0"  # the first release that shows the deductions waiting for the owner's answer
+RULE_ALERT_SINCE = "0.8.90"  # the first release that knows the rule action hub.send_alert
 LOCK = ".lock"              # root-only file in releases/ that an install at work holds a shared lock on
 LOCK_WAIT = 10.0            # seconds an update waits for that lock before it goes on without it
 HW_ASSET = "bambu_hardware.xml"    # the Bambu hardware data file a release carries
@@ -775,6 +776,12 @@ def _job_refusal(name: str, verified: str | None) -> str | None:
         return f"cannot check the settings' modules for the rollback: {e}"
     if on:
         return _unfit_text(target, on)
+    try:
+        problem = _rules_unfit(target)
+    except (OSError, ValueError, ReleaseError) as e:
+        return f"cannot check the settings' rules for the rollback: {e}"
+    if problem:
+        return problem
     return _schema_unfit_text(target) or update_preflight.site(config.load(), older=True, target=target, live=False)
 
 
@@ -845,6 +852,8 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         job.next(f"Downloading {latest}")
         _download(fetcher, s["repo"], latest)
         if not _schema_fits(latest):
+            return 1
+        if downgrade and not _rules_fit(latest):
             return 1
         if downgrade and not _modules_fit(latest):     # after the database check: this one rewrites the settings
             return 1
@@ -1129,6 +1138,32 @@ def _unfit_text(target: str, on: list[str]) -> str:
             + " and ".join(f"`sudo spoolwarden modules disable {n}`" for n in on) + " first")
 
 
+def _rules_unfit(target: str) -> str | None:
+    """Why the saved rules keep `target` from being installed, or None: it refuses every setting over an action it does
+    not know, and its install would fail half way."""
+    if release.parse_version(target) >= release.parse_version(RULE_ALERT_SINCE):
+        return None
+    saved = config.load().get("operational_rules")
+    names = [str(r.get("key")) for r in (saved if isinstance(saved, list) else ())
+             if isinstance(r, dict) and r.get("action") == rule_alerts.KEY]
+    if not names:
+        return None
+    return (f"Spoolwarden {target} does not know the action {rule_alerts.KEY} of the saved rules: {', '.join(names)}. "
+            "Remove them with `sudo spoolwarden config set operational_rules '<the list without them>'` first")
+
+
+def _rules_fit(target: str) -> bool:
+    """Before installing `target`: refuse while a saved rule has an action it does not know. False on refusal."""
+    try:
+        problem = _rules_unfit(target)
+    except (OSError, ValueError, ReleaseError) as e:
+        problem = f"cannot check the settings' rules for the rollback: {e}"
+    if problem:
+        output.err(f"error: {problem}")
+        return False
+    return True
+
+
 def _modules_fit(target: str) -> bool:
     """Before installing `target`: refuse when a module it does not know is on, and drop such a module's false
     entry from the settings (the newer release wrote it when it was switched off). False on refusal."""
@@ -1302,6 +1337,8 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         output.error("no earlier version is kept, so there is nothing to roll back to.")
         return output.FAILED
     if not _schema_fits(target):     # first: a refused rollback changes nothing, and _modules_fit rewrites the settings
+        return 1
+    if not _rules_fit(target):
         return 1
     if not _modules_fit(target):
         return 1

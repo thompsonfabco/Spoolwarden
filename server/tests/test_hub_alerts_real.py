@@ -87,7 +87,7 @@ out.refused = [r.status, await r.json()];
     assert page["toast"] == "Test alert" and page["toasts"] == 1
     assert page["saved"] == "Saved: Print finished, Running low under."
     total = len(alerts.all_types())
-    assert page["after"] == {"finished": True, "low": "300", "badge": f"10 of {total} on"}
+    assert page["after"] == {"finished": True, "low": "300", "badge": f"11 of {total} on"}
     status, body = page["refused"]
     assert status == 400 and list(body["errors"]) == ["running_low_g"] and body["field"] == "running_low_g"
     assert alerts.load()["running_low_g"] == 300 and alerts.load()["types"]["finished"] is True

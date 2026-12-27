@@ -26,7 +26,8 @@ _RULE_REASONS = {  # a rule intent's reason code -> the key of its words
     "rule_changed": "settings_rule_reason_rule_changed", "event_gone": "settings_rule_reason_event_gone",
     "too_old": "settings_rule_reason_too_old", "not_allowed": "settings_rule_reason_not_allowed",
     "owner_missing": "settings_rule_reason_owner_missing", "restored": "settings_rule_reason_restored",
-    "failed": "settings_rule_reason_failed"}
+    "failed": "settings_rule_reason_failed", "too_many": "settings_rule_reason_too_many",
+    "uncertain": "settings_rule_reason_uncertain"}
 
 
 def _sep(text: str) -> str:

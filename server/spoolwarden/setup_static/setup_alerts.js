@@ -6,7 +6,7 @@ import { sbox, requiredField, setGroup, setRefusal, wireGroup } from "./setup_se
 const SW = globalThis.SW; // the shared components of the Hub page
 const SW_ALERTS = globalThis.SW_ALERTS; // the alerts helpers (notifications, device state) of the shared components
 
-const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down", "setup_code", "admin_login_lost"]; // the alert types the page lists, in order
+const ALERT_TYPES = ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low", "humidity", "device_down", "setup_code", "admin_login_lost", "rule"]; // the alert types the page lists, in order
 export const loadAlerts = () => api("alerts");
 export const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"]; // the Alerts group as the settings page registers it
 const alertsOnCount = (al) => (al.types || []).filter((x) => x.on).length;

@@ -98,7 +98,7 @@ def test_pg_claimed_and_denied_rows_are_removed_one_by_one(hub, monkeypatch, cap
 
 
 def test_pg_the_other_action_records_the_discard_too(hub, monkeypatch, capsys):
-    _save([_rule(action="print_management.recompute_schedule")])
+    _save([_rule(action="print_management.recompute_schedule", arguments={"scope": "x" * 161})])
     event = _fail()
     hub.loop.tick()
     assert _rows() == [(event, "denied")]

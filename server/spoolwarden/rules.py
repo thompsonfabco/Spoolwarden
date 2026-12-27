@@ -11,9 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
-from typing import Any
+from typing import Any, Callable
 
-from . import event_kinds
+from . import event_kinds, rule_alerts
 from .core.registry import ContributionRegistry
 
 # Only bounded comparisons over declared event fields are supported.
@@ -26,6 +26,7 @@ _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,95}")
 class ActionSpec:
     key: str  # module-owned action identifier
     parameters: tuple[str, ...] = ()  # required scalar parameter names
+    check: Callable[[dict], None] | None = None  # raises ValueError for arguments the action does not take
 
 
 @dataclass(frozen=True)
@@ -83,10 +84,14 @@ def build_registry(specs: tuple[ActionSpec, ...] = ()) -> ContributionRegistry[A
     return registry
 
 
+# The actions of the Hub's core: every Hub has them, whatever modules are on.
+CORE_ACTIONS = (ActionSpec(rule_alerts.KEY, ("message", "severity"), check=rule_alerts.check_arguments),)
+
+
 def configured_registry(cfg: dict | None = None) -> ContributionRegistry[ActionSpec]:
     from .core.plugins import enabled_trusted_plugins
 
-    specs = []
+    specs = list(CORE_ACTIONS)
     for plugin in enabled_trusted_plugins(cfg):
         for spec in plugin.rule_actions:
             if type(spec) is not ActionSpec or not spec.key.startswith(f"{plugin.meta.name}."):
@@ -105,7 +110,8 @@ def compile_rules(rules: tuple[Rule, ...], actions: ContributionRegistry[ActionS
             raise ValueError("invalid or duplicate rule identifier")
         seen.add(rule.key)
         kind = event_kinds.get(rule.trigger)
-        if kind is None or not kind.emitted or event_kinds.is_security(rule.trigger):
+        if (kind is None or not kind.emitted or event_kinds.is_security(rule.trigger)
+                or rule.trigger == rule_alerts.EVENT):  # a rule's alert never sets off a rule
             raise ValueError("rule trigger must be an operational event")
         action = actions.get(rule.action)
         if (type(rule.enabled) is not bool or len(rule.conditions) > 16
@@ -113,6 +119,8 @@ def compile_rules(rules: tuple[Rule, ...], actions: ContributionRegistry[ActionS
                 or {k for k, _ in rule.arguments} != set(action.parameters)
                 or any(not _scalar(v) for _, v in rule.arguments)):
             raise ValueError("invalid rule arguments")
+        if action.check is not None:
+            action.check(dict(rule.arguments))
         fields = {"severity", "subject.type"} | {f"data.{v}" for v in kind.values}
         for condition in rule.conditions:
             if (type(condition) is not Condition or condition.field not in fields
