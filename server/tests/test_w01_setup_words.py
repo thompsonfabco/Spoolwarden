@@ -34,3 +34,8 @@ def test_the_recorded_release_is_the_highest_of_the_folders(tmp_path):
     env = {"VENV": str(tmp_path / "venv"), "OPT": str(tmp_path), "PATH": "/usr/bin:/bin"}  # what the piece reads
     subprocess.run(["bash", "-euo", "pipefail", "-c", piece], env=env, check=True)
     assert (tmp_path / "installed-release").read_text() == "0.10.0\n"
+
+
+def test_a_stopped_preset_build_is_not_a_failed_unit():
+    unit = (ROOT / "install/systemd/filament-kit-build.service").read_text(encoding="utf-8")
+    assert "\nSuccessExitStatus=SIGTERM\n" in unit

@@ -8,6 +8,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+# stopped by a restore, a move or an update is not a failed build
+SuccessExitStatus=SIGTERM
 User=filament-kit
 Group=filament-kit
 WorkingDirectory=/var/lib/filament-kit
