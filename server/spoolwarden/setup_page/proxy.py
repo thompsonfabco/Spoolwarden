@@ -110,6 +110,8 @@ class HelperClient:
             if sent and writes(req):
                 note_unconfirmed()
                 return {"ok": False, "status": 503, "error": UNCONFIRMED_TEXT, "code": UNCONFIRMED_CODE}
+            if sent or isinstance(e, ConnectionError):      # it runs and dropped the request (its connection limit)
+                return {"ok": False, "status": 503, "error": "the setup helper did not answer; try again"}
             if isinstance(e, PermissionError):
                 return {
                     "ok": False,

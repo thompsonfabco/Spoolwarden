@@ -25,7 +25,7 @@ _TRANSPORT: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 # The helper's operations that change nothing that is kept, from their code. Every other one, also one added later and
 # not classed here, counts as writing.
 READING_OPS = frozenset({
-    "backup_assurance", "backup_last", "backup_list", "backup_open", "cert_info", "enterprise_approver_check",
+    "backup_assurance", "backup_last", "backup_list", "backup_open", "cert_info", "check", "enterprise_approver_check",
     "enterprise_get", "enterprise_sso_status", "inventory_source_probe", "journal", "report_open", "station_pairing",
     "trust_list", "trust_status",
 })
