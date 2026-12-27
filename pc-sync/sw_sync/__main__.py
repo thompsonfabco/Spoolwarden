@@ -1036,7 +1036,7 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
                 for name, action in plan.items():
                     _out(f"{action}: {name}")
                 return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
-            destination = stage(dirs, target, files, row)
+            destination = stage(dirs, target, files, row, adapter.complete if adapter else None)
             _out(f"Validated export staged at {destination}. No live slicer presets were changed.")
             return 0
     except NativeFolderMissing as exc:

@@ -57,6 +57,30 @@ def test_cli_installs_only_reviewed_prusa_settings(tmp_path, monkeypatch):
     assert installed.read_bytes() == original
 
 
+@pytest.mark.parametrize("slicer", ["prusa", "superslicer"])
+def test_the_first_layer_gets_the_temperatures_too(tmp_path, slicer):
+    """The Hub's file (also an older Hub's) names no first layer, and the slicer then prints it at 200 with a cold bed."""
+    from dataclasses import replace
+    from sw_sync import prusa, superslicer
+
+    live, state = tmp_path / "filament", tmp_path / "state"
+    live.mkdir()
+    adapter = replace({"prusa": prusa, "superslicer": superslicer}[slicer].ADAPTER,
+                      destination=lambda: live, running=lambda: False)
+    name = "Spoolwarden 1 ABS.ini"
+    hub = b"filament_type = ABS\ntemperature = 250\nbed_temperature = 100\n"
+    first = b"first_layer_temperature = 250\nfirst_layer_bed_temperature = 100\n"
+    older = replace(adapter, complete=None)         # as an earlier Slicer Sync installed it
+    assert install(older, {name: hub}, state, apply=True) == {name: "create"}
+    assert install(adapter, {name: hub}, state, apply=True) == {name: "update"}     # not the user's change
+    assert (live / name).read_bytes() == hub + first
+    assert install(adapter, {name: hub}, state, apply=True) == {name: "unchanged"}
+    assert install(adapter, {name: hub + first}, state, apply=True) == {name: "unchanged"}   # nothing twice
+    row = {"target": slicer, "format": "ini", "files": 1, "manifest_sha256": "0" * 64}
+    staged = stage(store.AppDirs(tmp_path), slicer, {name: hub}, row, adapter.complete)
+    assert (staged / name).read_bytes() == hub + first
+
+
 def test_superseded_backup_retained_until_last_preset_changes(tmp_path):
     live = tmp_path / "live"
     live.mkdir()
