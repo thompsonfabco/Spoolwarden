@@ -246,12 +246,12 @@ def test_singleton_fallback_requires_acknowledgement(env):
 
 
 def _restart():
-    from spoolwarden.spoolman import Spoolman
+    from spoolwarden.inventory_client import InventoryClient
     inputs = json.load(sys.stdin)
     journal = events.EventStore(inputs["path"])
     provider = Provider(journal if inputs["enabled"] else None)
     plugin.EnterpriseStorageProvider = lambda: provider
-    client = TestClient(api.create_app(sm=Spoolman(inputs["url"])))
+    client = TestClient(api.create_app(sm=InventoryClient(inputs["url"])))
     assert hooks.get_providers().storage is provider
     selected = events.store()
     before = selected.last_id()

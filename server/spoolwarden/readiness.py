@@ -99,7 +99,7 @@ def last() -> dict[str, str | bool] | None:
 
 
 def _listener_pending() -> bool:
-    """The printer listener (7912) has not yet reported the policy generation its installed drop-in names. A stale
+    """The printer listener has not yet reported the policy generation its installed drop-in names. A stale
     policy is its own reason, never an unavailable inventory. No store is opened."""
     from . import moonraker_takeover
 

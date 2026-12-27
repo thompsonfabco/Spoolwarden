@@ -22,6 +22,7 @@ from collections import Counter
 from . import datastore_mode, event_sink, inventory, placement, storage
 from .inventory_port import inventory_provider, peek_bound_spools
 from .spoolman import SpoolmanError
+from .inventory_client import InventoryError
 from .storage import BULK, CONTAINERS, MATERIALS, Location, Problem, Storage
 
 log = logging.getLogger("spoolwarden.storage")
@@ -673,10 +674,10 @@ def save(sm, body) -> dict:
                     else:
                         log.exception("storage rename job")
                         error = UNFINISHED
-                        if isinstance(e, SpoolmanError) or (isinstance(e, StorageRefused) and e.status == 502):
+                        if isinstance(e, InventoryError) or (isinstance(e, StorageRefused) and e.status == 502):
                             error = f"Error: The inventory service may be down.\nFix: {say('storage_fix_resume_failed')}"
                             # the service said why: no guess that it is down
-                            if isinstance(e, SpoolmanError) and e.said:
+                            if isinstance(e, InventoryError) and e.said:
                                 error = f"Error: {e.said}\nFix: {say('storage_fix_refused')}"
                             elif isinstance(e, StorageRefused) and e.told:
                                 error = e.told

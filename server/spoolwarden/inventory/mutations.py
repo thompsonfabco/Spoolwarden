@@ -15,6 +15,7 @@ def _pkg_fn(name: str, default):
 
 from .. import event_sink, placement, spool_reuse, storage, tags
 from ..datastore_mode import DatastoreRefused
+from ..inventory_client import InventoryError
 from ..inventory_port import unlisted_spool
 from ..profiles import builds, lines as lines_mod
 from ..profiles.errors import ProfileError
@@ -310,7 +311,7 @@ def _write_items(sm, placed, vendors, fils, result, dry, exact, once=None) -> No
             result.waiting = True
             stored = once.create(body) if once else inventory_provider(sm).create_spool(body)
             if not isinstance(stored, dict) or stored.get("id") is None:
-                raise SpoolmanError("the inventory's answer does not name the new spool", status=200, unsure=True)
+                raise InventoryError("the inventory's answer does not name the new spool", status=200, unsure=True)
             sid = stored["id"]
             result.spool_ids.append(sid)
             result.waiting = False
@@ -945,8 +946,8 @@ def _run_plan(sm: Spoolman | InventoryProvider, plan: dict, step, publication, r
             if "registered" in plan:
                 try:
                     row = provider.get_spool(sid)
-                except (SpoolmanError, ValueError, TypeError, OSError) as exc:
-                    if isinstance(exc, SpoolmanError) and exc.status != 404:
+                except (InventoryError, ValueError, TypeError, OSError) as exc:
+                    if isinstance(exc, InventoryError) and exc.status != 404:
                         raise
                     raise storage.InventoryChanged() from exc
                 if (not isinstance(row, dict) or type(row.get("id")) is not int or
