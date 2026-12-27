@@ -34,13 +34,12 @@ from . import adapters, detect, discovery, lanes
 from . import manual as kmanual
 from . import usage as kusage
 from . import hardware as kh
-from .adapters.base import UnitState
+from .adapters.base import SENSORS, UnitState, sensor_values
 from .loads import LoadsMixin
 from .moonraker import Moonraker, MoonrakerError, Offline, Subscriber, Unauthorized
 
 log = logging.getLogger(__name__)
 COMMON = ("print_stats", "toolhead", "virtual_sdcard", "heater_bed", "webhooks", "display_status")
-SENSORS = ("filament_switch_sensor ", "filament_motion_sensor ")    # Klipper's runout sensors: `filament_detected`
 GCODE_STATE = {"printing": "RUNNING", "paused": "PAUSE", "complete": "FINISH", "cancelled": "FAILED",
                "error": "FAILED", "standby": "IDLE"}
 SPOOL_CACHE = 30.0
@@ -662,9 +661,7 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             st = dict(c.status)
         ps = st.get("print_stats") or {}
-        sensors = {k: v["filament_detected"] for k, v in st.items()
-                   if k.startswith(SENSORS) and isinstance(v, dict) and isinstance(v.get("filament_detected"), bool)
-                   and v.get("enabled", True) is not False}
+        sensors = sensor_values(st)
         active = None
         try:
             units = self.slots(pid) if slot else []

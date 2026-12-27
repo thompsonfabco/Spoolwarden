@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .. import hardware as kh
-from .base import Adapter, SlotState, UnitState, UnknownSlot, fill, say_for, spool_value
+from .base import Adapter, SlotState, UnitState, UnknownSlot, fill, say_for, sensor_values, spool_value
 
 
 def _slot(model) -> kh.Slot:
@@ -19,8 +19,10 @@ class Single(Adapter):
     def read(self, status, spool_id, db, model, system, hw):
         s = _slot(model)
         printing = (status.get("print_stats") or {}).get("state") == "printing"
+        seen = sensor_values(status).values()     # one extruder: every runout sensor is on its filament path
+        present = all(seen) if seen else None
         return [UnitState(0, s.label, "toolhead",
-                          [SlotState(s.label, say_for(s, hw), spool_value(spool_id), printing, None)])]
+                          [SlotState(s.label, say_for(s, hw), spool_value(spool_id), printing, present)])]
 
     def spool_on(self, status, spool_id, db, label, model, system):
         self._check(label, model)

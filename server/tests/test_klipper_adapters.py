@@ -53,6 +53,21 @@ def test_single_generic_label_T0():
     assert adapters.get("single").read({}, None, None, m, s, hw)[0].slots[0].label == "T0"
 
 
+def test_single_slot_follows_the_runout_sensor():
+    m, s, hw = ctx("generic", "single")
+
+    def present(**sensors):
+        st = {f"filament_{kind}_sensor {name}": value for name, (kind, value) in sensors.items()}
+        return adapters.get("single").read(st, 7, None, m, s, hw)[0].slots[0].present
+
+    there, gone = {"filament_detected": True, "enabled": True}, {"filament_detected": False, "enabled": True}
+    assert present(a=("switch", there)) is True
+    assert present(a=("switch", gone)) is False
+    assert present(a=("switch", there), b=("motion", gone)) is False
+    assert present(a=("switch", {**gone, "enabled": False})) is None
+    assert present() is None
+
+
 def test_single_set_and_clear_gcode():
     m, s, hw = ctx("SOVOL-SV08-MAX", "single")
     a = adapters.get("single")

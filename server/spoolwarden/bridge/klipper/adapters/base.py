@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 
 from .. import hardware as kh
 
+SENSORS = ("filament_switch_sensor ", "filament_motion_sensor ")    # Klipper's runout sensors: `filament_detected`
+
 
 class UnknownSlot(Exception):
     pass
@@ -52,6 +54,13 @@ def spool_value(v) -> int | None:
     if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
         return None
     return v
+
+
+def sensor_values(status: dict) -> dict[str, bool]:
+    """{object: filament_detected} of the runout sensors that are switched on."""
+    return {k: v["filament_detected"] for k, v in status.items()
+            if k.startswith(SENSORS) and isinstance(v, dict) and isinstance(v.get("filament_detected"), bool)
+            and v.get("enabled", True) is not False}
 
 
 def say_for(slot: kh.Slot, hw: kh.Hardware) -> list[str]:
