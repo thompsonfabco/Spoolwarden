@@ -545,8 +545,9 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
   (when you are not root, so it can't read the pairing).
 
 Your spool inventory is in the Hub page, the web app and the apps. Port 7912 of the Hub (`http://<computer name>.local:7912`,
-where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is not a web page: it
-is the Klipper and Spoolman-compatible API port, which answers only the Klipper printers you registered and the clients you list.
+where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is the Klipper and
+Spoolman-compatible API port: a browser that opens it gets one short page with the way to the Hub. It answers only the
+Klipper printers you registered and the clients you list.
 
 ## Storage locations
 

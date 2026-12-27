@@ -242,7 +242,7 @@ shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`,
   nothing waits; pair later with `sudo spoolwarden pair`.
 - Typing a secret (the Access Code, the Anthropic key, the web passphrase) shows a `*` for each character.
 - **The Hub page and the web app**, where your spool list lives, open in any web browser at home at the address on the
-  `Done` line. Port 7912 is not a web page: it is the Klipper and Spoolman-compatible API port.
+  `Done` line. Port 7912 is the Klipper and Spoolman-compatible API port: a browser that opens it gets one short page with the way to the Hub.
 
 You can run the installer again at any time. It never deletes your spools or settings.
 
