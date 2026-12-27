@@ -422,8 +422,8 @@ def _open_encrypted_for_restore(
 
     if given and stored is not None and stored not in candidates:
         raise backup_crypt.WrongPasswordOrDamaged(
-            f"{backup_crypt.WRONG_MESSAGE} Only the password you gave was tried. This Hub has a saved backup password: "
-            "run the restore without giving one to use it.")
+            f"{backup_crypt.WRONG_MESSAGE.removesuffix(' Nothing was changed.')} Only the password you gave was tried. "
+            "This Hub has a saved backup password: run the restore without giving one to use it. Nothing was changed.")
     raise backup_crypt.WrongPasswordOrDamaged()
 
 

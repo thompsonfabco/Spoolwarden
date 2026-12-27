@@ -408,7 +408,6 @@ def _admin_refusal(
     key: str,
     client: str,
     pol: dict,
-    now: dt.datetime,
     lock_max: int,
     *,
     device: str = "",
@@ -495,7 +494,6 @@ def reserve_attempt(
                 return (), tarpit, False
             return (res.reservation,), tarpit, False
 
-        now = _now_utc()
         tiers, known_here, net_known, known_lane = _admin_backoff_tiers(
             wtx,
             key,
@@ -714,7 +712,6 @@ def login_precheck(
 
     pol = policy if policy is not None else load_policy(tx=tx)
     lock_max, lock_window = _lock_limits(pol)
-    now = _now_utc()
     clean_name = fold_username(name)
 
     def _run(wtx: Any) -> tuple[bool, str]:
@@ -731,14 +728,14 @@ def login_precheck(
                 if lockout_repo.attempt_count(wtx, lockout_key_for_account(user_id), lock_window) >= lock_max:
                     refuse = True
             elif client:
-                if _admin_refusal(wtx, user_id, client, pol, now, lock_max, device=device) is not None:
+                if _admin_refusal(wtx, user_id, client, pol, lock_max, device=device) is not None:
                     refuse = True
         elif clean_name:
             name_key = lockout_key_for_name(clean_name)
             if lockout_repo.attempt_count(wtx, name_key, lock_window) >= lock_max:
                 refuse = True
             elif client and _admin_refusal(
-                wtx, name_key, client, pol, now, lock_max, device=device, count_account=False
+                wtx, name_key, client, pol, lock_max, device=device, count_account=False
             ) is not None:
                 refuse = True
         return refuse, lane
