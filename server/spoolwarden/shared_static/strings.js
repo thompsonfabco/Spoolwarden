@@ -6390,6 +6390,7 @@ window.SW_TEXT = Object.freeze({
   "prod_maint_overridden_toast": "Maintenance override recorded.",
   "check_klipper_port_open": "Klipper compatibility port open to {count} printers and clients",
   "check_klipper_port_open_fix": "remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo spoolwarden klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo spoolwarden inventory api-clients",
+  "check_klipper_port_printers": "Klipper compatibility port open for the printers: {names}",
   "check_klipper_port_unarmed": "Klipper compatibility port is on but not armed",
   "check_klipper_port_taken": "Another program is using the Klipper compatibility port {port}",
   "check_klipper_port_taken_fix": "to see which one: sudo ss -ltnp 'sport = :{port}'; stop it, then run: sudo spoolwarden features apply",

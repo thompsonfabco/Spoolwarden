@@ -542,10 +542,12 @@ def library_rows() -> Iterator[Row]:
 
 def _library_rows() -> Iterator[Row]:
     from . import cli, library
-    st = cli.library.status()
+    with moved_store.shared():    # the day of the update and the status
+        current = library._pointer("current.json")
+        st = cli.library.status()
     source = st["source"]
     if source == "updated":
-        at = (library._pointer("current.json") or {}).get("at")
+        at = (current or {}).get("at")
         if isinstance(at, (int, float)) and not isinstance(at, bool):
             source = f"updated {time.strftime('%Y-%m-%d', time.localtime(at))}"
     n = st["local"]
@@ -946,17 +948,34 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 
     yield from _marked(datastore_rows())
     yield from _marked(settings_file_rows(), settings=True)
-    yield from _marked(backup_rows())
+    forwarded, siem = [], []
+    with moved_store.shared():    # the backup's events, the forwarded connections and SIEM delivery: two tasks' reads
+        backups = [*_marked(backup_rows())]
+        if "enterprise" in on and "server" in on:
+            forwarded = [*_marked(_forwarded_loopback_rows(), settings=True)]
+        if "server" in on:
+            siem = [*_marked(siem_rows(cfg), settings=True)]
+    yield from backups
     yield from _marked(_ignored_emergency_files())
     if "server" in on:
         yield from _marked(inventory_rows(cfg, on), settings=True)
     yield from _update_rows()
     yield from _cut_apply_rows()
-    if "enterprise" in on and "server" in on:
-        yield from _marked(_forwarded_loopback_rows(), settings=True)
+    yield from forwarded
 
-    if "ai_intake" in on:
-        yield from _marked(_key_rows(client_factory, live_key), settings=True)
+    keys, reads, usage = [], [], []
+    with moved_store.shared():    # plain reads with nothing to wait for between them
+        # first in the block: its first read must really ask the database
+        renames = [*_marked(rename_rows())]
+        if "ai_intake" in on and not live_key:
+            keys = [*_marked(_key_rows(client_factory, live_key), settings=True)]
+        if "server" in on:
+            reads = [*_reads_rows(cfg), *_marked(save_rows())]
+        if "printers" in on:
+            usage = [*_marked(settlement_rows(), settings=True), *_marked(klipper_usage_rows(), settings=True)]
+
+    if "ai_intake" in on:    # a live check calls the cloud: with no connection held
+        yield from keys if not live_key else _marked(_key_rows(client_factory, live_key), settings=True)
     if "local_intake" in on:
         yield from _marked(local_reader_rows(cfg), settings=True)
 
@@ -986,7 +1005,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         with moved_store.shared():    # the storage list and the alert settings
             found = [*_marked(storage_rows(api_up), settings=True), *_marked(alerts_rows(cfg, disks), settings=True)]
         yield from found
-        yield from _marked(siem_rows(cfg), settings=True)
+        yield from siem
     if "enterprise" in on or _converted():
         yield from _marked(enterprise_db_rows(cfg, master_key) if master_key else enterprise_db_rows(cfg),
                            settings=True)
@@ -1024,19 +1043,12 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                                 key="devices.out-of-date")
         except datastore_mode.DatastoreRefused as exc:
             yield _refusal_row(exc, "devices.out-of-date", "Devices")
-    if "server" in on:
-        with moved_store.shared():    # the reads used and the saves
-            found = [*_reads_rows(cfg), *_marked(save_rows())]
-        yield from found
-    with moved_store.shared():    # its own: the check's first read must really ask the database
-        found = [*_marked(rename_rows())]
-    yield from found
+    yield from reads
+    yield from renames
     yield from _marked(damaged_rows())
     if "printers" in on:
         yield from _marked(hardware_rows(), settings=True)
-        with moved_store.shared():
-            found = [*_marked(settlement_rows(), settings=True), *_marked(klipper_usage_rows(), settings=True)]
-        yield from found
+        yield from usage
     if "presets" in on:
         yield from _marked(profile_rows(), settings=True)
     elif "library" in on:
@@ -1074,10 +1086,23 @@ def waiting_rows() -> Iterator[Row]:
         yield Row(INFO, f"{held}: {why}.", group="Hub", key="hub.alerts-waiting")
 
 
+def _port_printers(state: dict) -> str:
+    """The names of the Klipper printers the listener's open port is for. "" when it is open to more than those (a listed
+    API client, an address that is no registered printer's) or for no printer, and when that cannot be told."""
+    if state["port_holder"] != "listener" or state.get("api_clients") or not state["clients"]:
+        return ""
+    from . import moonraker_takeover
+    from .bridge import registry
+    try:
+        return ", ".join(moonraker_takeover.admitted_names(registry.peek(), state["clients"]))
+    except Exception:  # noqa: BLE001 - not told: the row warns
+        return ""
+
+
 def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
     """The built-in inventory's rows, filed under Hub and Printers: the service answers; an unfinished update (2.5/2.7,
-    the recovery or repair line); the Klipper compatibility port (3.1) and, with Enterprise on, how many printers it is
-    open to (5.4); the printers still on an old address; the old data kept aside (5.3); usage the Hub could not write
+    the recovery or repair line); the Klipper compatibility port (3.1) and, with Enterprise on, which printers it is
+    open for, or how many printers and clients when it is open to more (5.4); the printers still on an old address; the old data kept aside (5.3); usage the Hub could not write
     (F48). Each part is read through `setup_console.inventory_state`, which never raises: a part it cannot read is no row."""
     from . import cli
     from .setup_console import inventory_state as inv
@@ -1120,6 +1145,9 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         if not state["armed"] and not closed:    # it answers 503: an apply that was cut left it so
             yield Row(FAIL, catalogue_text("check_klipper_port_unarmed", "Klipper compatibility port is on but not armed"),
                       f"sudo {address_texts.COMMAND} features apply", action="apply", group="Printers", key="printers.klipper-port")
+        elif "enterprise" in on and (names := _port_printers(state)):
+            yield Row(OK, catalogue_text("check_klipper_port_printers", "Klipper compatibility port open for the printers: {names}",
+                                         names=names), group="Printers", key="printers.klipper-port-open")
         elif "enterprise" in on:
             yield Row(FAIL, catalogue_text("check_klipper_port_open", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       catalogue_text("check_klipper_port_open_fix", "remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo {command} klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo {command} inventory api-clients"),
@@ -1478,7 +1506,7 @@ def backup_rows() -> Iterator[Row]:
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
         with moved_store.shared():
-            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"])["events"]
+            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"], only_events=True)["events"]
         ours = [e for e in found      # a refused upload is not a backup of this Hub that failed
                 if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)]
         done = [e for e in ours if e["kind"] == "backup.finished"]

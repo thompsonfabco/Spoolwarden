@@ -457,6 +457,26 @@ def test_enterprise_names_how_many_printers_the_port_is_open_to(env, monkeypatch
     assert not any(k.startswith("old.") for k in rows)
 
 
+def test_enterprise_port_row_is_fine_when_only_registered_printers_are_admitted(env, monkeypatch, tmp_path):  # noqa: F811
+    from spoolwarden.bridge import registry
+
+    def printer(name, host):
+        return registry.Printer(serial=name, name=name, host=host, family="klipper", configured=True)
+
+    both = {"a": printer("Voron", "192.0.2.40"), "b": printer("Ender", "192.0.2.41")}
+    monkeypatch.setattr(registry, "peek", lambda: both)
+    cases = {"fine": ON,
+             "client": SimpleNamespace(**{**vars(ON), "api_clients": 1}),
+             "stranger": SimpleNamespace(**{**vars(ON), "clients": (*ON.clients, "192.0.2.99")}),
+             "no-printer": SimpleNamespace(**{**vars(ON), "clients": (), "api_clients": 1})}
+    rows = {}
+    for name, listener in cases.items():
+        (tmp_path / name).mkdir()
+        rows[name] = _rows(monkeypatch, tmp_path / name, enterprise=True, listener=listener)["printers.klipper-port-open"]
+    assert rows["fine"].state == status.OK and rows["fine"].text == "Klipper compatibility port open for the printers: Voron, Ender"
+    assert {name: row.state for name, row in rows.items() if name != "fine"} == dict.fromkeys(("client", "stranger", "no-printer"), status.FAIL)
+
+
 def test_the_port_row_counts_listed_api_clients_and_shows_for_a_clients_only_hub(env, monkeypatch, tmp_path):  # noqa: F811
     """B-S4: a Hub with API clients and no printer runs the listener, so the row shows and counts them."""
     only = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=(), api_clients=3)

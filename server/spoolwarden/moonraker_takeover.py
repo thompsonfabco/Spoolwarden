@@ -1182,6 +1182,16 @@ def _resolved(known: Mapping) -> dict:
     return out
 
 
+def admitted_names(printers: Mapping, clients: Sequence[str]) -> list[str]:
+    """The names of the registered Klipper printers at the listener's addresses `clients` (their names are looked up);
+    [] when one of the addresses is no such printer's."""
+    known = _klipper_printers(printers)
+    seen = _resolved(known)
+    if set(clients) - set(seen.values()):
+        return []
+    return [_name(pid, known[pid]) for pid, ip in seen.items() if ip in clients]
+
+
 def follow_printer(cfg: dict, pid: str, *, added: bool, offer: bool = True) -> list[str]:
     """`follow_printers` for one change."""
     return follow_printers(cfg, [(pid, added)], offer=offer)

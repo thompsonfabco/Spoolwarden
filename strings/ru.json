@@ -7114,6 +7114,7 @@
   "prod_maint_overridden_toast": "Переопределение обслуживания записано.",
   "check_klipper_port_open": "Порт совместимости с Klipper открыт для принтеров и клиентов: {count}",
   "check_klipper_port_open_fix": "удалите принтеры в консоли хаба (#inventory/klipper), при этом запрос сохраняется, затем выполните: sudo {command} klipper-compat --pending; удалите клиентов API в разделе «Настройки > Инвентарь > Клиенты API» или командой: sudo {command} inventory api-clients",
+  "check_klipper_port_printers": "Порт совместимости с Klipper открыт для принтеров: {names}",
   "check_klipper_port_unarmed": "Порт совместимости с Klipper включён, но не взведён",
   "check_klipper_port_taken": "Порт совместимости с Klipper {port} занят другой программой",
   "check_klipper_port_taken_fix": "узнайте, какой именно: sudo ss -ltnp 'sport = :{port}'; остановите её, затем выполните: sudo {command} features apply",
