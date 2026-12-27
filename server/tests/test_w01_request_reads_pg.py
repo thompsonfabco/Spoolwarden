@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="the host record and the
 LOCK = "LOCK TABLE devices.paired_device IN SHARE ROW EXCLUSIVE MODE"  # what a pairing writer holds
 # checkouts one request may take, with room for one more than measured when the pin was set
 MOST = {"/api/info": 4, "/api/alerts": 6}
-HEALTH_MOST = 35  # /api/health with these modules on: exactly the measured count, no room (64 when every read took its own)
+HEALTH_MOST = 24  # /api/health with these modules on: exactly the measured count, no room (64 when every read took its own)
 CHECKED_MODULES = ("enterprise", "server", "printers", "presets", "library", "web", "print_management", "station",
                    "local_intake", "ai_intake")  # the modules that add rows to /api/health
 
@@ -108,11 +108,23 @@ def test_a_request_takes_few_checkouts_and_no_lock(hub, counted):
         assert all("restore_pending" in s for s in counted["statements"] if "current_database" in s), path
 
 
+def _stored_catalog_with_skipped_entries() -> None:
+    """A downloaded catalog whose index says it left an entry out: the Checks read the index again for that."""
+    raw = json.dumps({"schema_version": library.SCHEMA_VERSION, "library_version": 1, "count": 0, "entries": [],
+                      "skipped": {"entries": 1}}).encode()
+    name = "1-20261226T000000Z"
+    with moved_store.write() as tx:
+        library._put_version(tx, name, 1, raw, {})
+        library._write_state("current.json", {"dir": name, "version": 1, "at": 1.0,
+                                              "index_sha256": hashlib.sha256(raw).hexdigest()}, tx)
+
+
 def test_the_checks_answer_reads_what_belongs_together_on_one_checkout(hub, counted):
     client, token, _stores = hub
     cfg = config.load()
     cfg["modules"] = modules.module_map(modules.enabled(cfg) | set(CHECKED_MODULES), cfg)    # every group of rows
     config.save(cfg)
+    _stored_catalog_with_skipped_entries()
     assert _get(client, token, "/api/health").status_code == 200     # warm, as above
     _clear(counted)
     answer = _get(client, token, "/api/health")
@@ -149,13 +161,7 @@ def test_a_save_inside_asked_once_leaves_no_old_settings(hub):
 def test_the_catalog_index_is_parsed_with_no_connection_held(hub, monkeypatch):
     _client, _token, stores = hub
     pool = stores["service"].read._connector
-    raw = json.dumps({"schema_version": library.SCHEMA_VERSION, "library_version": 1, "count": 0, "entries": [],
-                      "skipped": {"entries": 1}}).encode()
-    name = "1-20261226T000000Z"
-    with moved_store.write() as tx:
-        library._put_version(tx, name, 1, raw, {})
-        library._write_state("current.json", {"dir": name, "version": 1, "at": 1.0,
-                                              "index_sha256": hashlib.sha256(raw).hexdigest()}, tx)
+    _stored_catalog_with_skipped_entries()
     assert library.status()["skipped"]     # warm: the parsed library is kept, the skipped text is read each time
     held, parse = [], json.loads  # connections out at each parse of the index; the real call
 

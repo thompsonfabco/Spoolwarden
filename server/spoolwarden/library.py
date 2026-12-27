@@ -836,8 +836,11 @@ def load() -> Library:
     cached = _load_cache
     if cached is not None and cached[0] == key:
         return cached[1]
+    moved_store.release_shared()    # a caller's shared checkout: not held over the bundled index's file
     root, idx, source = _current()
-    lib = Library(root, idx, source, _load_local())
+    local = _load_local()
+    moved_store.release_shared()    # nor while the tables are built
+    lib = Library(root, idx, source, local)
     _load_cache = (key, lib) if key == _load_key() else None
     return lib
 
@@ -1897,7 +1900,7 @@ def skipped_text() -> str | None:
 
 def status() -> dict:
     from . import moved_store   # lazily, see _in_database
-    lib = load()
-    with moved_store.shared():
+    with moved_store.shared():    # the pointer, the last check and the skipped entries
+        lib = load()
         return {"version": lib.version, "source": lib.source, "local": lib.local_count,
                 "url": display_url(configured_url()), "last_check": last_check(), "skipped": skipped_text()}

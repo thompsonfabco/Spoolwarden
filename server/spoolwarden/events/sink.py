@@ -781,8 +781,16 @@ def write_many(items: list[dict]) -> list[int]:
 
 def read(since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *, since_at=None,
          activity: bool = False, subject: str | None = None, actor: str | None = None,
-         include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
-    return store().read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
+         include_undo: bool = False, newest: int | None = None, audit=None, only_events: bool = False) -> dict:
+    """`only_events`, with `newest`: just {"events"}, the newest of `kinds` (no `next`, no `oldest`). The head and the
+    oldest id are still asked, so the read fails where a full one does; both first, on the auditor's one checkout."""
+    st = store()
+    if only_events and isinstance(st, PgEventStore):
+        prefixes = tuple(p.strip() for p in (kinds or ()) if p and p.strip())
+        st.last_id()
+        st.oldest(audit=audit)
+        return {"events": st._events_after(0, prefixes, None, audit=audit, last=newest)}
+    return st.read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
                         actor=actor, include_undo=include_undo, newest=newest, audit=audit)
 
 

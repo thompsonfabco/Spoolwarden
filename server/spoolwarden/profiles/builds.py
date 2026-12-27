@@ -358,7 +358,7 @@ def _dir() -> Path:
 
 def _live() -> Path:
     if moved_store.in_database("C02"):
-        return _pg_live()
+        return config.once("profiles.live", _pg_live)    # one Checks request asks it once (meta, owner, updates)
     folder = _dir() / "live"
     datastore_mode.guard_store("C02", folder)
     return folder
@@ -2210,6 +2210,7 @@ def status() -> dict:
 
 
 def _status() -> dict:
+    meta = _meta()    # first: it ends the shared checkout, and the reads below then share the next one
     try:
         n_lines = len(lines_mod.load())
     except lines_mod.LineStoreError:
@@ -2217,7 +2218,6 @@ def _status() -> dict:
     c = current()
     m = manifest(c["stamp"]) if c else None
     m = m or {}
-    meta = _meta()
     o = owner()
     ups = [t for t in (meta.get("live_at"), meta.get("system_at"), meta.get("orca_live_at"),
                        meta.get("orca_system_at")) if isinstance(t, (int, float))]
