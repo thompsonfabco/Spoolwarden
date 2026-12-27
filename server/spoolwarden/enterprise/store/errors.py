@@ -126,6 +126,12 @@ class PermissionDenied(StoreError):
         self.sqlstate = sqlstate
 
 
+class RightMissing(PermissionDenied):
+    """The Hub's database role lacks a right: PostgreSQL's own check, not a refusal of the person or session."""
+
+    rights_refused = True      # the database answers; its rights have to be looked at (`rights_refused`)
+
+
 class TransactionConflict(StoreError):
     """The transaction lost to another one (SQLSTATE class 40: serialization failure, deadlock): the same work may
     succeed when run again."""
@@ -220,8 +226,9 @@ def translate_db_error(exc: BaseException) -> StoreError | None:
         return None
 
     if isinstance(sqlstate, str):
-        if sqlstate == "42501":
-            return PermissionDenied(str(exc), sqlstate=sqlstate)
+        if sqlstate == "42501":    # our own RAISE also uses it, for a refused person or session
+            checked = getattr(getattr(exc, "diag", None), "source_function", None) == "aclcheck_error"
+            return (RightMissing if checked else PermissionDenied)(str(exc), sqlstate=sqlstate)
         if sqlstate in _UNAVAILABLE_SQLSTATES or sqlstate[:2] in _UNAVAILABLE_PREFIXES:
             return StoreUnavailable(str(exc), reason=sqlstate)
         if sqlstate[:2] == "40":

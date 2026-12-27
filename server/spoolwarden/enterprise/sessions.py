@@ -311,7 +311,9 @@ def validate_session(
             ) as (wtx, wrow):
                 sessions_repo.touch(wtx, wrow.session_id)
                 sess_dict = user_row_to_session_dict(wrow)
-        except PermissionDenied:
+        except PermissionDenied as exc:
+            if getattr(exc, "rights_refused", False):    # not the session's fault: said as the database's
+                raise
             return None
 
     return sess_dict

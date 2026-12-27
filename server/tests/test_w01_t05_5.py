@@ -20,7 +20,9 @@ from spoolwarden.enterprise.auth import helper_client, signin
 from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
 from spoolwarden.enterprise.auth.types import Kind
 from spoolwarden.enterprise.store import conninfo, handles, pool, retry, tx as store_tx
-from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable, TransactionConflict
+from spoolwarden.enterprise import sessions, store as store_mod
+from spoolwarden.enterprise.store.errors import (PermissionDenied, RightMissing, StoreBusy, StoreUnavailable,
+                                                TransactionConflict)
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider
 from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
 from spoolwarden.enterprise.store.restore import pg_dump_restore
@@ -34,7 +36,7 @@ from spoolwarden.web.app import _approval_error_key
 from spoolwarden.web.intake.state import IntakeStateMixin
 from test_enterprise_auth_engine import _DummyProvider, _InMemoryHarness, isolated_registry  # noqa: F401 - fixture
 from test_enterprise_auth_engine import _client as _sign_in_client
-from test_setup_page import client, env, make, post  # noqa: F401 - env is a fixture
+from test_setup_page import app, client, env, helper, make, manager, post  # noqa: F401 - env and the rest are fixtures
 
 
 class Lost(Exception):
@@ -239,6 +241,59 @@ def test_a_timeout_with_free_places_is_not_busy(monkeypatch):
     assert not isinstance(caught.value, StoreBusy) and caught.value.reason == "PoolTimeout"
 
 
+def test_a_timeout_while_others_are_served_is_busy(monkeypatch):
+    class PoolTimeout(Exception):
+        __module__ = "psycopg_pool"
+
+    connector = pool._PooledConnector(None, "service_r", pool.PoolSpec(pooled=True, max_size=4))
+
+    @contextmanager
+    def connection(timeout):
+        connector._served += 1    # another caller got a sound connection while this one waited
+        raise PoolTimeout("no connection")
+        yield
+
+    monkeypatch.setattr(pool, "_check_before_connect", lambda: None)
+    connector._pool = SimpleNamespace(connection=connection)
+    with pytest.raises(StoreBusy):
+        with connector.connection():
+            pytest.fail("no pool connection")
+
+
+def test_a_right_the_hubs_role_lacks_is_told_as_the_databases(pg_db):
+    with closing(pool._PooledConnector(conninfo.load_config(), "service_w", pool.PoolSpec(pooled=True, max_size=1))) as connector:
+        connector.open()
+        with pytest.raises(PermissionDenied) as caught:
+            with connector.connection() as conn:
+                conn.execute("DELETE FROM sw_meta.datastore_singleton")
+    assert isinstance(caught.value, RightMissing)
+    response = middleware._store_error_response(caught.value)
+    assert (response.status_code, json.loads(response.body)["reason"]) == (503, "role_rights")
+    assert middleware._store_error_response(PermissionDenied("not permitted")).status_code == 401
+
+
+@pytest.mark.parametrize("error", [RightMissing("lacks"), PermissionDenied("not permitted")])
+def test_a_session_touch_the_role_may_not_write_does_not_end_the_session(monkeypatch, error):
+    class Write:
+        @contextmanager
+        def user(self, *_a, **_k):
+            raise error
+            yield
+
+    class Read:
+        @contextmanager
+        def user(self, *_a, **_k):
+            yield None, {"id": "s"}
+
+    monkeypatch.setattr(store_mod, "get", lambda _proc: SimpleNamespace(read=Read(), write=Write()))
+    monkeypatch.setattr(sessions, "user_row_to_session_dict", lambda _row: {"id": "s", "user_id": "u"})
+    if isinstance(error, RightMissing):
+        with pytest.raises(RightMissing):
+            sessions.validate_session("fks_x", process="service")
+    else:
+        assert sessions.validate_session("fks_x", process="service") is None
+
+
 def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):
     class TooManyRequests(Exception):
         __module__ = "psycopg_pool"
@@ -432,3 +487,14 @@ def _assert_busy_sign_in(registry, monkeypatch, step, error, reason):
         outcome = signin.begin_identify(proof, _sign_in_client("client", "api"))
     for response in (_format_api_outcome(outcome), _setup_sign_in_answer(outcome)):
         _assert_busy_answer(response, reason)
+
+
+def test_the_setup_page_answers_a_missing_right_as_the_databases(app, monkeypatch):
+    def lacks():
+        raise RightMissing("lacks")
+
+    monkeypatch.setattr(app.state.ctx.rule_journal, "overview", lacks)
+    response = post(client(app), "alerts/rules")
+    from spoolwarden.enterprise.store import refused
+
+    assert (response.status_code, response.json()["message"]) == (503, refused.sign_in_words())

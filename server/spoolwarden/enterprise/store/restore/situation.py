@@ -444,6 +444,10 @@ def decide_now(connect=None) -> Verdict:
         if any(isinstance(one, ImportError) for one in failed):     # no driver: nothing to start would help
             from ..conversion_preflight import DATABASE_ACTIONS
             return Verdict((), why=f"It cannot be told which word goes on: {DATABASE_ACTIONS['driver']}")
+        away = type(exc).__name__ == "OperationalError" or isinstance(exc, OSError) and not isinstance(exc, PermissionError)
+        if not away:    # no connection was tried (the driver, the account): starting the database would not help
+            return Verdict((), why=f"The facts cannot be read ({type(exc).__name__}: {exc}), so it cannot be told "
+                            "which word goes on: put that right")
         return Verdict((), why=f"PostgreSQL does not answer, or the facts cannot be read ({type(exc).__name__}), so it "
                         "cannot be told which word goes on: make it answer", unit=_unit_to_start() if failed else "")
 

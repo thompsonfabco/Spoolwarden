@@ -598,7 +598,8 @@ class _PooledConnector:
         self.open_wait = 0.0  # seconds that the last open() waited for the pool's first connection
         self._checkout = threading.local()
         self._taken = 0  # connections that callers hold now
-        self._taken_lock = threading.Lock()  # guards _taken
+        self._taken_lock = threading.Lock()  # guards _taken and _served
+        self._served = 0  # connections handed out sound so far: tells a slow queue from a database that is away
         self._refusal: StoreUnavailable | None = None  # why the pool's last new connection was refused, until one works
         _POOLED.add(self)
 
@@ -759,6 +760,7 @@ class _PooledConnector:
         moved_store.release_shared()    # an idle shared read would hold one connection while this waits for another
         self._checkout.pending = None
         held = False  # whether this caller got a connection
+        served = self._served
         try:
             with pool.connection(timeout=self._spec.timeout) as conn:
                 with self._taken_lock:
@@ -779,13 +781,17 @@ class _PooledConnector:
                 with _check_cursor(conn) as cur:
                     check_binding(cur)
                 database_ask.heard()
+                with self._taken_lock:
+                    self._served += 1
                 yield conn
         except Exception as exc:
             # A full wait queue is always busy (a pool still opening its connections has none taken). A database that does
-            # not answer also times out here: a timeout is busy only when callers hold the whole pool.
+            # not answer also times out here: a timeout is busy when callers hold the whole pool, or when others got a
+            # working connection while this one waited.
             raised = type(exc).__name__  # the pool's own errors are told by name
             if not held and (raised == "TooManyRequests"
-                             or raised == "PoolTimeout" and self._taken >= self._spec.max_size):
+                             or raised == "PoolTimeout" and (self._taken >= self._spec.max_size
+                                                             or self._served != served and self._refusal is None)):
                 busy = StoreBusy()
                 database_ask.missed(busy)
                 raise busy from exc

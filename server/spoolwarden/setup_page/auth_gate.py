@@ -186,7 +186,7 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
     if ((StoreUnavailable and isinstance(exc, StoreUnavailable)) or (RoleCheckError and isinstance(exc, RoleCheckError))
-            or _busy_reason(exc)):
+            or _busy_reason(exc) or _rights_refused(exc)):
         return JSONResponse(db_unavailable_body(exc), 503, headers=db_unavailable_headers(exc))
     if SchemaIncompatibleError and isinstance(exc, SchemaIncompatibleError):
         return JSONResponse(

@@ -260,6 +260,7 @@ def step_missed() -> bool:
     return held is not None and (bool(whole()) or held.misses > held.since)
 
 
+_RESTART = "restart the database service"    # the Hub's own cluster only; a remote server has an administrator
 # why rows could not be read -> (what to say of the database, what to do)
 _UNREAD = {
     "away": ("the database does not answer", "Check the database service: sudo spoolwarden enterprise db status"),
@@ -320,6 +321,14 @@ def unanswered(exc: object) -> bool:
     return reason in _NO_ANSWER and not server_refused(exc)
 
 
+def _server_is_remote() -> bool:
+    try:
+        from .enterprise.store import conninfo
+    except ImportError:     # without the Enterprise packages there is no server
+        return False
+    return conninfo.server_is_remote()
+
+
 def say_unread(reason: str = "") -> tuple[str, str]:
     """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
     failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""
@@ -332,7 +341,10 @@ def say_unread(reason: str = "") -> tuple[str, str]:
         reason = "one_connection" if answers() else "away"
     if reason == "away" and hubs_own_database():
         return _UNREAD[reason][0], START_FIX
-    return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
+    said = _UNREAD.get(reason)
+    if said and said[1].endswith(_RESTART) and _server_is_remote():
+        return said[0], said[1].replace(_RESTART, "ask the database server's administrator")
+    return said or (f"the database refused the read: {reason}",
                                    "Check the database: sudo spoolwarden enterprise db status")
 
 

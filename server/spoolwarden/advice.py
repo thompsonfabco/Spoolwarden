@@ -13,6 +13,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply',
     'Check that the inventory is running, then save again. Nothing else was saved.',
     'Check the Enterprise database connection and permissions: sudo spoolwarden enterprise db status',
+    'Check the database server and the network to it',
     'Check the database service: sudo spoolwarden enterprise db status',
     'Check the database: sudo spoolwarden enterprise db status',
     "Check the database service: sudo spoolwarden enterprise db status. If the server's CA certificate was changed: sudo spoolwarden features apply",

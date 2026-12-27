@@ -201,15 +201,14 @@ def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> i
 def _start_fix() -> str:
     """What to do about a database that cannot be reached, by where the settings say it runs."""
     from .store import conninfo
-    from .store.conversion_preflight import DATABASE_ACTIONS
 
-    fix = "Start the database cluster: sudo spoolwarden enterprise db start"
+    if conninfo.server_is_remote():
+        return "Check the database server and the network to it"
     try:
-        if conninfo.load_config().mode == "remote":
-            fix = DATABASE_ACTIONS["remote"]
+        conninfo.load_config()
     except Exception:  # noqa: BLE001 - settings that cannot be read: words true for a local and a remote database
-        fix = "Start PostgreSQL on the database's machine, then check again"
-    return fix
+        return "Start PostgreSQL on the database's machine, then check again"
+    return "Start the database cluster: sudo spoolwarden enterprise db start"
 
 
 def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
