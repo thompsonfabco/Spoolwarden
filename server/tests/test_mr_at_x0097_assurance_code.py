@@ -22,3 +22,9 @@ return { reads: calls("operations/assurance").filter((c) => c.key.startsWith("GE
 def test_the_assurance_read_carries_the_setup_code(hub, tmp_path):
     out = drive(hub, tmp_path, "x0097", DRIVE)
     assert out["reads"] and all(out["reads"]), "the assurance panel read went without the setup code"
+
+
+def test_the_device_list_read_carries_the_setup_code(hub, tmp_path):
+    script = DRIVE.replace('calls("operations/assurance")', 'calls("operations/devices")')
+    out = drive(hub, tmp_path, "x0097_devices", script)
+    assert out["reads"] and all(out["reads"]), "the device list read went without the setup code"
