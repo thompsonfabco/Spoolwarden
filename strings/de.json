@@ -6827,6 +6827,7 @@
   "prod_maint_overridden_toast": "Wartungsuebersteuerung erfasst.",
   "check_klipper_port_open": "Klipper-Kompatibilitätsport für {count} Drucker und Clients offen",
   "check_klipper_port_open_fix": "die Drucker in der Hub-Konsole entfernen (#inventory/klipper), wobei die Anfrage bestehen bleibt, danach ausführen: sudo {command} klipper-compat --pending; die API-Clients unter Einstellungen > Inventar > API-Clients oder mit sudo {command} inventory api-clients entfernen",
+  "check_klipper_port_printers": "Klipper-Kompatibilitätsport für diese Drucker offen: {names}",
   "check_klipper_port_unarmed": "Der Klipper-Kompatibilitätsport ist eingeschaltet, aber nicht scharf geschaltet",
   "check_klipper_port_taken": "Ein anderes Programm benutzt den Klipper-Kompatibilitätsport {port}",
   "check_klipper_port_taken_fix": "anzeigen, welches es ist: sudo ss -ltnp 'sport = :{port}'; das Programm beenden, danach ausführen: sudo {command} features apply",

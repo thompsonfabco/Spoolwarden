@@ -611,6 +611,22 @@ def test_state_is_on_for_listed_api_clients_without_a_printer(tmp_path, monkeypa
     assert takeover.state({}).on is False and takeover.state({}).api_clients == 0      # neither list has entries: off
 
 
+def test_state_says_when_the_api_client_list_was_not_read(monkeypatch):
+    from spoolwarden import inventory_api_clients
+    from spoolwarden.setup_console import inventory_state
+
+    def broken(*args, **kwargs):
+        raise OSError("no read")
+
+    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(inventory_api_clients, "load", broken)
+    got = takeover.state({})
+    assert got.api_unread is True and got.api_clients == 0
+    assert inventory_state.listener({})["api_unread"] is True
+    monkeypatch.setattr(inventory_api_clients, "load", lambda *args, **kwargs: inventory_api_clients.EMPTY)
+    assert takeover.state({}).api_unread is False
+
+
 def test_printers_off_hub_lists_elsewhere_none_and_unreachable_and_never_raises(monkeypatch):
     from spoolwarden.bridge import registry
     from spoolwarden.bridge.klipper import moonraker, usage

@@ -8493,6 +8493,8 @@
     <!-- 1=count -->
     <string name="check_klipper_port_open">Klipper compatibility port open to %1$d printers and clients</string>
     <string name="check_klipper_port_open_fix">remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo spoolwarden klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo spoolwarden inventory api-clients</string>
+    <!-- 1=names -->
+    <string name="check_klipper_port_printers">Klipper compatibility port open for the printers: %1$s</string>
     <string name="check_klipper_port_unarmed">Klipper compatibility port is on but not armed</string>
     <!-- 1=port -->
     <string name="check_klipper_port_taken">Another program is using the Klipper compatibility port %1$s</string>

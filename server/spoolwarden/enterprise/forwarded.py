@@ -60,7 +60,8 @@ def last_seen() -> datetime | None:
             with store.get("helper").read.helper() as tx:
                 row = ops_repo.note_get(tx, NOTE_NAME)
         else:
-            with store.get("service").read.task("status") as tx:
+            from .. import moved_store
+            with moved_store.task_read(store.get("service"), "status") as tx:
                 row = ops_repo.note_get(tx, NOTE_NAME)
         if row is None:
             return None
