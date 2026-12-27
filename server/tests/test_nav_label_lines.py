@@ -405,3 +405,48 @@ def test_hub_top_bar_covers_no_navigation(hub, tmp_path, hash):  # noqa: F811
 @pytest.mark.browser_audit
 def test_web_top_bar_covers_no_navigation(web, tmp_path):
     check_covered(web, tmp_path)
+
+
+PRINTER_HEAD_STEPS = r"""
+export default async function run(page) {
+  const { lang, looks, width } = JSON.parse(page.arg), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const ready = "window.__old !== true && document.querySelectorAll('.shell > .nav .nav__item').length > 3";
+  await page.waitFor(ready, "the navigation");
+  if (lang !== "en") {
+    await page.eval(`window.__old = true; document.cookie = "spoolwarden_lang=${lang}; path=/"; setTimeout(() => location.reload(), 0); true`);
+    await sleep(300);
+    await page.waitFor(ready, "the navigation in " + lang);
+  }
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  await page.eval(`location.hash = "#printers"; true`);
+  await page.waitFor("!!document.querySelector('.coll--printers .coll__head')", "the printers table");
+  for (const look of looks) {
+    await page.eval(`SW.setLook("${look}"); document.fonts.ready.then(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok(true)))))`);
+    page.log({ look, broken: await page.eval(`(() => {
+      const out = [];
+      for (const cell of document.querySelectorAll(".coll--printers .coll__head .coll__cell")) {
+        if (cell.getBoundingClientRect().width < 8) continue;      // hidden from sight: the stacked layout's headers
+        const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        for (let node; (node = walker.nextNode());) {
+          if (node.parentElement.closest(".sr")) continue;
+          for (const word of node.data.matchAll(/[^\\s-]+/g)) {
+            const range = document.createRange();
+            range.setStart(node, word.index); range.setEnd(node, word.index + word[0].length);
+            const box = cell.getBoundingClientRect(), rects = [...range.getClientRects()].filter((r) => r.width > 0);
+            if (new Set(rects.map((r) => Math.round(r.top))).size > 1 || rects.some((r) => r.right > box.right + 1)) out.push(word[0]);
+          }
+        }
+      }
+      return out;
+    })()`) });
+  }
+}
+"""
+
+
+@pytest.mark.browser_audit
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_hub_printers_table_header_breaks_no_word(hub, lang, tmp_path):  # noqa: F811
+    views = drive(hub, PRINTER_HEAD_STEPS, {"lang": lang, "looks": LOOKS, "width": 1400}, tmp_path)
+    assert len(views) == len(LOOKS)
+    assert not [v for v in views if v["broken"]], views

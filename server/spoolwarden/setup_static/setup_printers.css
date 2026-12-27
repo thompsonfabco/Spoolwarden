@@ -4,7 +4,8 @@
 .printers-head > .page-head__meta { flex: 1 1 auto; margin: 0; }
 .printers-head > .page-head__actions { margin-left: auto; }
 /* the printer collection: Expand, Printer, Address, State, Slots, Connection, Actions; the tablet drops Address and Connection into the expansion */
-.coll--printers { grid-template-columns: auto minmax(0, 1.2fr) minmax(0, 1.9fr) minmax(0, 1.3fr) minmax(calc(var(--s7) * 3), 1.1fr) minmax(0, 0.9fr) max-content; }
+.coll--printers { grid-template-columns: auto minmax(0, 1.2fr) minmax(0, 1.9fr) minmax(0, 1.3fr) minmax(calc(var(--s7) * 3), 1.1fr) minmax(min-content, 0.9fr) max-content; }
+.coll--printers .coll__head .coll__cell { overflow-wrap: normal; }      /* a header word stays whole */
 .printers-found { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .printers-found > .coll__item:first-child { background: var(--surface-2); }
 .printers-found > .coll__item:first-child .coll__cell { min-height: calc(var(--s7) - var(--s2)); font-size: var(--fs-s); }

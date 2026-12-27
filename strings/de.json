@@ -2545,7 +2545,6 @@
   "printer_error_said_no": "Der Drucker hat abgelehnt: {error}.",
   "printer_slot_left": "noch {left} g",
   "printer_stopped_line": "Gestoppt.",
-  "printer_temperature": "{name} {current} / {target} °C",
   "printer_time_hours": "{hours} Std. {minutes} Min.",
   "printer_time_minutes": "{minutes} Min.",
   "printer_too_many_views": "Zu viele Smartphones und Tabs beobachten die Drucker. Schließe eine Ansicht; diese Seite versucht es selbst erneut.",
