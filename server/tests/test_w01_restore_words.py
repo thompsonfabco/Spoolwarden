@@ -92,3 +92,28 @@ def test_another_name_is_explained_before_the_question_and_the_display_name_afte
     named = "The backup is from kitbox, this machine is newbox: the Hub gets a new certificate."
     assert any(line.startswith(named) for line in before), before
     assert "The Hub keeps the backup's display name, kitbox; this machine is newbox." in said, said
+
+
+def _database_step_fails(monkeypatch) -> tuple[list[list[str]], list[str]]:
+    """The units run and the lines said by a restore whose database step fails under systemd."""
+    names = {n for n, mod in modules.MODULES.items() if any(BUILD_UNIT in _unit_files(u) for u in mod.units)}
+    monkeypatch.setattr(restore_flow, "_no_systemd", lambda: False)
+    monkeypatch.setattr(restore_flow, "_modules_here", lambda: names | {"enterprise"})
+    monkeypatch.setattr(restore_flow, "_installed", lambda units: units)
+
+    def fail(_dump):
+        raise OSError("no database")
+
+    monkeypatch.setattr(bio, "enterprise_restore", fail)
+    monkeypatch.setattr(bio, "enterprise_restore_next_step", lambda _e: "Restore it again.")
+    ran: list[list[str]] = []
+    said: list[str] = []
+    assert not restore_flow._finish_enterprise_and_services(
+        SimpleNamespace(modules=names), Path("d"), None, 0, lambda c: ran.append(c) or 0, said.append)
+    return ran, said
+
+
+def test_a_failed_database_step_leaves_no_preset_build_failed(monkeypatch):
+    ran, _said = _database_step_fails(monkeypatch)
+    reset = next(i for i, c in enumerate(ran) if c[1] == "reset-failed" and BUILD_UNIT in c)
+    assert any(c[1:3] == ["start", "--no-block"] and BUILD_UNIT in c for c in ran[reset:]), ran
