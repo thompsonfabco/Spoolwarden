@@ -17,7 +17,7 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from .._vendor import segno
+from .. import qr
 
 log = logging.getLogger("spoolwarden.enterprise.mfa")
 
@@ -114,8 +114,8 @@ def provisioning_uri(secret_b32: str, username: str, issuer: str | None = None) 
 
 
 def qr_svg(uri: str) -> str:
-    """Render `uri` as an inline SVG QR code using vendored `segno`."""
-    return segno.make(uri).svg_inline(scale=4)
+    """`uri` as an SVG QR code. The page loads it as an image file, so it must carry the SVG namespace."""
+    return qr.svg(uri) or ""
 
 
 def _normalize_recovery_code(code: str) -> str:
