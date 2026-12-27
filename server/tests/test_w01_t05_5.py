@@ -20,7 +20,9 @@ from spoolwarden.enterprise.auth import helper_client, signin
 from spoolwarden.enterprise.auth.signin import factor_dispatch as signin_fd
 from spoolwarden.enterprise.auth.types import Kind
 from spoolwarden.enterprise.store import conninfo, handles, pool, retry, tx as store_tx
-from spoolwarden.enterprise.store.errors import StoreBusy, StoreUnavailable, TransactionConflict
+from spoolwarden.enterprise import sessions, store as store_mod
+from spoolwarden.enterprise.store.errors import (PermissionDenied, RightMissing, StoreBusy, StoreUnavailable,
+                                                TransactionConflict)
 from spoolwarden.enterprise.store.inventory_repo import PostgresStoreProvider
 from spoolwarden.enterprise.store.inventory_repo.receipts import Claim
 from spoolwarden.enterprise.store.restore import pg_dump_restore
@@ -237,6 +239,40 @@ def test_a_timeout_with_free_places_is_not_busy(monkeypatch):
         with connector.connection():
             pytest.fail("no pool connection")
     assert not isinstance(caught.value, StoreBusy) and caught.value.reason == "PoolTimeout"
+
+
+def test_a_right_the_hubs_role_lacks_is_told_as_the_databases(pg_db):
+    with closing(pool._PooledConnector(conninfo.load_config(), "service_w", pool.PoolSpec(pooled=True, max_size=1))) as connector:
+        connector.open()
+        with pytest.raises(PermissionDenied) as caught:
+            with connector.connection() as conn:
+                conn.execute("DELETE FROM sw_meta.datastore_singleton")
+    assert isinstance(caught.value, RightMissing)
+    response = middleware._store_error_response(caught.value)
+    assert (response.status_code, json.loads(response.body)["reason"]) == (503, "role_rights")
+    assert middleware._store_error_response(PermissionDenied("not permitted")).status_code == 401
+
+
+@pytest.mark.parametrize("error", [RightMissing("lacks"), PermissionDenied("not permitted")])
+def test_a_session_touch_the_role_may_not_write_does_not_end_the_session(monkeypatch, error):
+    class Write:
+        @contextmanager
+        def user(self, *_a, **_k):
+            raise error
+            yield
+
+    class Read:
+        @contextmanager
+        def user(self, *_a, **_k):
+            yield None, {"id": "s"}
+
+    monkeypatch.setattr(store_mod, "get", lambda _proc: SimpleNamespace(read=Read(), write=Write()))
+    monkeypatch.setattr(sessions, "user_row_to_session_dict", lambda _row: {"id": "s", "user_id": "u"})
+    if isinstance(error, RightMissing):
+        with pytest.raises(RightMissing):
+            sessions.validate_session("fks_x", process="service")
+    else:
+        assert sessions.validate_session("fks_x", process="service") is None
 
 
 def test_a_full_queue_is_busy_while_no_connection_is_taken(monkeypatch):

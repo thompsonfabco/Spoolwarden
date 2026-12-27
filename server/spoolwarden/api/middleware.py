@@ -170,6 +170,8 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
             code="schema_incompatible",
         )
     if PermissionDenied and isinstance(e, PermissionDenied):
+        if _rights_refused(e):    # the Hub's role lacks a right: signing in again would not help
+            return _db_unavailable_response(e)
         return JSONResponse(
             {"error": "session_expired", "code": "session_expired", "message": "your session has expired; sign in again"},
             status_code=401,
