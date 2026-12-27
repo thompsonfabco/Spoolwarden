@@ -7,7 +7,6 @@ import hmac
 import logging
 import re
 import secrets
-import shlex
 import stat
 import time
 from contextlib import ExitStack, closing
@@ -480,7 +479,7 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
         bio.copy_as_is(folders, copy, skip=parent)
         if not _present_data_damaged(copy, work):
             return None
-        kept = parent / f"{_PRESENT_KEPT}{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        kept = parent / f"{_PRESENT_KEPT}{time.strftime('%Y%m%d-%H%M%S')}-{work.name[-4:]}"
         bio.finish_as_is(copy, kept)
     return kept
 
@@ -488,15 +487,19 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
 def _mount_refusal(folders: list[Path]) -> str:
     """Why a restore cannot start where a folder it replaces is a mount of its own, and the steps that work."""
     named = " and ".join(str(f) for f in folders)
-    unmount = " && ".join(f"sudo umount {shlex.quote(str(f))}" for f in folders)
+    unmount = " && ".join(f"sudo umount {f}" for f in folders)
     from ..inventory_backends import NATIVE_UNIT
-    units = " ".join(sorted({*_kit_units(), NATIVE_UNIT}))
+    units = sorted({*_kit_units(), NATIVE_UNIT})
+    units = " ".join([u for u in units if bio.exists(Path("/etc/systemd/system", u))] or units)  # those this Hub has
+    made = " && ".join(  # the folder under the mount is root's: the new one is to be owned as the mounted one is
+        f"sudo install -d -m {mode:o} -o {uid} -g {gid} {f}"
+        for f in folders for uid, gid, mode in [bio.folder_owner_mode(f)])
     return (
         f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder, which a "
         "mount does not allow. Nothing was changed. Do this:"
-        "\n  1. Stop the Hub: sudo systemctl stop {units}"
+        f"\n  1. Stop the Hub: sudo systemctl stop {units}"
         f"\n  2. Unmount, and comment the line out in /etc/fstab: {unmount}"
-        f"\n  3. See that {named} is a plain folder now (sudo mkdir makes one that is gone)"
+        f"\n  3. Make the plain folder with the owner and the rights it has now: {made}"
         "\n  4. Run this restore again"
         "\n  5. Stop the Hub again (step 1). Mount the disk somewhere else, move its old content aside and copy the "
         "restored folder onto it: sudo cp -a FOLDER/. DISK/"
@@ -1116,7 +1119,7 @@ def restore(
                         as_is = _keep_as_is([slot.path for slot in slots.values()] + [native_db().parent])
                     except (OSError, bio.SqliteError, datastore_mode.DatastoreRefused) as failed:
                         log.warning("restore: the present folders could not be copied (%s)", failed)
-                        why += f"; they could not be copied as they are either: {getattr(failed, 'strerror', None) or type(failed).__name__}"
+                        why += f"; they could not be copied as they are either: {failed.strerror if isinstance(failed, OSError) else type(failed).__name__}"
                 if as_is is None:
                     out(f"error: could not keep a backup of what is here first ({why}). Nothing was changed.")
                     return 1

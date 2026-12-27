@@ -11,6 +11,7 @@ from test_backup import Runner, _spools, kit  # noqa: F401 - kit is a fixture
 
 from spoolwarden import backup, backup_crypt, backup_io as bio
 from spoolwarden.backup import restore_flow
+from spoolwarden.inventory_backends import NATIVE_UNIT
 
 PASSWORD = "another-long-password"  # encrypts the nightly file
 NIGHT = "2026-11-09.tar.gz"  # the nightly file's name
@@ -61,7 +62,9 @@ def test_a_mounted_folder_is_refused_before_anything_is_stopped_or_written(kit, 
     before = sorted((kit / "backups").iterdir())
     rc, said, cmds = _restore(z)
     assert rc == 1 and str(kit / "state") in said and "mounted on its own" in said, said
-    for step in ("systemctl stop", "umount", "plain folder", "Run this restore again", "copy", "mount it"):
+    assert "{" not in said and NATIVE_UNIT in said, said
+    for step in ("systemctl stop", "umount", "plain folder", "sudo install -d -m ", "Run this restore again", "copy",
+                 "mount it"):
         assert step in said, said
     assert cmds == [] and sorted((kit / "backups").iterdir()) == before
     assert (kit / "state" / "devices.json").read_text() == "[]\n"

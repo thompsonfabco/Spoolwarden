@@ -1158,14 +1158,14 @@ Sync keep working without pairing again.
 `sudo spoolwarden restore <date>.tar.gz`.
 
 **When what is on the machine is damaged.** If no backup of it can be made because a database is damaged or missing,
-the restore copies the present folders as they are into `/var/backups/filament-kit/present-data-<date>-...` (readable
-by root only), says so, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
+the restore copies the present folders as they are into a folder named `present-data-<date>-...` among the backups
+(readable by root only), says where it is, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
 is full. Remove the folder once you no longer need it.
 
-**A data folder that is a disk or bind mount of its own** (for example `/var/lib/filament-kit` on a second disk)
+**A data folder that is a disk or bind mount of its own** (the Hub's data on a second disk, for example)
 cannot be replaced by a restore yet. The restore refuses before it stops or writes anything and names the steps: stop
-the Hub, unmount, make sure it is a plain folder, restore, copy the restored content back onto the disk, mount it
-again.
+the Hub, unmount, make the plain folder with the owner and rights the refusal names, restore, copy the restored
+content back onto the disk, mount it again.
 
 On a machine with **another computer name**, the Hub makes a new certificate, and the phones and Slicer Sync need
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one

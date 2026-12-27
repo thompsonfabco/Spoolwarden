@@ -598,7 +598,10 @@ ATTRIBUTES = {
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "WrittenFile", "file_replaced_text", "sync_handle", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer",
-             "CopyFailed", "copy_for_root"},
+             "CopyFailed", "copy_for_root",
+             # a restore when it is really needed: the mount table, the nightly file's first bytes and the copy of
+             # damaged present data, each reading and writing by descriptor or a fixed system file
+             "as_is_place", "copy_as_is", "finish_as_is", "mounted_folders", "starts_gzip"},
     # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing
     "config": {"FROM_FOLDER", "GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
                "load_bootstrap", "paths",
@@ -749,6 +752,7 @@ def _violations(source: str) -> list[str]:
                     name = a.asname or a.name
                     if node.level == 2 and (mod, a.name, name) in {
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
+                        ("inventory_database", "SIDECARS", "SIDECARS"),      # the names SQLite adds beside a database
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
                         ("hub_ready", "COMMAND", "HUB_READY"),                         # an argv the restore's runner runs
