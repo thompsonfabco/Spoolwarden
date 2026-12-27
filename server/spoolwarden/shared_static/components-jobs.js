@@ -47,9 +47,11 @@ const newest = (text) => text.trimEnd().split("\n").pop().replace(/^==> /, "");
 // a text with `code` parts (restart_timeout_line) as nodes
 const parts = (s) => s.split("`").map((p, i) => (i % 2 ? E("code", "mono", p) : p));
 const UPDATED = "sw.updated";
+const RESTORED = "sw.restore";      // the tab keeps the run of a restore it followed, so that a reload can show its result
+const keep = (id) => { try { if (id) sessionStorage.setItem(RESTORED, id); else sessionStorage.removeItem(RESTORED); } catch (e) { /* not kept */ } };
 
 // create({job(from), state(), version(), knownRun(), banners(), logUnit(name), logPlace(name), wholeLog(box, run, current), onEnd(reply, title), onBack()}) -> {strip, chip, follow,
-// restart, down, up}. job and state are the page's own requests (they throw an error with `unreachable` or `status`); version() is the
+// recall, restart, down, up}. job and state are the page's own requests (they throw an error with `unreachable` or `status`); version() is the
 // version the page was loaded with; knownRun() the run of the newest job log the page has heard of (null: none); banners() the
 // element the not-answering banner goes at the top of; logUnit(name) the unit under which Service logs list that job's log, and logPlace(name)
 // the address that opens it there; wholeLog(box, run, current)
@@ -61,7 +63,7 @@ export function create(o) {
   const toggle = h("button", { class: "btn btn--ghost btn--icon job__toggle", type: "button", "aria-expanded": "false", "aria-controls": "job-log",
     "aria-label": t("job_log_show"), on: { click: () => (collapsed() ? open(true) : logShown(log.hidden)) } }, icon("chevron"));
   const hide = iconBtn("close", t("job_hide"), { run: () => (phone() ? strip.setAttribute("data-collapsed", "") : (strip.hidden = true, chip.setAttribute("aria-expanded", "false"))) });
-  const close = iconBtn("close", t("job_close"), { run: () => { if (reading) reading.open = false; strip.hidden = chip.hidden = true; const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); } });
+  const close = iconBtn("close", t("job_close"), { run: () => { keep(null); if (reading) reading.open = false; strip.hidden = chip.hidden = true; const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); } });
   const lost = h("p", { class: "job__lost", hidden: true }, shape("s-triangle"), t("job_lost_touch"));
   const log = h("pre", { class: "job__log", id: "job-log", tabindex: "0", "aria-label": t("job_log_label"), hidden: true });
   const whole = btn(t("job_show_whole_log"), { run: () => wholeLog() }), box = h("div", { class: "result result--block", role: "status" });
@@ -164,7 +166,7 @@ export function create(o) {
         try { a = (await o.state()).apply; } catch (x) { /* asked again */ }
         if (mine !== turn) return tick();
         if (a && a.name === name && (a.run || null) === run) {
-          if (a.running) { setTimeout(tick, JOB_POLL_MS); return; }
+          if (a.running) { if (last) paint(last); setTimeout(tick, JOB_POLL_MS); return; }   // still this job: its box, not "The Hub is back"
           last = view(a); paint(last); live = false; finish(a);
           return;
         }
@@ -192,6 +194,7 @@ export function create(o) {
     if (!r.name && !r.running) { live = false; return; }       // no job has run yet
     if (!name) begin(r);
     name = r.name; run = r.run || run;
+    if (name === "restore" && run) keep(run);
     const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
     if (r.text) { text += r.text; log.textContent += r.text; }
     from = r.next;
@@ -274,6 +277,14 @@ export function create(o) {
     tick();
   }
 
+  // After a reload: the result of the restore this tab followed, from the state's `apply`, under the top-bar indicator
+  function recall(a) {
+    let kept = null;
+    try { kept = sessionStorage.getItem(RESTORED); } catch (e) { /* nothing kept */ }
+    if (name || pendingName || !a || a.running || !a.run || a.run !== kept) return;
+    name = a.name; run = a.run; ended = true; last = view(a); paint(last);
+  }
+
   // ----- the Hub is restarting (8.5) -----
   const shellEl = () => $(".shell");
   let held = [];
@@ -336,8 +347,8 @@ export function create(o) {
     for (const f of backs.splice(0)) f();
     if (o.onBack) o.onBack();
     // the strip hides after 5 s unless a job is shown again
-    if (wasJob && (name || pendingName) && !ended && !live) { live = true; tick(); }
-    setTimeout(() => { if (strip.dataset.state === "done" && title.textContent === t("restart_back")) strip.hidden = true; }, JOB_BACK_HIDE_MS);
+    if (wasJob && (name || pendingName) && !ended) { if (!live) { live = true; tick(); } }    // the box of a followed job stays until its end
+    else setTimeout(() => { if (strip.dataset.state === "done" && title.textContent === t("restart_back")) strip.hidden = true; }, JOB_BACK_HIDE_MS);
   }
   // after a reload for a new version: "Spoolwarden is now 0.6.0." (and that the code is asked again)
   function remember(version) {
@@ -384,7 +395,7 @@ export function create(o) {
     waitJob: (started) => new Promise((res) => follow(true, null, started, res)),
     waitHub: () => new Promise((res) => restart(res)), down, up,
   });
-  return { strip, chip, follow, restart, down, up };
+  return { strip, chip, follow, recall, restart, down, up };
 }
 
 // the job strip's entry point; also a global for scripts that do not import it
