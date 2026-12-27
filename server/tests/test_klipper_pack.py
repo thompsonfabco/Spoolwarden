@@ -308,3 +308,9 @@ def test_pack_info_raises_release_error_and_gives_no_command(env, srv, key, case
         version = "0.3.0.dev1"
     with pytest.raises(release.ReleaseError):
         klipper_cli.pack_info(version, _cfg(env), fetcher=NoNet())
+
+
+def test_the_guide_says_what_a_moonraker_restart_loses_and_names_fluidds_notice():
+    doc = " ".join((Path(__file__).resolve().parents[2] / "docs" / "klipper.md").read_text(encoding="utf-8").split())
+    assert "Moonraker's memory only" in doc and "correct the spool's weight by hand" in doc
+    assert "Live updates from Spoolman aren't working" in doc and "known and harmless" in doc

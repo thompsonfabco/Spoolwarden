@@ -64,6 +64,10 @@ function usageNote(e) {
   return e.why === "print_repeated" && e.error && e.error !== "deduction_uncertain" ? [said, t("printer_usage_note_not_counted")].filter(Boolean).join(" · ") : said;
 }
 
+// A Klipper job the Hub has no amount for: Moonraker takes usage off by itself, and may not have (its own restart).
+function amountUnknown(e) {
+  return String(e.id).startsWith("k-") && e.grams == null && e.spool_id != null && !e.error && !e.observe && !e.undone;
+}
 function usageSaid(e) {
   if (e.undone) return t("printer_usage_note_undone");
   if (e.error === "settlement_interrupted") return t("printer_usage_note_interrupted");
@@ -73,6 +77,7 @@ function usageSaid(e) {
   if (e.error === "deduction_uncertain" && e.why === "print_repeated") return t("printer_usage_note_print_repeated");
   if (e.error === "deduction_uncertain") return t(e.attempt == null ? "printer_usage_note_waiting" : "printer_usage_note_uncertain");
   if (e.observe) return t("printer_usage_note_logged");
+  if (amountUnknown(e)) return t("printer_usage_note_amount_unknown", { id: e.spool_id });
   if (e.spool_id == null && !e.error) return t("printer_usage_note_no_spool");
   if (e.error) { const k = "printer_usage_reason_" + e.error; return t("printer_usage_note_not_taken", { reason: SW.t(k) !== k ? t(k) : String(e.error).replace(/_/g, " ") }); }
   return "";
@@ -81,13 +86,13 @@ function usageSaid(e) {
 function usageRow(ctx, g, e) {
   const line = resultLine(), said = g.undone.get(e.id);
   if (said) SW.result(line, "ok", said);
-  const gone = /_changed$/.test(e.error || ""), from = gone ? "" : e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolTitle(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
+  const gone = /_changed$/.test(e.error || ""), from = gone || amountUnknown(e) ? "" : e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolTitle(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
   const note = usageNote(e);
   const sub = [from, note].filter(Boolean).join(" · ");
   const counted = !e.undone && !e.observe && e.spool_id != null && !e.error && !String(e.id).startsWith("k-");
   const b = counted ? needsHub(SW.btn(t("common_undo"), { action: "undo", name: t("printer_used_undo_name", { grams: e.grams ?? "?", job: e.job || t("printer_used_job_default") }), run: () => undoUsage(ctx, e, b) })) : null;
   return h("li", { class: "pused__row", "data-state": e.undone ? "undone" : undefined },
-    h("span", { class: "pused__grams mono" }, t("common_grams", { grams: e.grams ?? "?" })),
+    h("span", { class: "pused__grams mono" }, amountUnknown(e) ? "–" : t("common_grams", { grams: e.grams ?? "?" })),
     h("span", { class: "pused__what" }, [e.job || t("printer_used_job_default"), e.slot].filter(Boolean).join(" · "), e.undone ? " " + t("recent_revision_undone") : ""),
     h("span", { class: "pused__when mono muted" }, stamp(e.at)), sub ? h("span", { class: "pused__from muted" }, sub) : null, b,
     e.attempt == null || e.undone ? null : h("div", { class: "pused__settle" }, settleButton(ctx, e, true), settleButton(ctx, e, false)), line);

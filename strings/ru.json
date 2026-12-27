@@ -2367,6 +2367,8 @@
     "many": "Добавлено {count} катушек.",
     "other": "Добавлено катушек: {count}."
   },
+  "inventory_port_page_link": "Открыть Hub",
+  "inventory_port_page_text": "Этот адрес предназначен для принтеров. Ваши катушки находятся в {product} Hub.",
   "printer_address_bambu_help": "например, 192.0.2.40 или printer.local",
   "printer_address_bambu_label": "IP-адрес или имя",
   "printer_address_code_help": "Хабу он снова понадобится при смене адреса. На принтере: Настройки > Сеть/LAN > Код доступа.",
@@ -3272,6 +3274,7 @@
   "printer_unload_title": "Выгрузить из {slot}?",
   "printer_usage_empty": "За последние 7 дней ничего не записано.",
   "printer_usage_headline": "{grams} г · {job} · {slot}",
+  "printer_usage_note_amount_unknown": "катушка {id}: Hub не знает, сколько с неё списано и списано ли вообще; проверьте её вес",
   "printer_usage_note_logged": "только в журнале",
   "printer_usage_note_no_spool": "в этом слоте нет катушки, ничего не списано",
   "printer_usage_note_not_taken": "не списано с катушки: {reason}",

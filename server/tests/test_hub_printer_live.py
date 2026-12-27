@@ -1327,3 +1327,14 @@ out.any = await until(() => { const x = text($(".plive__lines", d)); return x &&
 """)
     assert T("printer_load_no_preset") in page["slot"] and T("printer_load_nozzle_assumed", mm=0.4) in page["slot"]
     assert T("printer_load_no_preset") in page["any"] and T("printer_load_nozzle", mm=0.6) in page["any"]
+
+
+def test_a_klipper_job_whose_usage_never_came_says_so(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+Object.assign(hub.usage[2], {grams: null, spool_id: 1});
+unlock();
+mount();
+await until(() => $$(".plive__used").length === 4, "the usage");
+out.row = text($$(".plive__used")[2]);
+""")
+    assert T("printer_usage_note_amount_unknown", id=1) in page["row"] and "? g" not in page["row"]

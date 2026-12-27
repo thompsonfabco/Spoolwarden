@@ -2277,6 +2277,8 @@
     "one": "{count} Spule hinzugefügt.",
     "other": "{count} Spulen hinzugefügt."
   },
+  "inventory_port_page_link": "Hub öffnen",
+  "inventory_port_page_text": "Diese Adresse ist für Drucker. Deine Spulen findest du im {product} Hub.",
   "printer_address_bambu_help": "z. B. 192.0.2.40 oder printer.local",
   "printer_address_bambu_label": "IP-Adresse oder Name",
   "printer_address_code_help": "Der Hub benötigt ihn erneut, wenn sich die Adresse ändert. Am Drucker: Einstellungen > Netzwerk/LAN > Access Code.",
@@ -3122,6 +3124,7 @@
   "printer_unload_title": "Aus {slot} entladen?",
   "printer_usage_empty": "In den letzten 7 Tagen nichts protokolliert.",
   "printer_usage_headline": "{grams} g · {job} · {slot}",
+  "printer_usage_note_amount_unknown": "Spule {id}: Der Hub weiß nicht, wie viel abgezogen wurde und ob überhaupt etwas; prüfe ihr Gewicht",
   "printer_usage_note_logged": "nur protokolliert",
   "printer_usage_note_no_spool": "keine Spule in diesem Slot, nichts abgezogen",
   "printer_usage_note_not_taken": "nicht von einer Spule abgezogen: {reason}",

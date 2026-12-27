@@ -216,8 +216,10 @@ def test_at03_6_the_list_covers_the_printer_listeners_routes(tmp_path, inventory
     finally:
         provider.close()
     catch_all = inventory_api + "{operation:path}"
+    # "/" is the fixed page for a browser: it reads no store, so an outage changes nothing
     assert {route.path for route in app.routes} == {
-        *(inventory_api + name for name in ("spool", "filament", "vendor", "nfc/{uid}")), nis.takeover.READY, catch_all}, \
+        *(inventory_api + name for name in ("spool", "filament", "vendor", "nfc/{uid}")), nis.takeover.READY, catch_all,
+        "/"}, \
         NEW_ROUTE.format("LISTENER_OPERATIONS")
     (methods,) = [route.methods for route in app.routes if getattr(route, "path", "") == catch_all]
     assert methods - {"HEAD"} == set(METHODS)

@@ -2277,6 +2277,8 @@
     "one": "Added {count} spool.",
     "other": "Added {count} spools."
   },
+  "inventory_port_page_link": "Open the Hub",
+  "inventory_port_page_text": "This address is for printers. Your spools are on the {product} Hub.",
   "printer_address_bambu_help": "e.g. 192.0.2.40 or printer.local",
   "printer_address_bambu_label": "IP address or name",
   "printer_address_code_help": "The Hub needs it again when the address changes. On the printer: Settings > Network/LAN > Access Code.",
@@ -3122,6 +3124,7 @@
   "printer_unload_title": "Unload from {slot}?",
   "printer_usage_empty": "Nothing logged in the last 7 days.",
   "printer_usage_headline": "{grams} g · {job} · {slot}",
+  "printer_usage_note_amount_unknown": "spool {id}: the Hub does not know how much was taken off it, or whether any was; check its weight",
   "printer_usage_note_logged": "logged only",
   "printer_usage_note_no_spool": "no spool in that slot, nothing taken off",
   "printer_usage_note_not_taken": "not taken off a spool: {reason}",

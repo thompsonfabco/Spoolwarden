@@ -1,5 +1,8 @@
 import datetime as dt
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from spoolwarden import printer_observations as observations, workshop_digest as digest
 
@@ -105,3 +108,28 @@ def test_actual_hub_digest_reopens_the_same_card_after_app_restart(tmp_path, mon
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json() and first.json()["summary"]["grams"] == "30"
     assert first.json()["id"] == digest.settings("local-setup")["inbox"]
+
+
+def test_idle_time_counts_as_connected_with_enterprise(monkeypatch):
+    # events only tell prints and outages; the recorded idle spans are the rest of the connected time
+    from spoolwarden import printer_observations as po
+
+    def at(seconds):
+        return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()
+
+    events = [{"kind": "print.started", "subject": {"id": "S1"}, "at": at(1000), "data": {"run": "r"}},
+              {"kind": "print.finished", "subject": {"id": "S1"}, "at": at(1600), "data": {"run": "r"}}]
+    monkeypatch.setattr(po.workshop_digest, "scoped_events", lambda *a: iter(events))
+    monkeypatch.setattr(po, "intervals", lambda pid: [[400, 1060, "idle"], [1060, 1540, "busy"],
+                                                      [1540, 2200, "idle"], [2200, 2300, "offline"]])
+    start, end = (dt.datetime.fromtimestamp(v, dt.timezone.utc) for v in (0, 3000))
+    rows = po.scoped_intervals("S1", start, end, SimpleNamespace())
+    assert sorted(rows) == [[400, 1000, "idle"], [1000, 1600, "busy"], [1600, 2200, "idle"]]
+
+    def refused(*a):
+        raise PermissionError("no caller")
+
+    monkeypatch.setattr(po.workshop_digest, "scoped_events", refused)
+    monkeypatch.setattr(po, "intervals", lambda pid: pytest.fail("read for a refused caller"))
+    with pytest.raises(PermissionError):
+        po.scoped_intervals("S1", start, end, SimpleNamespace())

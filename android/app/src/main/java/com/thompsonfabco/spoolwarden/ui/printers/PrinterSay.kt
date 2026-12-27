@@ -114,6 +114,10 @@ internal fun usageReason(code: String): Int? = when (code) {
     else -> null
 }
 
+/** A Klipper job the Hub has no amount for: Moonraker takes usage off by itself, and may not have (its own restart). */
+internal fun amountUnknown(e: UsageEntry): Boolean =
+    e.id.startsWith("k-") && e.grams == null && e.spoolId != null && e.error == null && !e.observe && !e.undone
+
 /** The note after a usage entry's time: "undone", "logged only", ... ; null for a plain deduction. */
 internal fun usageNote(e: UsageEntry): Say? = when {
     e.undone -> Say.Words(R.string.printer_usage_note_undone)
@@ -134,6 +138,7 @@ internal fun usageNote(e: UsageEntry): Say? = when {
         listOf(usageReason(e.error)?.let { UsageReason.Known(it) } ?: UsageReason.Other(e.error.replace('_', ' '))),
     )
     e.observe -> Say.Words(R.string.printer_usage_note_logged)
+    amountUnknown(e) -> Say.Words(R.string.printer_usage_note_amount_unknown, listOf(e.spoolId.toString()))
     e.spoolId == null -> Say.Words(R.string.printer_usage_note_no_spool)
     else -> null
 }
