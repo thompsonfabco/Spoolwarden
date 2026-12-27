@@ -2,14 +2,18 @@
 a mounted single file, a deadlocked trail shut, and an LDAP pass during an update."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import tarfile
 
 import pytest
 
-from spoolwarden import backup, inventory
+from spoolwarden import backup, datastore_mode, inventory
 from spoolwarden.backup import restore_flow
+from spoolwarden.cli import cmd_enterprise
+from spoolwarden.enterprise import scheduler
 from spoolwarden.enterprise.store import cluster
+from spoolwarden.enterprise.store.errors import SchemaIncompatibleError
 from test_backup import Runner, kit  # noqa: F401 - kit is a fixture
 from test_hub_page_audit import hub_app  # noqa: F401 - a fixture
 from test_hub_spools_checked_out import get, made  # noqa: F401 - a fixture and its helper
@@ -96,3 +100,18 @@ def test_shutting_the_event_trail_runs_once_more_after_a_deadlock_only(sqlstate,
     with contextlib.nullcontext() if sqlstate == "40P01" else pytest.raises(RuntimeError):
         cluster._close_event_trail(conn)
     assert conn.begun == begun
+
+
+@pytest.mark.parametrize("actual,quiet", [(1, True), (3, False)])
+def test_a_scheduled_ldap_pass_over_an_older_schema_ends_quietly(actual, quiet, monkeypatch):
+    def older(_pol):
+        try:
+            raise SchemaIncompatibleError("schema", actual=actual, required=2)
+        except SchemaIncompatibleError as exc:
+            raise RuntimeError("unreachable") from exc
+
+    monkeypatch.setattr(datastore_mode, "postgres_bound", lambda: True)
+    monkeypatch.setattr(scheduler, "_sync_ldap_users", older)
+    args = argparse.Namespace(scheduled=True)
+    with contextlib.nullcontext() if quiet else pytest.raises(RuntimeError):
+        assert cmd_enterprise._ldap_sync(args, argparse.Namespace(load_policy=dict)) == 0
