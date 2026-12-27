@@ -14,6 +14,8 @@ import com.thompsonfabco.spoolwarden.ui.printers.components.PrinterTileView
 import com.thompsonfabco.spoolwarden.ui.printers.components.SlotSheet
 import com.thompsonfabco.spoolwarden.ui.printers.components.SlotsPanel
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
+import com.thompsonfabco.spoolwarden.ui.theme.Appearance
+import com.thompsonfabco.spoolwarden.ui.theme.Look
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -32,7 +34,7 @@ class SlotWordsTest {
     private val reading = AmsSlot(0, "A1", present = true, reading = true) // the printer is reading it
     private val silentReading = AmsSlot(0, "A1", reading = true) // being read, nothing said about presence
 
-    private fun show(content: @Composable () -> Unit) = rule.setContent { SpoolwardenTheme { content() } }
+    private fun show(content: @Composable () -> Unit) = rule.setContent { SpoolwardenTheme(Look.Console, Appearance.Light) { content() } }
 
     private fun says(words: String): Boolean {
         rule.waitForIdle()
