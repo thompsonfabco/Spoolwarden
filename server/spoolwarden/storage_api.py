@@ -192,7 +192,7 @@ def taken_or_unknown(sm, *, plan=None, positions=None, physical=False):
                 _project_positions(here, plan)
             return Counter(text for text in here.values() if text)
         return inventory._used_locations(sm)
-    except SpoolmanError as exc:
+    except InventoryError as exc:
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:
             raise refused from None

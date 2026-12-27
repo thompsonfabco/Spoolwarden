@@ -396,7 +396,7 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     try:
         spools = inventory_provider(sm).list_spools() or []
-    except SpoolmanError as exc:
+    except InventoryError as exc:
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:
             raise refused from None

@@ -374,21 +374,21 @@ COUNT | N5 | server/spoolwarden/ | 29
 COUNT | N6 | server/spoolwarden/ | 403
 # +2: a stored configuration key kept in the bootstrap files (config.py) and an import of the adapter module (inventory/save_intent.py)
 # +1: T06-1's inventory import reads the stored attempt error "spoolman_failed" of the old store format
-# -14: new comments, imports and uses of the client's error moved to the present names; below 0.8.2's 499
-COUNT | N7 | server/spoolwarden/ | 487
-COUNT | N7 | server/spoolwarden/api/ | 19
+# -22: new comments, imports and uses of the client's error moved to the present names; below 0.8.2's 499
+COUNT | N7 | server/spoolwarden/ | 479
+COUNT | N7 | server/spoolwarden/api/ | 18
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N4 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N6 | server/spoolwarden/bridge/klipper/ | 30
 COUNT | N7 | server/spoolwarden/bridge/klipper/ | 78
-COUNT | N7 | server/spoolwarden/cli/ | 69
+COUNT | N7 | server/spoolwarden/cli/ | 68
 COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
 COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
 COUNT | N7 | server/spoolwarden/inventory_migration.py | 0
 COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
 COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
-COUNT | N7 | server/spoolwarden/setup_console/ | 78
+COUNT | N7 | server/spoolwarden/setup_console/ | 76
 COUNT | N7 | server/spoolwarden/setup_static/ | 17
 COUNT | N7 | server/spoolwarden/shared_static/strings.js | 32
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
@@ -414,7 +414,7 @@ COUNT | N6 | server/tests/ | 297
 # +1: the command line's API client of a test Hub (server/tests/fakes/command_hub.py)
 # 0.9.0 against 0.8.2, 1912 before: the new tests call the compatible API (/api/v1, port 7912), assert the stored
 # keys and wire codes (spoolman_url, spoolman_unreachable) and use product and fixture names that still carry the word
-COUNT | N7 | server/tests/ | 1967
+COUNT | N7 | server/tests/ | 1966
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0
