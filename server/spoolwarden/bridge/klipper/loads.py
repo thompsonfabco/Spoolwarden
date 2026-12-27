@@ -139,7 +139,7 @@ class LoadsMixin:
                     self._retry_clears(p)
                 except PrinterOffline:
                     log.info("klipper follow %s: the printer went offline; the reconcile at connect catches up", p)
-                except OSError as exc:  # the database or a file cannot be read: one line, then the same pause as Spoolman
+                except OSError as exc:  # the database or a file cannot be read: one line, then the usual follow pause
                     if not _log_refusal(exc, p, "follow"):
                         pause, _first = self._follow_pause(p)
                         log.warning("klipper follow %s: cannot read (%s); trying again in %g s at the earliest",
