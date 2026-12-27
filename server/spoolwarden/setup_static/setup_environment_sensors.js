@@ -93,8 +93,10 @@ export function environmentSensors(request = api, workshop = false) {
           date: at(battery.reported_at), low: at(battery.last_low_at), policy: binding.battery.policy })));
       }
       for (const day of data.daily || []) {
-        body.append(h("p", {}, t("env_daily_samples", { day: new Date(day.utc_day * 86400000).toISOString().slice(0, 10),
-          count: day.samples, valid: day.valid, min: day.minimum ?? "—", max: day.maximum ?? "—" })));
+        const unchecked = day.samples > 0 && !day.valid;    // an old panel sends no checksum: no range to show
+        body.append(h("p", {}, t(unchecked ? "env_daily_unchecked" : "env_daily_samples",
+          { day: new Date(day.utc_day * 86400000).toISOString().slice(0, 10),
+            count: day.samples, valid: day.valid, min: day.minimum ?? "—", max: day.maximum ?? "—" })));
       }
       const samples = data.observations || [];
       const last = samples.at(-1);

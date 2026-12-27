@@ -145,7 +145,7 @@ def display_routes(page):
                 reply_headers = headers  # the headers of the 503; a database outage or busy answer adds its own
                 if refused is not None:
                     fields = datastore_mode.refusal_fields(refused)
-                    hint = _root_recovery_hint()
+                    hint = _root_recovery_hint(exc)
                     fields["error"] = fields["message"] + hint
                     text = f"{fields['message']} {fields['action']}{hint}"
                 elif _is_store_unavailable(exc):

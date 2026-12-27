@@ -155,6 +155,9 @@ def _build_unreachable(snap: dict[str, Any]) -> dict[str, Any]:
         "ent_db_check_unreachable_fix",
         "Check the database service: sudo {command} enterprise db status",
     )
+    if snap.get("mode") == "local":    # this machine's own cluster: the Hub can name its start
+        fix = catalogue_text("ent_db_check_unreachable_local_fix",
+                             "Start the database: sudo {command} enterprise db start")
     if snap.get("mode") == "remote":    # a changed server CA looks like an outage to the Hub's account
         fix = catalogue_text(
             "ent_db_check_unreachable_remote_fix",

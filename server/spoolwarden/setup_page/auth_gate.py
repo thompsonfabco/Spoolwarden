@@ -40,8 +40,10 @@ def _outage_words(request: Request | None):
     return lambda key, english: languages.request_text(request, key, english)
 
 
-def _root_recovery_hint(request: Request | None = None) -> str:
-    """Keep the network refusal separate from the command the owner can run on the Hub."""
+def _root_recovery_hint(exc: BaseException | None = None, *, unanswered: bool = False,
+                        request: Request | None = None) -> str:
+    """Keep the network refusal separate from the command the owner can run on the Hub. The start of the database is
+    named when the failure in hand, `exc` or `unanswered`, says that it gave no answer."""
     from .. import datastore_mode, enterprise
     if datastore_mode.switch_on_refusal():    # nothing to recover: the switch-on's own sentence names what to do
         return ""
@@ -51,7 +53,9 @@ def _root_recovery_hint(request: Request | None = None) -> str:
     except (OSError, ValueError, AttributeError):
         # A settings error must not mask the original storage refusal.
         return ""
-    return " " + _outage_words(request)(
+    from .. import database_ask
+    start = f" {database_ask.START_FIX}." if (unanswered or database_ask.unanswered(exc)) and database_ask.hubs_own_database() else ""
+    return start + " " + _outage_words(request)(
         "ent_db_recovery_hint",
         "Emergency access requires a root terminal on the Hub. "
         "At its keyboard or over SSH, run sudo {command} datastore verify. "
@@ -59,7 +63,7 @@ def _root_recovery_hint(request: Request | None = None) -> str:
         "or, if no administrator exists, sudo {command} enterprise create-admin <username>.")
 
 
-def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False,
+def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = False, unanswered: bool = False,
                            request: Request | None = None) -> str:
     if datastore_mode.switch_on_refusal():
         return datastore_mode.db_unavailable_text("")
@@ -69,7 +73,7 @@ def _db_unavailable_banner(exc: BaseException | None = None, *, rights: bool = F
     return _outage_words(request)(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    ) + _root_recovery_hint(request)
+    ) + _root_recovery_hint(exc, unanswered=unanswered, request=request)
 
 
 def _rights_refused(exc: BaseException) -> bool:
@@ -171,7 +175,7 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         if isinstance(refused, DeleteRefused):
             fields["message"] = f"{refused.progress()} The setting was not changed. {fields['message']}"
             extra.update(deleted=refused.done, waiting=refused.total - refused.done, changed=False)
-        return JSONResponse({"error": fields["message"] + _root_recovery_hint(), **fields, **extra}, 503,
+        return JSONResponse({"error": fields["message"] + _root_recovery_hint(exc), **fields, **extra}, 503,
                             headers={"Cache-Control": "no-store"})
     try:
         from ..enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable

@@ -71,7 +71,7 @@ def probe_cutover(database_xml: Path) -> tuple[str, str]:
 
 def bound_reason(database_xml: Path, state: Any) -> str:
     """For `datastore verify`, as root's read role and without writing: "" when the database that answers is the one
-    the record is bound to, else why not (identity_mismatch, stale_dataset, cutover_unreadable, database_unreachable)."""
+    the record is bound to, else why not (identity_mismatch, stale_dataset, cutover_unreadable, login_refused, database_unreachable)."""
     from ... import datastore_mode as dm
     from . import conninfo, datastore_identity
 
@@ -88,8 +88,9 @@ def bound_reason(database_xml: Path, state: Any) -> str:
                 datastore_identity._bound_target(cur, state)
     except dm.DatastoreRefused as exc:
         return exc.reason
-    except Exception:  # noqa: BLE001 - whatever else stops the question is no answer; details may name the connection
-        return "database_unreachable"
+    except Exception as exc:  # noqa: BLE001 - whatever else stops it is no answer; details may name the connection
+        from ... import database_ask
+        return "login_refused" if database_ask.server_refused(exc) else "database_unreachable"
     return ""
 
 

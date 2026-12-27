@@ -377,6 +377,7 @@ class SetupPage:
             return
         request.state.setup_code_db_unavailable = bool(reply.get("db_unavailable"))
         request.state.setup_code_db_rights = bool(reply.get("db_rights"))
+        request.state.setup_code_db_unanswered = bool(reply.get("db_unanswered"))
         grant_ref = reply.get("grant_ref")
         if isinstance(grant_ref, str) and grant_ref:
             request.state.setup_code_grant_ref = grant_ref
@@ -390,6 +391,7 @@ class SetupPage:
         request.state.setup_code_grant_checked = None
         request.state.setup_code_db_unavailable = False
         request.state.setup_code_db_rights = False
+        request.state.setup_code_db_unanswered = False
         _SETUP_CODE_GRANT.reset(grant_tok)
 
     async def code_grant(self, request: Request) -> str | None:
@@ -403,7 +405,8 @@ class SetupPage:
             return grant
         if not grant or grant != getattr(state, "setup_code_grant_ref", None):
             if getattr(state, "setup_code_db_unavailable", False):
-                banner = _db_unavailable_banner(rights=getattr(state, "setup_code_db_rights", False))
+                banner = _db_unavailable_banner(rights=getattr(state, "setup_code_db_rights", False),
+                                                unanswered=getattr(state, "setup_code_db_unanswered", False))
                 raise Refused(503, banner, code="ent_db_unavailable")
             return await self._refuse_grant(request, "no grant for this request")
         if not getattr(state, "setup_code_admin_level", False):
@@ -956,7 +959,7 @@ class SetupPage:
                 stopped = datastore_status.stopped_move(fields["reason"])
                 if stopped:
                     fields["message"], fields["action"] = stopped
-                hint = "" if fields["reason"] == "migrating" and not stopped else _root_recovery_hint(request)    # a running move: wait
+                hint = "" if fields["reason"] == "migrating" and not stopped else _root_recovery_hint(exc, request=request)    # a running move: wait
                 text = f"{fields['message']} {fields['action']}{hint}"
                 held = datastore_mode.read_mode().mode
                 return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"},

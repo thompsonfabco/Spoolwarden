@@ -33,6 +33,8 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Show storage use (Hub page, Overview)',
     "Start PostgreSQL on the database's machine, then check again",
     'Start the database cluster: sudo spoolwarden enterprise db start',
+    'Start the database: sudo spoolwarden enterprise db start',
+    'for a station on its own device, set its address in the web page under Settings > Network; to run the station on this Hub, turn the Feature on:',
     "The Hub uses the database's values. Change a setting on its page or with: sudo spoolwarden config set KEY VALUE. The next save takes these out of the file.",
     "Turn on an administrator's sign-in method, or make a local administrator active, then run: sudo spoolwarden enterprise db maintain",
     'Update it: on that machine run sudo spoolwarden update.',

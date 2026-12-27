@@ -404,3 +404,67 @@ def test_x0027_attempt_controls_require_current_proof(hub, tmp_path, action, fai
                            circuit_revision=3)
         expected.append({"path": f"{prefix}{action}", "payload": payload})
     assert calls == expected
+
+
+def test_a_submission_that_cannot_be_resolved_yet_says_what_to_do(hub, tmp_path):
+    script = """
+    await until(() => window.S && window.api, "Hub ready");
+    window.S.modules.push({name:"print_management", on:true});
+    window.S.enterprise = {user:{id:"op-2"},
+      permissions:{"production.jobs.view":1, "production.submissions.reconcile":2}};
+    const rawFetch = window.fetch.bind(window);
+    const jsonResp = (data, status = 200) => new Response(JSON.stringify(data),
+      {status, headers: {"Content-Type": "application/json"}});
+    window.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : (input?.url || "");
+      if (!url.startsWith("/setup/api/production/")) return rawFetch(input, init);
+      if (url.endsWith("/resolve")) return jsonResp({error:"conflict"}, 409);
+      if (url.includes("submission-reconciliation")) {
+        return jsonResp({items:[{reconciliation_id:"99999999-9999-4999-8999-999999999999", idempotency_key:"k"}]});
+      }
+      return jsonResp({state:"OPEN", jobs:[], more:false});
+    };
+    location.hash = "#production?view=reconciliation";
+    const open = await until(() => document.querySelector('[data-production] [data-action="resolve-submission"]'), "row");
+    open.click();
+    const dialog = await until(() => document.querySelector("dialog[open]"), "resolve window");
+    dialog.querySelector("textarea").value = "checked the printer";
+    dialog.querySelector("textarea").dispatchEvent(new Event("input", {bubbles: true}));
+    [...dialog.querySelectorAll("button")].find(b => /reconcile/i.test(b.textContent)).click();
+    return {text: await until(() => /conflict|cannot be recorded/i.test(dialog.textContent) && dialog.textContent, "answer")};
+    """
+    text = _drive(hub, tmp_path, script, width=1280, look="console")["text"]
+    assert "that one stands" in text and "open the job" in text, text
+
+
+def test_a_refused_hold_says_more_than_the_bare_word(hub, tmp_path):
+    script = """
+    await until(() => window.S && window.api, "Hub ready");
+    window.S.modules.push({name:"print_management", on:true});
+    window.S.enterprise = {user:{id:"op-2"},
+      permissions:{"production.jobs.view":1, "production.jobs.manage":2}};
+    const jobId = "55555555-5555-4555-8555-555555555555";
+    const rawFetch = window.fetch.bind(window);
+    const jsonResp = (data, status = 200) => new Response(JSON.stringify(data),
+      {status, headers: {"Content-Type": "application/json"}});
+    window.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : (input?.url || "");
+      if (!url.startsWith("/setup/api/production/")) return rawFetch(input, init);
+      if (url.endsWith("/hold")) return jsonResp({error:"conflict"}, 409);
+      if (url.includes("jobs/" + jobId)) {
+        return jsonResp({id:jobId, job_id:jobId, revision:1, destination:"hub", counts:{queued:1},
+          plates:[], attempts:[], commands:[]});
+      }
+      return jsonResp({state:"OPEN", jobs:[], more:false});
+    };
+    location.hash = "#production?view=job&id=" + jobId;
+    const hold = await until(() => document.querySelector('[data-production] [data-action="hold"]'), "hold button");
+    hold.click();
+    const dialog = await until(() => document.querySelector("dialog[open]"), "hold window");
+    dialog.querySelector("textarea").value = "wait";
+    dialog.querySelector("textarea").dispatchEvent(new Event("input", {bubbles: true}));
+    [...dialog.querySelectorAll("button")].find(b => /hold/i.test(b.textContent)).click();
+    return {text: await until(() => /conflict|Nothing was changed/.test(dialog.textContent) && dialog.textContent, "answer")};
+    """
+    text = _drive(hub, tmp_path, script, width=1280, look="console")["text"]
+    assert "Nothing was changed: this does not fit" in text, text

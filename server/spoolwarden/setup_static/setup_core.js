@@ -124,6 +124,19 @@ globalThis.hubError = _hubErrorImpl;
 export function api(...args) { return globalThis.api(...args); }
 export function hubError(...args) { return globalThis.hubError(...args); }
 
+// The queue's and the work orders' windows: the bare word "conflict" says neither what is in the way nor what to do.
+export async function productionApi(...args) {
+  try {
+    return await api(...args);
+  } catch (e) {
+    if (e.message === "conflict") {
+      e.conflict = true;
+      e.message = SW.t("prod_conflict");
+    }
+    throw e;
+  }
+}
+
 export const theCode = () => SW.lock.code || "";
 globalThis.theCode = theCode;
 

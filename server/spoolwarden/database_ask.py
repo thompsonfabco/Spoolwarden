@@ -28,6 +28,9 @@ _TIMEOUTS = frozenset({"55P03", "57014", "LockNotAvailable", "QueryCanceled"})
 # the answers that concern the whole database, as a failed role check and a mode refusal do; every other is one read's
 _WHOLE = frozenset({"no_write_role", "pool_closed", "restore_incomplete", "schema_incompatible", "schema_unknown",
                     "policy_missing", "login_refused"})
+# what a failure says when no answer came: no connection, a lost one, a server that is stopping or starting
+_NO_ANSWER = frozenset({"connect_failed", "no_answer", "database_unreachable", "OperationalError", "PoolTimeout",
+                        "ConnectionTimeout", "57P01", "57P02", "57P03", "08000", "08001", "08003", "08006"})
 POOLED_LIMIT = 5.0  # seconds a connection a pool already has may take to answer: the connect timeout of a new one
 HEARD_WITHIN = 15.0  # seconds for which an answer of the server still says that it is there
 _HEARD: list[float] = []  # the monotonic time of the last answer this process had
@@ -286,6 +289,37 @@ _UNREAD = {
 }
 
 
+START_FIX = "Start the database: sudo spoolwarden enterprise db start"  # for this machine's own cluster only
+
+
+def hubs_own_database() -> bool:
+    """Whether the Hub is on PostgreSQL and database.xml says it is this machine's cluster; False when either cannot
+    be read, so a remote server is never told a start."""
+    try:
+        from .enterprise.store import conninfo
+        return (datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
+                and conninfo.load_config().mode == "local")
+    except Exception:  # noqa: BLE001 - not known: no start is named
+        return False
+
+
+def server_refused(exc: BaseException) -> bool:
+    """`exc` carries the words of a server that refused a connection and is there: not those of one that is starting
+    or stopping (D697)."""
+    said = str(exc)
+    return "FATAL:" in said and "the database system is" not in said
+
+
+def unanswered(exc: object) -> bool:
+    """`exc`, a failure in hand, says that the database gave no answer. Nothing is asked. A sign-in outcome says it in
+    `unanswered`, the setup helper's refusal in the reason it carries."""
+    if getattr(exc, "unanswered", False):
+        return True
+    extra = getattr(exc, "extra", None)
+    reason = str(extra.get("reason") if isinstance(extra, dict) else getattr(exc, "reason", "") or "")
+    return reason in _NO_ANSWER and not server_refused(exc)
+
+
 def say_unread(reason: str = "") -> tuple[str, str]:
     """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
     failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""
@@ -294,8 +328,10 @@ def say_unread(reason: str = "") -> tuple[str, str]:
     if held is not None and held.rights is not None and reason == getattr(held.rights, "reason", None):
         from .enterprise.store import refused
         return refused.what_of(str(held.rights)), refused.fix_of(getattr(held.rights, "check", ""))
-    if reason in ("connect_failed", "no_answer"):
+    if reason in ("connect_failed", "no_answer", "OperationalError"):    # the driver's word for a lost server too
         reason = "one_connection" if answers() else "away"
+    if reason == "away" and hubs_own_database():
+        return _UNREAD[reason][0], START_FIX
     return _UNREAD.get(reason) or (f"the database refused the read: {reason}",
                                    "Check the database: sudo spoolwarden enterprise db status")
 

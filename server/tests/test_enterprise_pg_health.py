@@ -86,7 +86,7 @@ def test_all_12_enterprise_db_check_states_match_contract_strings(
     assert r_down == {
         "state": "fail",
         "text": "Enterprise database unreachable since 2026-11-29T14:00:00Z",
-        "fix": "Check the database service: sudo spoolwarden enterprise db status",
+        "fix": "Start the database: sudo spoolwarden enterprise db start",    # this machine's cluster
         "key": "hub.enterprise-db",
     }
 

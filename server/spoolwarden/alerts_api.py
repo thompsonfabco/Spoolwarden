@@ -333,6 +333,7 @@ MESSAGES = {
     "status_alerts_unreadable_fix": "Fix or remove alerts.xml in the Hub's state folder; the defaults apply meanwhile.",
     "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     "ent_db_check_unreachable_fix": "Check the database service: sudo {command} enterprise db status",
+    "ent_db_check_unreachable_local_fix": "Start the database: sudo {command} enterprise db start",
     # the command line
     "cli_alerts_heading": "Alerts · {count} of {total} on",
     "cli_alerts_columns": "Key|Alert|Events|State",
