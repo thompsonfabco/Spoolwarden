@@ -1214,9 +1214,16 @@ def provision_local_cluster(
 
     if before_bootstrap is not None and not initial:    # the cluster answers, and nothing in it is changed yet
         # database.xml first: the question, and the command it names, go by this port also where the file was lost
+        xml = db_xml_path or database_xml_path()
+        had_xml = os.path.lexists(xml)
         if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
             changed = True
-        before_bootstrap()
+        try:
+            before_bootstrap()
+        except Exception as e:
+            if not had_xml and getattr(e, "drop_new_database_xml", False):
+                Path(xml).unlink(missing_ok=True)
+            raise
     run_bootstrap(info_after.port, socket_dir=socket_dir, bootstrap_sql=bootstrap_sql, run=run)
     if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
         changed = True

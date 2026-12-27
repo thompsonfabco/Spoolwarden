@@ -881,11 +881,16 @@ def _refuse_over_a_restore(was_off: bool) -> None:
         why += ". Enterprise is off again in the settings"
         if again:
             why += " and the Hub goes on with its files"
+            if command:    # what a restore left is found again at a start, now that database.xml says where to look
+                why += " until it next starts, which holds it until that is done"
     stopped, then = (("Enterprise was not switched on", "switch Enterprise on again") if was_off else
                      ("The Enterprise database was not set up again", "run `sudo spoolwarden modules apply` again"))
     first = f"run `sudo spoolwarden {command}`" if command else "make PostgreSQL answer"
-    raise ApplyError(f"{stopped} and nothing in its database was changed: {why}.",
-                     fix=f"{first}, then {then}" if again else first)
+    error = ApplyError(f"{stopped} and nothing in its database was changed: {why}.",
+                       fix=f"{first}, then {then}" if again else first)
+    # a finished move this record does not show: no command needs a database.xml this run made, and it would hold the Hub
+    error.drop_new_database_xml = not again
+    raise error
 
 
 def database_failed(e: Exception) -> ApplyError:
