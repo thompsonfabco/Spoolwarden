@@ -221,6 +221,18 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
             "key": "hub.enterprise-db",
         }
 
+    from .store import admin_ops
+
+    if row.get("state") != "ok" and admin_ops.upgrade_running():    # a start now could start the old cluster under it
+        from ..station.page import catalogue_text
+        row = {
+            "state": "fail",
+            "text": catalogue_text("check_busy_upgrade", "The database is being upgraded. Wait for it to end, then "
+                                   "look again."),
+            "fix": "",
+            "key": "hub.enterprise-db",
+        }
+
     try:
         summary = dict(health.db_panel_summary())
     except (StoreError, OSError):
