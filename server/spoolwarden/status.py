@@ -916,7 +916,8 @@ def _cut_apply_rows() -> Iterator[Row]:
 
 
 _STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut")  # rows a run's stops turn red
-_STARTS = ("systemctl start", "systemctl restart", *(f"{word} apply" for word in ("features", "modules")))    # in a fix that starts services
+_STARTS = tuple(" ".join(words) for words in (("systemctl", "start"), ("systemctl", "restart"),
+                                              ("features", "apply"), ("modules", "apply")))    # in a fix that starts services
 _RESTORE_OWN = ("restore --resume", "restore --abandon")    # an unfinished restore's own commands
 
 
