@@ -718,3 +718,19 @@ def test_discovery_addresses_takes_a_name_too_long_to_encode():
 
 def test_discovery_addresses_takes_a_stored_address_in_brackets():
     assert discovery.addresses("[fd00::7]", 7125) == {"fd00::7"}
+
+
+def test_a_sensor_gone_from_the_config_no_longer_empties_the_slot(moonraker, fam):
+    as_sv08(moonraker)
+    sensor = "filament_switch_sensor spare"
+    moonraker.objects = [o for o in moonraker.objects if "_sensor " not in o or o.startswith("temperature")] + [sensor]
+    moonraker.status = {k: v for k, v in moonraker.status.items() if not k.startswith("filament_")}
+    moonraker.status[sensor] = {"filament_detected": False, "enabled": True}
+    pid = add(moonraker)
+    fam.start()
+    present = lambda: fam.status(pid)["ams"][0]["slots"][0]["present"]
+    assert wait_for(lambda: fam.state(pid) == "connected" and present() is False)
+    moonraker.objects = [o for o in moonraker.objects if o != sensor]     # taken out of printer.cfg
+    del moonraker.status[sensor]
+    fam._conns[pid]._again.set()                                          # set up again
+    assert wait_for(lambda: present() is None)
