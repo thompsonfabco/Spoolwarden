@@ -853,10 +853,15 @@ export function renderReconciliationView(root) {
                 confirm: SW.t("prod_action_reconcile"),
                 opener: e.currentTarget,
                 run: async ([res, ev]) => {
-                  await api(`production/submission-reconciliation/${encodeURIComponent(recId)}/resolve`, {
-                    resolution: res,
-                    evidence: ev.trim(),
-                  });
+                  try {
+                    await api(`production/submission-reconciliation/${encodeURIComponent(recId)}/resolve`, {
+                      resolution: res,
+                      evidence: ev.trim(),
+                    });
+                  } catch (x) {    // the bare word says neither what stands in the way nor what to do
+                    if (x.message === "conflict") x.message = SW.t("prod_sub_conflict");
+                    throw x;
+                  }
                   await loadUnresolved();
                 },
               });

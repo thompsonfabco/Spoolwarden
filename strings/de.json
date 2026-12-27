@@ -156,6 +156,7 @@
   "prod_sub_none": "Keine ungelösten Einreichungen.",
   "prod_sub_resolve_title": "Einreichung klären",
   "prod_sub_resolution": "Lösung",
+  "prod_sub_conflict": "Diese Antwort kann noch nicht eingetragen werden: Ein Druck des Auftrags ist noch offen, oder eine frühere Antwort lautet anders. Den Auftrag öffnen, den Druck abgleichen und dann die Auflösung eintragen.",
   "prod_new_order_title": "Expliziter neuer Auftrag",
   "prod_new_order_artifact": "Artefakt-ID",
   "prod_new_order_context_hint": "Vor dem Absenden eines neuen Auftrags einen expliziten Aufnahmekontext anfordern.",
