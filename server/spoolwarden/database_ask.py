@@ -300,6 +300,13 @@ def hubs_own_database() -> bool:
         return False
 
 
+def silent() -> bool:
+    """Put the question; True only when the database does not answer: one that refuses or is out of date answers."""
+    with once() as held:
+        ask()
+        return held.failed
+
+
 def say_unread(reason: str = "") -> tuple[str, str]:
     """What to say of rows that could not be read: (what is wrong with the database, the fix). `reason` is the one the
     failed read itself gave. With nothing remembered (outside a scope) it is a database that does not answer."""

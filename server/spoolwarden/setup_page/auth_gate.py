@@ -44,7 +44,7 @@ def _root_recovery_hint() -> str:
         # A settings error must not mask the original storage refusal.
         return ""
     from .. import database_ask
-    start = f" {database_ask.START_FIX}." if database_ask.hubs_own_database() else ""
+    start = f" {database_ask.START_FIX}." if database_ask.hubs_own_database() and database_ask.silent() else ""
     return (start + " Emergency access requires a root terminal on the Hub. "
             "At its keyboard or over SSH, run sudo spoolwarden datastore verify. "
             "Once the database is available, recover access with sudo spoolwarden enterprise reset-password <username> "
