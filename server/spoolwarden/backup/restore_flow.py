@@ -139,13 +139,20 @@ def _kit_units() -> list[str]:
     return sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
 
 
+def _installed(units: Iterable[str]) -> list[str]:
+    """Those of `units` this Hub has, so a stop does not name units that are not loaded; all of them where none of
+    the kit's is found."""
+    here = {u for u in [*_kit_units(), *units] if bio.exists(Path("/etc/systemd/system", u))}
+    return [u for u in units if u in here] if here else list(units)
+
+
 def _stop_kit(run: Callable[[list[str]], int]) -> bool:
     """Stop every unit of every module; False when one of them is still running after the stop. A stop that names a
     unit this Hub does not have fails as well, so a failed stop is checked again with `is-active`, which answers 0
     only while one of the units is still active."""
     if _no_systemd():
         return True
-    units = _kit_units()
+    units = _installed(_kit_units())
     if run(["systemctl", "stop", *units]) == 0:
         return True
     return run(["systemctl", "is-active", "--quiet", *units]) != 0
@@ -995,7 +1002,7 @@ def _finish_enterprise_and_services(
                 for u in modules.MODULES[n].units if "@" not in u
             })
             if hub_stop_units:
-                run(["systemctl", "stop", *hub_stop_units])
+                run(["systemctl", "stop", *_installed(hub_stop_units)])
         try:
             restored = bio.enterprise_restore(ent_dump)
         except Exception as e:  # noqa: BLE001
@@ -1141,7 +1148,7 @@ def restore(
         if (m.native_inventory or current_bridge) and not _no_systemd():
             from ..inventory_backends import NATIVE_UNIT
             # A new machine has no such unit yet and the stop fails: only a unit that still runs cancels.
-            if (run(["systemctl", "stop", NATIVE_UNIT]) != 0
+            if (_installed([NATIVE_UNIT]) and run(["systemctl", "stop", NATIVE_UNIT]) != 0
                     and run(["systemctl", "is-active", "--quiet", NATIVE_UNIT]) == 0):
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
