@@ -434,7 +434,7 @@ def test_a_submission_that_cannot_be_resolved_yet_says_what_to_do(hub, tmp_path)
     return {text: await until(() => /conflict|cannot be recorded/i.test(dialog.textContent) && dialog.textContent, "answer")};
     """
     text = _drive(hub, tmp_path, script, width=1280, look="console")["text"]
-    assert "cannot be recorded yet" in text and "Open the job" in text, text
+    assert "that one stands" in text and "open the job" in text, text
 
 
 def test_a_refused_hold_says_more_than_the_bare_word(hub, tmp_path):

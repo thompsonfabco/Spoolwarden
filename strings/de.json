@@ -156,7 +156,7 @@
   "prod_sub_none": "Keine ungelösten Einreichungen.",
   "prod_sub_resolve_title": "Einreichung klären",
   "prod_sub_resolution": "Lösung",
-  "prod_sub_conflict": "Diese Antwort kann noch nicht eingetragen werden: Ein Druck des Auftrags ist noch offen, oder eine frühere Antwort lautet anders. Den Auftrag öffnen, den Druck abgleichen und dann die Auflösung eintragen.",
+  "prod_sub_conflict": "Diese Antwort kann nicht eingetragen werden. Hat der Auftrag schon eine Antwort, bleibt diese bestehen. Ist ein Druck des Auftrags noch offen, den Auftrag öffnen, den Druck abgleichen und dann die Auflösung eintragen.",
   "prod_conflict": "Nichts wurde geändert: Das passt nicht zum aktuellen Stand im Hub. Die Seite neu laden, den Auftrag oder die Einstellung und offene Drucke prüfen und es dann erneut versuchen.",
   "prod_new_order_title": "Expliziter neuer Auftrag",
   "prod_new_order_artifact": "Artefakt-ID",

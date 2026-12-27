@@ -172,7 +172,7 @@
     <string name="prod_sub_none">No unresolved submissions.</string>
     <string name="prod_sub_resolve_title">Resolve submission</string>
     <string name="prod_sub_resolution">Resolution</string>
-    <string name="prod_sub_conflict">This answer cannot be recorded yet: a print of the job is not settled, or an earlier answer differs. Open the job, reconcile its print, then record the resolution.</string>
+    <string name="prod_sub_conflict">This answer cannot be recorded. If the job already has an answer, that one stands. If a print of the job is not settled, open the job, reconcile its print, then record the resolution.</string>
     <string name="prod_conflict">Nothing was changed: this does not fit what the Hub has recorded now. Reload the page, check the job or the setting and any print still open, then try again.</string>
     <string name="prod_new_order_title">Explicit new order</string>
     <string name="prod_new_order_artifact">Artifact ID</string>

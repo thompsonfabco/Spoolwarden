@@ -859,7 +859,7 @@ export function renderReconciliationView(root) {
                       evidence: ev.trim(),
                     });
                   } catch (x) {    // the bare word says neither what stands in the way nor what to do
-                    if (x.message === "conflict") x.message = SW.t("prod_sub_conflict");
+                    if (x.conflict) x.message = SW.t("prod_sub_conflict");
                     throw x;
                   }
                   await loadUnresolved();
