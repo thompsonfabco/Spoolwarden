@@ -738,6 +738,15 @@ OLD_HUB_LINE = ("Switch the old Hub off now and leave it off: two Hubs would bot
                 "is written on the old one after its backup is lost.")
 
 
+def _other_name_line(m: Manifest, base_kept: bool) -> str:
+    """What a backup from another computer name means for the certificate and the pairing: said before the question
+    and again when the data is back."""
+    what = ("" if base_kept else "the Hub gets a new certificate. ")
+    pair = "Pair" if what else "pair"
+    return (f"The backup is from {m.host}, this machine is {host()}: {what}{pair} the phones and Slicer Sync again "
+            "(Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
+
+
 def _confirm_restore_prompt(
     m: Manifest, opened_with: str | None, *, with_host_files: bool, yes: bool, ask: Callable[[str], str], out,
 ) -> tuple[bool, bool, bool]:
@@ -766,6 +775,8 @@ def _confirm_restore_prompt(
         out("The Hub restarts and keeps its own setup code, certificate and database connection.")
     else:
         out("The Hub restarts, and afterwards the setup code is the one from the backup.")
+    if other_host:
+        out(_other_name_line(m, base_kept))
     if other_host:
         out(OLD_HUB_LINE)
     if not yes:
@@ -1222,12 +1233,11 @@ def restore(
                 write_password(opened_with)
             except (OSError, ValueError) as e:
                 log.warning("restore: could not save backup password (%s)", e)
-        if other_host and base_kept:
-            out(f"The backup is from {m.host}, this machine is {host()}: pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
-        elif other_host:
+        if other_host and not base_kept:
             for n in ("cert.pem", "key.pem"):
                 bio.unlink(config.paths().etc / n)
-            out(f"The backup is from {m.host}, this machine is {host()}: the Hub gets a new certificate. Pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
+        if other_host:
+            out(_other_name_line(m, base_kept))
         out("The data is back. Setting up the features it names (this installs their packages and may take a while)...")
         step("Starting the services")
         rc = _apply(run)
