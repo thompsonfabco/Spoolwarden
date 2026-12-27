@@ -1,5 +1,7 @@
 # Print Management Scoped Webhooks
 
+**Print Management webhooks are not sent:** subscriptions can be kept, but nothing is delivered.
+
 Print management webhooks are an **opt-in** extension (`print_management.extensions: ["webhooks"]`). When not enabled in the active print management configuration, all webhook endpoints return `404 Not Found` before touching the database.
 
 ## Opt-In Configuration

@@ -111,7 +111,7 @@
     {
       "id": "sample-data",
       "from": "0.8.2",
-      "until": "",
+      "until": "0.8.2",
       "checked_for": "0.8.2",
       "state": "deferred",
       "sentence": "Sample data cannot be switched on in this release.",
@@ -570,7 +570,7 @@
     {
       "id": "hub-platform",
       "from": "0.8.2",
-      "until": "",
+      "until": "0.8.2",
       "checked_for": "0.8.2",
       "state": "released",
       "sentence": "The Hub runs on Ubuntu 24.04 or newer; there is no Hub for Windows.",
@@ -1631,6 +1631,682 @@
           "repo": "hub",
           "file": "docs/user-guide.md",
           "heading": "Filament Catalog updates"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "sample-data",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "deferred",
+      "sentence": "Sample data cannot be switched on in this release.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The sample data offered on the first-run screen.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/demo/__init__.py",
+          "has": "\nMOUNTABLE = False\n"
+        },
+        {
+          "file": "server/spoolwarden/getting_started.py",
+          "has": "if demo.MOUNTABLE:"
+        }
+      ],
+      "result": "The Hub refuses to switch the demo on.",
+      "test_result": "not run for this row",
+      "limit": "Neither the first-run screen nor status offers it.",
+      "wording": [
+        "Sample data cannot be switched on in this release."
+      ],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "hub-platform",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "The Hub runs on Ubuntu 24.04 or newer; there is no Hub for Windows.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The computer the Hub is installed on.",
+      "proof": [
+        {
+          "file": "install/install.sh",
+          "has": "die \"Ubuntu 24.04 or newer is required"
+        }
+      ],
+      "result": "The installer refuses other systems.",
+      "test_result": "not run for this row",
+      "limit": "Other Linux systems are refused. The Hub in Ubuntu inside Windows (WSL) is possible but not supported: for trying out; phones and printers need mirrored networking (Windows 11 22H2 or newer).",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-server.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/install-server.md",
+          "heading": "Running the Hub in WSL"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "What you need"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "hub-webhooks",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "The Hub's own webhooks send four events: Hub started, Hub updated, backup finished and backup failed.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The Hub's own webhooks, which an administrator subscribes to. Not Print Management and not the audit export of Enterprise.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/updates.py",
+          "has": "event_sink.emit_stored(\"hub.updated\""
+        },
+        {
+          "file": "server/spoolwarden/backup/archive.py",
+          "has": "_emit_event(\"backup.finished\""
+        },
+        {
+          "file": "server/spoolwarden/backup/archive.py",
+          "has": "_emit_event(\"backup.failed\""
+        },
+        {
+          "file": "server/spoolwarden/__main__.py",
+          "has": "event_sink.emit_stored(\"hub.started\""
+        }
+      ],
+      "result": "All four events are raised in the code.",
+      "test_result": "not run",
+      "limit": "Addresses on the private network only.",
+      "wording": [
+        "Hub webhooks Limited The Hub's own webhooks send four events only: Hub started, Hub updated, backup finished and backup failed. They reach addresses on your private network only."
+      ],
+      "places": [
+        {
+          "repo": "site",
+          "file": "compatibility/index.html"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "pg-move",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "An Enterprise Hub can move all of its data to PostgreSQL.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "An Enterprise Hub can move all of its data to PostgreSQL.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/cmd_datastore.py",
+          "has": "(\"datastore\", \"migrate\")"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Cannot be undone; no way back to 0.8.2; built-in inventory only. A Linux Hub with no data starts on PostgreSQL when Enterprise is first turned on.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Moving all Hub data to PostgreSQL"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/architecture/datastore-mode.md",
+          "heading": "1. Select the authority"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "pg-restore",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "A Hub on PostgreSQL is restored from its backup, on the same machine or a new one.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "A Hub on PostgreSQL is restored from its backup, on the same machine or a new one.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/enterprise/store/conninfo.py",
+          "has": "def server_is_remote("
+        },
+        {
+          "file": "install/install.sh",
+          "has": "--restore"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Needs the backup password and the master key. A database on an organisation's own server is restored with its administrator.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Restore a Hub on PostgreSQL"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Restore into a database on a remote PostgreSQL server"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "pg-export",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "A Hub on PostgreSQL can write its data out as local files.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "A Hub on PostgreSQL can write its data out as local files.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "datastore export-legacy DIR"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Not everything goes with it, and the folder holds passwords and keys in clear.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Exporting a PostgreSQL Hub as local files"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/known-gaps.md",
+          "heading": "Software limitations"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "enterprise-remove",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "Enterprise can be removed again from a Hub that has not moved to PostgreSQL.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Enterprise can be removed again from a Hub that has not moved to PostgreSQL.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "enterprise remove [-y]"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Enterprise must be turned off; a verified encrypted backup is made first; the database is stopped, not deleted.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Break-glass and database command reference"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "master-key",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "A lost master key is never replaced without you asking.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "A lost master key is never replaced without you asking.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/enterprise_key_anew.py"
+        },
+        {
+          "file": "server/spoolwarden/cli/cmd_enterprise.py",
+          "has": "\"key-start-anew\""
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Without the saved key, what it sealed cannot be opened and is entered again.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "The master key and root MFA key"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "purge-proof",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "Purging a Hub on PostgreSQL needs proof of a way back first.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Purging a Hub on PostgreSQL needs proof of a way back first.",
+      "proof": [
+        {
+          "file": "install/uninstall.sh",
+          "has": "PROOF=()"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "A current encrypted backup or export.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Proof before a purge"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "filament-once",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "Each print's filament is taken off once; when the Hub cannot tell, it asks you.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Each print's filament is taken off once; when the Hub cannot tell, it asks you.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/bridge/settlement.py",
+          "has": "def open_questions("
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Until you answer, the spool may show more filament than it holds.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "release-notes/next.md",
+          "has": "Taken off"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "save-again",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "A save of new spools that got no answer can be sent again without adding them twice.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "A save of new spools that got no answer can be sent again without adding them twice.",
+      "proof": [
+        {
+          "file": "docs/user-guide.md",
+          "has": "When a save gets no answer"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Not with a plugin's inventory or in the demo.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "When a save gets no answer"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "csv-repeat",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "Importing the same spool list again adds nothing unless you ask.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Importing the same spool list again adds nothing unless you ask.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "[--again]"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "10000 spools a file; after 30 days less is kept; an import an earlier version left unfinished is not known.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Importing a spool list twice"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "print-file-cleanup",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "Old print files can be cleaned up.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Old print files can be cleaned up.",
+      "proof": [
+        {
+          "file": "docs/enterprise.md",
+          "has": "print_files"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Print Management only; off until you set a number of days.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Cleaning up old print files"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Old print files"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "secrets-hidden",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "Secrets are hidden in the logs and reports the Hub shows.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Secrets are hidden in the logs and reports the Hub shows.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/helper/_jobs.py",
+          "has": "def redacted_log("
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "The log files and the audit export are not changed; not every secret can be recognised.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Always on"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "rule-alerts",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "A saved rule can send an alert.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "A saved rule can send an alert.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/rule_alerts.py",
+          "has": "KEY = \"hub.send_alert\""
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "An older release refuses the rule: remove it before going back.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Rules"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "public-changes",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "One option allows changes from the public address of the web app; it is off by default.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "One option allows changes from the public address of the web app; it is off by default.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/config_items.py",
+          "has": "\"web.public_changes\""
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Web app and remote access"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "reader-lookup",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "A Tag Reader admitted only by its address just looks up tags.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "A Tag Reader admitted only by its address just looks up tags.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/config_items.py",
+          "has": "\"inventory_reader_only\""
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "A registered Klipper printer at that address keeps its rights; the setting can be turned off.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Who can reach the Hub"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "admin-allowlist",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "With Enterprise, the administrator address list also applies while multi-user login is off.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "With Enterprise, the administrator address list also applies while multi-user login is off.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/api/middleware.py",
+          "has": "def _admin_allowlist_denied_global("
+        },
+        {
+          "file": "server/spoolwarden/cli/cmd_enterprise.py",
+          "has": "def _clear_allowlist("
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "The Hub computer is never refused.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "release-notes/next.md",
+          "has": "administrator address list"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "override-files",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "Emergency override files no longer open sign-in.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "Emergency override files no longer open sign-in.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "Remove the ignored Enterprise break-glass file"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "Recover with the enterprise commands on the Hub computer.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Recover access at the root terminal"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "corrections-reviewed",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "Label corrections are sent only after you have looked at the list and photos.",
+      "platforms": [
+        "Hub",
+        "Label Reader"
+      ],
+      "scope": "Label corrections are sent only after you have looked at the list and photos.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/cli/help_text.py",
+          "has": "label-reader corrections send [--reviewed CODE]"
+        }
+      ],
+      "result": "The function is in the code.",
+      "test_result": "not run for this row",
+      "limit": "The Hub and the Label Reader must both be updated.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Label Reader: On this Hub"
         }
       ],
       "date": "2026-12-27"

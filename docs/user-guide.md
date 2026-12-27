@@ -2109,6 +2109,14 @@ Spoolwarden was called filament-kit; the old command remains a compatibility ali
 Spoolwarden, installs it (no questions) and starts it again. It keeps your spools, settings, key and paired phones, and the
 version it replaced: `sudo spoolwarden update --rollback` goes back to that one. `sudo spoolwarden update --check`
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
+
+**Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
+Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses without a checked
+backup from the last 24 hours, while a printer that is neither Bambu nor Klipper is registered, while a rule with
+`hub.send_alert` is saved, while a printer is mapping or loading or print work is running, when no earlier version is
+kept, and on a Hub whose PostgreSQL data the older release cannot read. The other way is a fresh install of the older
+release with the backup made before the update (`sudo ./install.sh --restore BACKUP` in its unpacked folder); what
+was done since the update is lost. The release notes of each version say what else to watch.
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
 a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
 PostgreSQL is in recovery or its database conversion is running, updates are refused.

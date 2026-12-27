@@ -4,6 +4,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ## What needs your action
 
+- **If your Hub runs 0.8.0 or 0.8.1, update it to 0.8.2 first**, then to 0.9.0: `curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.2/get.sh | sudo bash -s -- --version 0.8.2`
 - **If your Hub runs a build from unstable (version 0.8.90):** do not run `get.sh` on it before 0.9.0 is out, because it fetches the published 0.8.2. To install it again, run `sudo ./install.sh` in the folder the build was unpacked in. If the published `get.sh` was run anyway, the Hub shows an empty inventory, but your data is still in its database: run `sudo spoolwarden uninstall` (without `--purge`), then `sudo ./install.sh` in that folder. What you entered under 0.8.2 is not in it.
 - **Update the Label Reader together with the Hub.** Label corrections are now sent only after someone has looked at the list and photos. A new Hub with an old Label Reader, or the other way round, sends nothing. A script that runs `sudo spoolwarden label-reader corrections send` needs `--reviewed CODE`, with the code that `sudo spoolwarden label-reader corrections list` shows for that list.
 - **Answer the questions about filament use.** The Hub takes each print's filament off once. When it cannot tell whether that happened, or whether a printer reported an old print again or printed it a second time, the entry waits for you to choose **Taken off** or **Not taken off** (**Printers**, live view, **Filament used**, or the web app).
@@ -24,7 +25,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
   by default. If you had allowed printer changes, it reads **On for printers only** until you agree to the rest (on the
   Hub page under Security, or with `spoolwarden config`). `config set web.printer_changes` still works for one release
   and now means printers only.
-- **You can move all of an Enterprise Hub's data to PostgreSQL** with `sudo spoolwarden datastore migrate`. Nothing moves unless you run it, with one exception: when you first turn Enterprise on for a Linux Hub that holds no data yet, it starts on PostgreSQL, and there is no way back to files on that Hub. **A move cannot be undone, and there is no way back to 0.8.2.** Windows Hubs cannot be moved, and only the built-in inventory is converted. Read [Moving all Hub data to PostgreSQL](../docs/enterprise.md#moving-all-hub-data-to-postgresql) first: it lists the preparation, including a backup password and a checked backup. A moved Hub always asks people to sign in.
+- **You can move all of an Enterprise Hub's data to PostgreSQL** with `sudo spoolwarden datastore migrate`. Nothing moves unless you run it, with one exception: when you first turn Enterprise on for a Linux Hub that holds no data yet, it starts on PostgreSQL, and there is no way back to files on that Hub. **A move cannot be undone, and there is no way back to 0.8.2.** The Hub runs on Ubuntu; there is no Hub for Windows. Only the built-in inventory is converted. Read [Moving all Hub data to PostgreSQL](../docs/enterprise.md#moving-all-hub-data-to-postgresql) first: it lists the preparation, including a backup password and a checked backup. A moved Hub always asks people to sign in.
 - **Backup and restore of a moved Hub.** `sudo spoolwarden restore` brings back its backup, on the same machine or a new one. You need the backup password and the master key: save the key off the Hub with `sudo spoolwarden enterprise key-export --out FILE`. On a new machine use `install.sh --restore` and do not turn Enterprise on first. See [Restore a Hub on PostgreSQL](../docs/enterprise.md#restore-a-hub-on-postgresql).
 - **Remote PostgreSQL.** A moved Hub can use an organisation's own server. A backup is restored there with the database administrator, not with the `restore` command: see [the remote procedure](../docs/enterprise.md#restore-into-a-database-on-a-remote-postgresql-server).
 - **A way out as files.** `sudo spoolwarden datastore export-legacy DIR` writes a moved Hub's data for an installation without PostgreSQL. Not everything goes with it, and the folder holds passwords and keys in clear: see [Exporting a PostgreSQL Hub as local files](../docs/enterprise.md#exporting-a-postgresql-hub-as-local-files).
@@ -74,16 +75,38 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ## Going back
 
-- Make a backup before you update: `sudo spoolwarden backup create`.
-- Going back is refused while a printer that is neither Bambu nor Klipper is registered.
+**Before you update**, make a backup and copy it off the Hub computer: `sudo spoolwarden backup create`. Keep the backup password with it if you set one. With Enterprise on, also save the master key, which is in no backup: `sudo spoolwarden enterprise key-export --out FILE`.
+
+**A Hub on PostgreSQL cannot go back to 0.8.2.** Any other Hub goes back in one of two ways.
+
+### With the rollback command
+
+`sudo spoolwarden update --rollback` goes back to the version the Hub still keeps. It refuses, and changes nothing:
+
+- without a checked backup from the last 24 hours (the nightly one counts);
+- while a printer that is neither Bambu nor Klipper is registered;
+- while a rule with `hub.send_alert` is saved (remove such rules first, also before installing an older release by hand);
+- while a printer is mapping slots or loading a spool, or print work is running;
+- when no earlier version is kept, or the disk is too full.
+
+### With a fresh install of 0.8.2
+
+Use this when the command refuses. What you did after the update is lost. A backup made now is for coming back to 0.9.0 later; 0.8.2 is restored from the backup made **before** the update.
+
+1. Copy that backup and its password to another computer.
+2. Use another computer, or remove the Hub from this one with `sudo spoolwarden uninstall --purge`, which also deletes its data and its backups.
+3. Download `spoolwarden-0.8.2.tar.gz` from the [0.8.2 release](https://github.com/thompsonfabco/Spoolwarden/releases/tag/v0.8.2), unpack it with `tar xzf`, and in that folder run `sudo ./install.sh --restore BACKUP` (add `--password-file FILE` for an encrypted backup).
+
+On a computer with another name, pair phones and Slicer Sync again. With Enterprise on, these steps are not enough: the database and the master key are brought back by hand, as in the [0.8.2 Enterprise guide](https://github.com/thompsonfabco/Spoolwarden/blob/v0.8.2/docs/enterprise.md#8-backup-restore-and-disaster-recovery).
+
+### What you will notice on 0.8.2
+
 - Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
 - After a return to 0.8.2 it takes no sensor reading while kept ones are dated ahead of the clock.
-- A Hub moved to PostgreSQL cannot go back to 0.8.2.
-- While a rule with `hub.send_alert` is saved, going back to an older release is refused. Remove such rules first, also before installing an older release by hand.
 - With Enterprise on: if you move the master key back into a file after going back to 0.8.2, first delete `30-enterprise-master-key.conf` from the preset build unit's drop-in folder under `/etc/systemd/system/` and run `sudo systemctl daemon-reload`, or preset builds no longer start.
-- A Hub that was not moved goes back with `sudo spoolwarden update --rollback`, as long as it still keeps the version it had before; the command says so if not. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
 - Deductions that wait for your answer are not shown after going back to 0.8.2, so those spools may show more filament than they hold; `update --rollback` names them first, and they come back when you update again.
 - With only Orca Slicer: after going back, 0.8.2 builds no new presets. If Bambu Studio presets were sent from that PC earlier, it does build: presets you deleted can then come back, and changes you made in Orca Slicer can be listed as updates. Do not accept those, or your change is replaced.
+- Spools added by this release show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
 
 See [Known limitations](../docs/known-gaps.md) for hardware and deployment coverage.
 

@@ -11,7 +11,7 @@ cannot relax HTTP sign-in, even on loopback. See the [recovery commands](../ente
 
 | Recorded mode | Allowed data access |
 |---|---|
-| `HOME` | Existing files and SQLite. Enterprise is absent. Windows Hubs always use this mode and have no root writer. |
+| `HOME` | Existing files and SQLite. Enterprise is absent. The Hub runs on Ubuntu; there is no Hub for Windows. |
 | `LEGACY_SPLIT` | Enterprise tables use PostgreSQL. Inventory and the remaining local domains keep their existing stores. Keep both parts in backups. |
 | `MIGRATING` | Only the migration holding the installation lock may change data. Other callers see maintenance. |
 | `ENTERPRISE_PG` | PostgreSQL is the sole active Hub authority, including when a feature is off. Deny legacy SQLite and authoritative file opens, including reads. Refuse operations without a PostgreSQL implementation. |

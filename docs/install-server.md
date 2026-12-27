@@ -406,7 +406,8 @@ Every command is in the [user guide](user-guide.md#everyday-commands).
 <a id="running-the-server-in-wsl"></a>
 ## Running the Hub in WSL
 
-Ubuntu inside **WSL** on a Windows PC works, with one catch: WSL's default network mode (**NAT**) hides the Linux
+The Hub runs on Ubuntu; there is no Hub for Windows. The Hub in Ubuntu inside Windows (**WSL**) is possible but
+not supported: it is good for trying out. Phones and printers reach it only with extra network settings, because WSL's default network mode (**NAT**) hides the Linux
 side behind the PC. Printers' announcements don't reach it, so none are found, and your phone and Slicer Sync
 can't connect to it either. Two networking options:
 

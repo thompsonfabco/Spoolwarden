@@ -35,7 +35,7 @@ layout leaves your data in place. Moving it is a separate step (see "Moving all 
 
 | Mode in Checks | What the Hub allows |
 |---|---|
-| `HOME` | Read and write local files and SQLite databases. Windows Hubs stay in this mode. |
+| `HOME` | Read and write local files and SQLite databases. |
 | `LEGACY_SPLIT` | Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
 | `MIGRATING` | Only the migration may open protected stores. Wait for maintenance to finish before retrying ordinary requests. |
 | `ENTERPRISE_PG` | Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
@@ -53,7 +53,7 @@ before you start:
 
 Prepare the Hub first:
 
-1. Turn Enterprise on. Windows Hubs stay in `HOME` and cannot be converted.
+1. Turn Enterprise on. The Hub runs on Ubuntu; there is no Hub for Windows.
 2. Only the built-in inventory is converted. Bring an old one in with `sudo spoolwarden inventory import`.
 3. Bring the database layout up to date: `sudo spoolwarden enterprise db migrate`.
 4. Set a backup password with `sudo spoolwarden backup password`, then run `sudo spoolwarden datastore prepare-backup`.
