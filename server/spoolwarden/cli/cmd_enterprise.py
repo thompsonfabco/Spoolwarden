@@ -209,9 +209,15 @@ def _ldap_sync(args, policy) -> int:
     from ..enterprise import scheduler
 
     if getattr(args, "scheduled", False):
-        if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
+        try:
+            if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
+                return 0
+            checked = scheduler._sync_ldap_users(policy.load_policy())
+        except Exception as exc:    # noqa: BLE001 - only an older schema is taken up: an update is between its steps
+            if not _schema_behind(exc):
+                raise
+            output.result("LDAP sync: not run, the database is waiting for the update to finish.")
             return 0
-        checked = scheduler._sync_ldap_users(policy.load_policy())
         output.emit({"checked": checked})
         return 0
     if not _enterprise_module_on():
@@ -233,6 +239,16 @@ def _ldap_sync(args, policy) -> int:
     else:
         output.result(f"LDAP sync: {res['checked']} checked, {res['removed']} removed, {res['disabled']} disabled by the directory.")
     return 0
+
+
+def _schema_behind(exc: BaseException) -> bool:
+    """Whether `exc`, or what it was raised from, says the database's schema is older than this program needs."""
+    while exc is not None:
+        actual, required = getattr(exc, "actual", None), getattr(exc, "required", None)    # the two schema versions
+        if actual is not None and required is not None and actual < required:
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def _ldap_claim(args, users) -> int:

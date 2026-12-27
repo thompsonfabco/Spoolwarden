@@ -397,4 +397,4 @@ def test_local_recovery_only(stopped_pg, tmp_path, monkeypatch, at02_trace):
                 _refusal(browser.get("/intake/api/tag"))
                 _refusal(browser.post("/mcp", json={}))
             rc, report = _root_cli("datastore", "verify")
-            assert rc == 0 and dm.ENTERPRISE_PG in report
+            assert rc == 1 and dm.ENTERPRISE_PG in report and "it does not answer" in report, report

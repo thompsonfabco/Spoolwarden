@@ -486,8 +486,11 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
     bio.make_dirs(parent, 0o700)
     with bio.owned_scratch_dir(parent, _PRESENT_WORK) as work:
         copy = work / "copy"
-        # as a normal backup: without the password and the master key, which the restore itself keeps
-        bio.copy_as_is(folders, copy, skip=parent, secrets=(password_path(), _master_key_path()))
+        # as a normal backup: without the password and the master key, which the restore itself keeps, and without
+        # the web unit's key and the root helper's session seals
+        enterprise = config.paths().etc / "enterprise"
+        bio.copy_as_is(folders, copy, skip=parent, secrets=(
+            password_path(), _master_key_path(), enterprise / "web.key", enterprise / "session_seals.xml"))
         if not _present_data_damaged(copy, work):
             return None
         kept = parent / f"{_PRESENT_KEPT}{time.strftime('%Y%m%d-%H%M%S')}-{work.name[-4:]}"
@@ -498,22 +501,27 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
 def _mount_refusal(folders: list[Path]) -> str:
     """Why a restore cannot start where a folder it replaces is a mount of its own, and the steps that work."""
     named = " and ".join(str(f) for f in folders)
-    unmount = " && ".join(f"sudo umount {f}" for f in reversed(folders))     # a mount inside another goes first
     from ..inventory_backends import NATIVE_UNIT
     units = sorted({*_kit_units(), NATIVE_UNIT})
     units = " ".join([u for u in units if bio.exists(Path("/etc/systemd/system", u))] or units)  # those this Hub has
+    owners = {f: bio.folder_owner_mode(f) for f in folders}    # None: a single file mounted on its own
+    files = [f for f in folders if owners[f] is None]
+    unmount = " && ".join(      # a file's content is carried over before its mount goes
+        f"sudo cp -p {f} {f}.mounted && sudo umount {f} && sudo mv {f}.mounted {f}" if f in files else f"sudo umount {f}"
+        for f in reversed(folders))
     made = " && ".join(  # the folder under the mount is root's: the new one is to be owned as the mounted one is
         f"sudo install -d -m {mode:o} -o {uid} -g {gid} {f}"
-        for f in folders for uid, gid, mode in [bio.folder_owner_mode(f)])
+        for f in folders if f not in files for uid, gid, mode in [owners[f]])
     return (
         f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder around it, "
         "which cannot be done with a mount at or inside it. Nothing was changed. Do this:"
         f"\n  1. Stop the Hub: sudo systemctl stop {units}"
         f"\n  2. Unmount: {unmount}\n     Then comment its line out in /etc/fstab: sudo nano /etc/fstab"
-        f"\n  3. Make the plain folder with the owner and the rights it has now: {made}"
+        f"\n  3. " + (f"Make the plain folder with the owner and the rights it has now: {made}" if made
+                       else "Nothing to make: the file is in place") +
         "\n  4. Run this restore again"
         "\n  5. Stop the Hub again (step 1). Mount the disk somewhere else, move its old content aside and copy the "
-        "restored folder onto it: sudo cp -a FOLDER/. DISK/"
+        "restored folder onto it: sudo cp -a FOLDER/. DISK/" + (" (a single file: sudo cp -a FILE DISKFILE)" if files else "") +
         "\n  6. Put the line back in /etc/fstab, mount it, and start the Hub: sudo spoolwarden features apply"
     )
 
@@ -747,13 +755,26 @@ def _other_name_line(m: Manifest, base_kept: bool) -> str:
             "(Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
 
 
+# said where the backup names no machine (an older release's nightly), so it may or may not be another Hub's
+MAYBE_OLD_HUB_LINE = ("This backup does not say which machine made it. If it came from another Hub, switch that Hub off and "
+                      "leave it off: two Hubs would both send work to the same printers, and what is written on the old one "
+                      "after its backup is lost.")
+
+
+def backup_line(m: Manifest) -> str:
+    """Who made the backup and when, as a confirmation says it."""
+    return (f"Backup made {m.created} (machine: {m.host or 'not recorded'}, "
+            f"Spoolwarden version: {m.kit or 'not recorded'}):") if not (m.host and m.kit) else (
+            f"Backup of {m.host} made {m.created} by Spoolwarden {m.kit}:")
+
+
 def _confirm_restore_prompt(
     m: Manifest, opened_with: str | None, *, with_host_files: bool, yes: bool, ask: Callable[[str], str], out,
 ) -> tuple[bool, bool, bool]:
     s = m.summary()
     titles = [modules.MODULES[n].title for n in m.modules if n in modules.MODULES]
     out(
-        f"Backup of {m.host or 'a Hub'} made {m.created} by Spoolwarden {m.kit}:\n{s['files']} files"
+        f"{backup_line(m)}\n{s['files']} files"
         + (" and the native inventory database" if m.native_inventory else " and the Spoolman database" if m.spoolman else "")
         + f". Features: {', '.join(titles) or 'none'}."
     )
@@ -777,8 +798,8 @@ def _confirm_restore_prompt(
         out("The Hub restarts, and afterwards the setup code is the one from the backup.")
     if other_host:
         out(_other_name_line(m, base_kept))
-    if other_host:
-        out(OLD_HUB_LINE)
+    if other_host or not m.host:
+        out(OLD_HUB_LINE if m.host else MAYBE_OLD_HUB_LINE)
     if not yes:
         try:
             said = ask("Type restore to go on: ")
