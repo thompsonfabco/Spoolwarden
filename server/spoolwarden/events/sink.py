@@ -491,6 +491,13 @@ class PgEventStore:
         with self._open_feed(st, audit, consistency="fresh") as tx:
             return events_repo.oldest_id(tx)
 
+    def scope_holds_printer(self, pid: str, who) -> bool:
+        """Whether the production scope of `who` (an audit_read.Caller) holds the printer."""
+        from ..enterprise.store.repos import production_fleet
+
+        with _caller_read(self._store(), who, "fresh") as tx:
+            return production_fleet.scope_holds_printer(tx, pid)
+
     @contextlib.contextmanager
     def workshop_access(self, audit, *, inventory, actors=False):
         """Discard the operation if its current caller loses access before the result is returned."""

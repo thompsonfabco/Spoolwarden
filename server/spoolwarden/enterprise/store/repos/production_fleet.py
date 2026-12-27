@@ -73,3 +73,9 @@ def pool_visible(tx, pool_id: str) -> bool | None:
     """Whether the caller's fleet scope holds a printer of the pool; None without the fleet right."""
     tx.cur.execute("SELECT ctx.production_pool_visible(%s)", (pool_id,))
     return tx.cur.fetchone()[0]
+
+
+def scope_holds_printer(tx, printer_id: str) -> bool:
+    """Whether the caller's production scope holds the printer; every printer while the scope is off."""
+    tx.cur.execute("SELECT ctx.production_scope_holds_printer(%s)", (printer_id,))
+    return bool(tx.cur.fetchone()[0])

@@ -5,7 +5,7 @@ import datetime as dt
 import hashlib
 from collections import defaultdict
 
-from . import config, datastore_mode, demo, moved_store, operational_state, operating_report, workshop_digest
+from . import audit_read, config, datastore_mode, demo, events, moved_store, operational_state, operating_report, workshop_digest
 
 CADENCE = 60  # Minimum seconds between persisted connection observations for a printer.
 MAX_GAP = 120  # Status samples farther apart cannot establish an observed interval.
@@ -138,6 +138,10 @@ def scoped_intervals(pid, start, end, decision):
         elif kind == "printer.online" and offline is not None:
             out.append([offline, when, "offline"])
             offline = None
+    # The record has no row policy: a signed-in account gets it only for a printer its production scope holds.
+    who = audit_read.caller_of(decision)
+    if who is not None and who.kind in ("user", "service_account") and not events.store().scope_holds_printer(pid, who):
+        return out
     idle = [(a, b) for a, b, kind in intervals(pid) if kind == "idle"]   # after the events: they refuse a caller first
     return out + [[a, b, "idle"] for a, b in _outside(idle, [(a, b) for a, b, _ in out])]
 
