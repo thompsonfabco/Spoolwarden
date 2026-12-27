@@ -11,7 +11,8 @@ from test_backup import Runner, kit  # noqa: F401 - kit is a fixture
 from spoolwarden import backup, backup_io as bio, config, datastore_mode as dm, modules
 from spoolwarden.apply.systemd_units import _unit_files
 from spoolwarden.backup import restore_flow
-from spoolwarden.enterprise.store.restore import bound_live, command, lost_key, steps
+from spoolwarden.enterprise.store import StoreError
+from spoolwarden.enterprise.store.restore import bound_live, command, from_backup, lost_key, steps
 from spoolwarden.enterprise.store.restore.journal import Refused
 from spoolwarden.hostlayout import BUILD_UNIT, HUB_UNIT
 
@@ -92,3 +93,47 @@ def test_another_name_is_explained_before_the_question_and_the_display_name_afte
     named = "The backup is from kitbox, this machine is newbox: the Hub gets a new certificate."
     assert any(line.startswith(named) for line in before), before
     assert "The Hub keeps the backup's display name, kitbox; this machine is newbox." in said, said
+
+
+def _database_step_fails(monkeypatch) -> tuple[list[list[str]], list[str]]:
+    """The units run and the lines said by a restore whose database step fails under systemd."""
+    names = {n for n, mod in modules.MODULES.items() if any(BUILD_UNIT in _unit_files(u) for u in mod.units)}
+    monkeypatch.setattr(restore_flow, "_no_systemd", lambda: False)
+    monkeypatch.setattr(restore_flow, "_modules_here", lambda: names | {"enterprise"})
+    monkeypatch.setattr(restore_flow, "_installed", lambda units: units)
+
+    def fail(_dump):
+        raise OSError("no database")
+
+    monkeypatch.setattr(bio, "enterprise_restore", fail)
+    monkeypatch.setattr(bio, "enterprise_restore_next_step", lambda _e: "Restore it again.")
+    ran: list[list[str]] = []
+    said: list[str] = []
+    assert not restore_flow._finish_enterprise_and_services(
+        SimpleNamespace(modules=names), Path("d"), None, 0, lambda c: ran.append(c) or 0, said.append)
+    return ran, said
+
+
+def test_a_failed_database_step_leaves_no_preset_build_failed(monkeypatch):
+    ran, _said = _database_step_fails(monkeypatch)
+    reset = next(i for i, c in enumerate(ran) if c[1] == "reset-failed" and BUILD_UNIT in c)
+    assert any(c[1:3] == ["start", "--no-block"] and BUILD_UNIT in c for c in ran[reset:]), ran
+
+
+def test_a_failed_database_step_ends_with_the_command_that_starts_the_hub(monkeypatch):
+    _ran, said = _database_step_fails(monkeypatch)
+    assert said[-1].endswith("start them with: sudo spoolwarden features apply"), said
+
+
+def test_a_file_backup_on_a_postgresql_hub_is_not_sent_to_restore(kit, monkeypatch):  # noqa: F811
+    z = backup.create()
+    monkeypatch.setattr(dm, "read_mode", lambda *_a, **_kw: SimpleNamespace(mode=dm.ENTERPRISE_PG))
+    with pytest.raises(StoreError) as refused, from_backup.dump_of(z, password_file=None, yes=True, ask=input):
+        pass
+    said = str(refused.value)
+    assert "sudo spoolwarden datastore export-legacy DIR" in said and "sudo spoolwarden restore " not in said, said
+
+
+def test_the_sealed_store_refusal_names_the_export_command():
+    said = restore_flow._refusal_text(dm.DatastoreRefused("cutover_row", "row", mode=dm.RECOVERY_REQUIRED))
+    assert "sudo spoolwarden datastore export-legacy DIR" in said, said

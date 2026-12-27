@@ -48,6 +48,10 @@ def dump_of(zip_path: Path, *, password_file: Path | None, yes: bool, ask: Calla
             archive = restore_flow._from_nightly(archive, work)
             found = verifier.verify(archive)
             why = verifier.refusal(found)
+            if not why and found.enterprise_db is None and command.dm.read_mode().mode == command.dm.ENTERPRISE_PG:
+                why = ("this backup holds no Enterprise database, and this Hub is on PostgreSQL, so it cannot be restored "
+                       "here. It restores only on a Hub that is not on PostgreSQL. To write this Hub's data out as files: "
+                       "sudo spoolwarden datastore export-legacy DIR")
             if not why and found.enterprise_db is None:
                 why = f"this backup holds no Enterprise database; restore it with: sudo spoolwarden restore {named}"
             if not why and command._manifest(found) is not None:

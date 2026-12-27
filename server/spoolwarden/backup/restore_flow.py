@@ -198,7 +198,9 @@ def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
         if exc.reason == "sealed_source":       # with a cutover row abandon is always refused
             text += (" While a conversion is unfinished, `sudo spoolwarden datastore migrate --abandon` returns the "
                      "Hub to its files.")
-        text += " After activation, to return to pre-cutover data, use the authorized reverse export"
+        text += (" After activation, to return to pre-cutover data, use the authorized reverse export: `sudo spoolwarden "
+                 "datastore export-legacy DIR` writes this Hub's data out as files, and an older file backup restores only "
+                 "on a Hub that is not on PostgreSQL")
     return text
 
 
@@ -1015,6 +1017,14 @@ def _keep_enterprise_dump(dump: Path) -> Path | None:
         return None
 
 
+def _build_again(units: list[str], run: Callable[[list[str]], int]) -> None:
+    """The apply started a preset build, and the stop for the database restore ended it: clear its failure, build again."""
+    builds = [u for u in units if u.endswith("-build.service")]    # the preset build's (hostlayout.BUILD_UNIT)
+    if builds:
+        run(["systemctl", "reset-failed", *builds])
+        run(["systemctl", "start", "--no-block", *builds])
+
+
 def _finish_enterprise_and_services(
     m: Manifest, ent_dump: Path | None, audit_before: dict | None,
     rc: int, run: Callable[[list[str]], int], out,
@@ -1038,6 +1048,9 @@ def _finish_enterprise_and_services(
             restored = bio.enterprise_restore(ent_dump)
         except Exception as e:  # noqa: BLE001
             out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). " + bio.enterprise_restore_next_step(e))
+            _build_again(hub_stop_units, run)    # the stop above ended the preset build
+            if hub_stop_units:
+                out("The Hub's services are stopped. As the last step, start them with: sudo spoolwarden features apply")
             return False
         if restored and restored.note:
             out(restored.note)
@@ -1067,11 +1080,8 @@ def _finish_enterprise_and_services(
         })
         if services:
             run(["systemctl", "try-restart", *services])
-        builds = [u for u in services if u.endswith("-build.service")]    # the preset build's (hostlayout.BUILD_UNIT)
-        if ent_dump is not None and builds:
-            # the apply above started a preset build, and the stop for the database restore ended it: build again
-            run(["systemctl", "reset-failed", *builds])
-            run(["systemctl", "start", "--no-block", *builds])
+        if ent_dump is not None:
+            _build_again(services, run)
     return True
 
 
