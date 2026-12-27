@@ -143,6 +143,16 @@ async function autoChoose(ctx, label, line) {
   }, { again: () => autoChoose(ctx, label, line) });
 }
 
+// The Hub's `temps`: {nozzle: [{current, target}], bed: {current, target} | null, chamber: {current} | null}.
+const degrees = (v) => (v == null || v === "" || Number.isNaN(Number(v)) ? "–" : String(Math.round(Number(v))));
+function temperatures(tp) {
+  const many = (tp.nozzle || []).length > 1;
+  const lines = (tp.nozzle || []).map((n, i) => t(many ? "printer_temp_nozzle_n" : "printer_temp_nozzle", { n: i + 1, now: degrees(n.current), target: degrees(n.target) }));
+  if (tp.bed) lines.push(t("printer_temp_bed", { now: degrees(tp.bed.current), target: degrees(tp.bed.target) }));
+  if (tp.chamber) lines.push(t("printer_temp_chamber", { now: degrees(tp.chamber.current) }));
+  return lines;
+}
+
 function paintStatus(p, s, g) {
   const up = isUp(p), live = up && isLive(s);
   g.job.replaceChildren(...(up && s.gcode_state ? [sentence(jobKind(s), jobText(s))] : []));
@@ -155,7 +165,7 @@ function paintStatus(p, s, g) {
   const layer = s.total_layers ? t(left ? "printer_progress" : "printer_layer", { layer: s.layer ?? "?", total: s.total_layers, time: left }) : left ? t("printer_progress_left", { time: left }) : "";
   g.detail.textContent = live ? [layer, s.stage].filter(Boolean).join(" · ") : "";
   g.detail.hidden = !g.detail.textContent;
-  g.temps.textContent = up ? (s.temps || []).map((x) => t("printer_temperature", { name: x.name, current: x.cur ?? "–", target: x.tgt || "–" })).join(" · ") : "";
+  g.temps.textContent = up ? temperatures(s.temps || {}).join(" · ") : "";
   g.temps.hidden = !g.temps.textContent;
   g.alerts.replaceChildren(...(up ? (s.hms || []).map((x) => sentence("bad", x.text || t("printer_alert_code", { code: x.code }))) : []));
   g.notes.replaceChildren(...(s.notes || []).map((n) => h("p", { class: "muted" }, n)));
