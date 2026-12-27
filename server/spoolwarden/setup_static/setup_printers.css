@@ -14,7 +14,7 @@
 .printers-state { display: grid; justify-items: start; gap: var(--s1); }
 .printers-connecting { display: inline-flex; align-items: center; gap: var(--s1); }
 .coll--printers .slot-strip--compact { flex-wrap: wrap; }
-.coll--printers .slot-strip__count { white-space: nowrap; }
+.coll--printers .slot-strip__count { min-width: 0; }      /* "… 1 not known" wraps in its column */
 .printers-short, .printers-expand__label { display: none; }
 /* the message row: the problem line, and under it the printer's latest result */
 .coll__row--note > .coll__cell { padding: 0 var(--s3) var(--s3) calc(var(--s7) + var(--s4)); }

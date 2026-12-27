@@ -178,6 +178,15 @@ def test_no_preset_refuses_and_sends_nothing(rig, sm, fil, spoolman_fake_store):
     assert settings(client) == [] and spoolman_fake_store["spools"] == before
 
 
+def test_the_no_preset_refusal_names_the_model_not_its_code(rig, sm, fil):
+    m, _, _ = rig
+    registry.upsert(Printer(SERIAL, NAME, "C12", "10.0.0.5", "13572468", True))
+    s = spool(sm, fil, "Rack 1")
+    with pytest.raises(loading.NoPreset) as refused:
+        loading.load(m, sm, SERIAL, "A2", s["id"], True, preset_for=FakePresets(None))
+    assert " on P1S with a " in str(refused.value) and "C12" not in str(refused.value)
+
+
 def test_preset_for_without_a_build_returns_none():
     assert profiles.preset_for({"id": 1}, "O1D", 0.4) is None
 

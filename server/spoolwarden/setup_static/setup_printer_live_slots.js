@@ -123,6 +123,9 @@ export function createSlotActions(c) {
       run: () => { if (!chosen) { SW.result(note, "warn", t("live_pick_none")); return false; } return chosen; } });
     return picked || null;
   }
+  // what a load would set: the preset (or that there is none) and the nozzle size it is chosen for
+  const presetLines = (plan) => [plan.preset && plan.preset.name ? t("printer_load_preset", { name: plan.preset.name }) : t("printer_load_no_preset"),
+    plan.nozzle_assumed ? t("printer_load_nozzle_assumed", { mm: plan.nozzle_mm ?? 0.4 }) : plan.nozzle_mm ? t("printer_load_nozzle", { mm: plan.nozzle_mm }) : null];
   const slotLoad = (sl, button) => runSlot(sl, async (line) => {
     const sp = await pickSpool(sl, button);
     if (!sp) return;
@@ -131,7 +134,7 @@ export function createSlotActions(c) {
     if (line) SW.result(line, null);
     const moved = (plan.moved_back || []).filter((m) => m.id !== sp.id).map((m) => (m.location ? t("spool_load_plan_goes_back", { id: m.id ?? "?", slot: sl.label, location: m.location }) : t("spool_load_plan_goes_back_noplace", { id: m.id ?? "?", slot: sl.label })));
     const done = await SW.ask({ kind: "confirm", title: t("spool_load_title", { slot: sl.label }), opener: button, confirm: t("common_load"),
-      text: t("live_plan", { name: spoolName(sp), slot: sl.label }), body: [plan.preset && plan.preset.name ? t("printer_load_preset", { name: plan.preset.name }) : null, ...moved.map((m) => plE("p", "", m)), ...(plan.problems || []).map((x) => plE("p", "", x))],
+      text: t("live_plan", { name: spoolName(sp), slot: sl.label }), body: [...presetLines(plan).filter(Boolean).map((ln) => plE("p", "", ln)), ...moved.map((m) => plE("p", "", m)), ...(plan.problems || []).map((x) => plE("p", "", x))],
       run: () => slotPost(sl, "load", { spool_id: sp.id, dry_run: false }) });
     if (!done) return;
     slotToast(done.pending ? t("live_load_waiting", { slot: sl.label }) : t(done.confirmed ? "live_load_done" : "live_load_sent", { name: spoolName(sp), slot: sl.label }), done);
@@ -230,7 +233,7 @@ export function createSlotActions(c) {
         return;
       }
       const moved = (p_.moved_back || []).filter((m) => m.id !== chosen.id).map((m) => (m.location ? t("spool_load_plan_goes_back", { id: m.id ?? "?", slot: target, location: m.location }) : t("spool_load_plan_goes_back_noplace", { id: m.id ?? "?", slot: target })));
-      planBox.replaceChildren(...[t("live_plan", { name: spoolName(chosen), slot: target }), p_.preset && p_.preset.name ? t("printer_load_preset", { name: p_.preset.name }) : null, ...moved, ...(p_.problems || [])].filter(Boolean).map((ln) => plE("p", "", ln)));
+      planBox.replaceChildren(...[t("live_plan", { name: spoolName(chosen), slot: target }), ...presetLines(p_), ...moved, ...(p_.problems || [])].filter(Boolean).map((ln) => plE("p", "", ln)));
     };
     const selectTarget = async (target, clearError = true) => {
       selectedSlot = target; plan = null;
