@@ -661,8 +661,9 @@ def _real(alias: str):
     from spoolwarden.enterprise import sessions, siem
     from spoolwarden.enterprise.store import admin_ops, conninfo
     from spoolwarden.plugins.print_management import admission_anchor
+    from spoolwarden import status
     inner = {"admin_ops": admin_ops, "admission_anchor": admission_anchor, "apply": apply, "conninfo": conninfo,
-             "json": json, "sessions": sessions, "siem": siem, "socket": socket}
+             "json": json, "sessions": sessions, "siem": siem, "socket": socket, "status": status}
     if not WINDOWS:
         import grp
         import pwd
