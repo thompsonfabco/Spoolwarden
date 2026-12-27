@@ -88,9 +88,11 @@ def merge(rows: list[dict], refused: list[dict], host: str, local: set[str], nam
     for r in mine:
         if r.get("peer") not in addresses:
             continue
-        job = next((row for row in out if row.get("spool_id") == r["spool"] and row.get("ended") is not None
-                    and (row.get("started") or row["ended"]) - skew <= r["at"] <= row["ended"] + skew), None)
-        if job is not None:
+        # how far outside each job's span the report came: the job that holds it, else the nearest
+        near = [(max((row.get("started") or row["ended"]) - r["at"], r["at"] - row["ended"], 0), i, row)
+                for i, row in enumerate(out) if row.get("spool_id") == r["spool"] and row.get("ended") is not None]
+        distance, _, job = min(near, default=(math.inf, 0, None))
+        if distance <= skew:
             job["error"] = ERROR
             continue
         out.append({"id": f"k-refused-{int(r['at'] * 1000)}", "job": "", "file": "", "started": None, "ended": r["at"],

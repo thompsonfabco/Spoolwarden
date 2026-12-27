@@ -111,3 +111,13 @@ def test_a_number_used_once_is_charged(hub):
     klipper_usage._write(hub.pid, [])
     tell_port()
     assert use(hub.own).status_code == 200 and left(hub) < 500
+
+
+def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    job = {"file": "new.gcode", "status": "completed", "source": "moonraker", "spool_id": 1, "grams": 3.0}
+    klipper_usage._write(hub.pid, [{**job, "id": "k-2", "job": "2", "started": at - 60, "ended": at + 30},
+                                    {**job, "id": "k-3", "job": "3", "started": at + 120, "ended": at + 900}])
+    assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
