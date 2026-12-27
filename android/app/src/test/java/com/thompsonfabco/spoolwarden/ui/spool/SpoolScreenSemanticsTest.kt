@@ -515,6 +515,18 @@ class SpoolScreenSemanticsTest {
         )
     }
 
+    @Test fun loadSlotsStepNamesAnUnidentifiedSlotAndOneBeingRead() {
+        SpoolCache.clear()
+        val slots = listOf(AmsSlot(0, "A1", present = true), AmsSlot(1, "A2", present = true, reading = true))
+        val seen = PrinterStatus(ams = listOf(AmsUnit(0, "A", "ams", slots)))
+        val vm = LoadSlotsViewModel("X1A", FakeLoad(listOf(x1), PrinterDetail(x1, seen), plan))
+        host("Load into a printer") { LoadSlotsScreen(vm, polymaker.toSpoolSummary(), skipped = true, onPick = {}, onPairAgain = {}) }
+        rule.waitForIdle()
+        for (text in listOf("Filament not identified", "Reading")) {
+            assertTrue(text, rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty())
+        }
+    }
+
     @Test fun loadSlotsStepWithAutomaticIsOneListAndATapGoesOn() {
         SpoolCache.clear()
         val autoX1 = x1.copy(autoPossible = true)

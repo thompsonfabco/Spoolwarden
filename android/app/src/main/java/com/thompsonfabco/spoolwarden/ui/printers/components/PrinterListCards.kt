@@ -201,7 +201,9 @@ private fun slotWords(slot: SlotLook, emptyWords: String, unknownWords: String):
     return when {
         slot.waiting -> listOfNotNull(colour, stringResource(R.string.slot_waiting)).joinToString(", ")
         slot.empty -> emptyWords
+        slot.reading -> stringResource(R.string.common_reading)
         slot.unknown -> unknownWords
+        slot.hex.isBlank() -> stringResource(R.string.printer_slot_unknown)
         else -> colour.orEmpty()
     }
 }

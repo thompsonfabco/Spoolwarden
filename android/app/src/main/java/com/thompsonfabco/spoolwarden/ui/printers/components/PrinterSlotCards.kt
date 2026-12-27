@@ -83,6 +83,8 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
     val waiting = PrinterHelp.slotWaiting(slot)
     val headline = if (waiting) {
         stringResource(R.string.slot_waiting)
+    } else if (PrinterHelp.slotReading(slot)) {
+        stringResource(R.string.common_reading)
     } else if (PrinterHelp.slotUnknown(slot)) {
         stringResource(R.string.slot_unknown)
     } else if (empty) {
@@ -189,6 +191,7 @@ private fun SlotSheetEmptyBody(
     val waiting = PrinterHelp.slotWaiting(slot)
     Text(
         if (waiting) stringResource(R.string.printer_slot_waiting)
+        else if (PrinterHelp.slotReading(slot)) stringResource(R.string.common_reading)
         else if (PrinterHelp.slotUnknown(slot)) stringResource(R.string.printer_slot_not_known)
         else if (empty) stringResource(R.string.printer_slot_empty)
         else if (slot.type.isBlank()) stringResource(R.string.printer_slot_unknown)

@@ -135,6 +135,9 @@ object PrinterHelp {
     /** The printer does not say whether anything is there and nothing is recorded: not known, not empty. */
     fun slotUnknown(slot: AmsSlot): Boolean = slot.present == null && slot.type.isBlank() && slot.spool == null
 
+    /** The printer is still reading what is in the slot: nothing names it yet, and it is not said to be empty. */
+    fun slotReading(slot: AmsSlot): Boolean = slot.reading == true && slot.present != false && blankSlot(slot)
+
     /** The colour a slot is drawn with: its own, else its spool's; none for a slot that is not known. */
     fun slotHex(slot: AmsSlot): String = if (slotUnknown(slot)) "" else slot.colorHex.ifBlank { slot.spool?.colorHex.orEmpty() }
 
