@@ -9,6 +9,7 @@ import types
 import pytest
 
 from spoolwarden import cli, database_ask, datastore_mode, datastore_status, hub_ready, safe_fs, status, updates
+from spoolwarden.apply import executor
 from spoolwarden.enterprise.store import audit_spool
 
 
@@ -129,3 +130,26 @@ def test_a_status_that_asks_just_then_does_not_take_the_mark_away(stopped):
             assert audit_spool.restore_running()
     finally:
         done.join()
+
+
+def _shown_by(seen):
+    """A runner whose `spoolwarden status` collects the rows the command would print, with the environment it inherits."""
+    def run(cmd):
+        if cmd[-1] == "status":
+            seen.extend(status.rows(live_key=False))
+        return 0
+
+    return run
+
+
+def test_the_installers_own_status_names_a_dead_service(stopped, monkeypatch):
+    monkeypatch.setattr(updates, "install_lock_held", lambda: True)    # the installer still holds its lock
+    monkeypatch.setattr(executor, "_wait_for_server", lambda *a, **k: None)
+    monkeypatch.setattr(executor.demo, "stop", lambda: None)
+    monkeypatch.setattr(executor, "_guided", lambda: True)
+    monkeypatch.setattr(executor, "_keep_service_spool_parent", lambda: None)
+    seen = []
+    executor.finish({"modules": {}}, run=_shown_by(seen), pairing=False)
+    assert seen and not any(r.key == "hub.busy" for r in seen), seen
+    assert any(r.key.startswith("hub.service.") and r.state == status.FAIL and r.fix for r in seen), seen
+    assert any(r.key == "hub.busy" for r in status.rows(live_key=False))    # and only for that one look

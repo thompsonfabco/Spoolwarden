@@ -920,17 +920,21 @@ _STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fi
 _RESTORE_OWN = re.compile(r"restore --(resume|abandon)")    # an unfinished restore's own commands
 
 
-_AS_FOUND: contextvars.ContextVar[bool] = contextvars.ContextVar("as_found", default=False)    # set in as_found
+_AS_FOUND = "SPOOLWARDEN_STATUS_AS_FOUND"    # set by as_found: in the environment, so that a `status` run by the holder sees it too
 
 
 @contextlib.contextmanager
 def as_found() -> Iterator[None]:
     """`rows` as each part finds them, whatever runs: for the run that has to know whether its own restart worked."""
-    token = _AS_FOUND.set(True)
+    was = os.environ.get(_AS_FOUND)
+    os.environ[_AS_FOUND] = "1"
     try:
         yield
     finally:
-        _AS_FOUND.reset(token)
+        if was is None:
+            os.environ.pop(_AS_FOUND, None)
+        else:
+            os.environ[_AS_FOUND] = was
 
 
 def _restoring() -> bool:
@@ -995,7 +999,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     busy = None    # asked only when a row needs it: a healthy Hub starts nothing more for this
     restoring = False    # whether what runs is a restore, whose own commands no row then offers
     for row in made:
-        if not _AS_FOUND.get() and _stopped_by_a_run(row):
+        if not os.environ.get(_AS_FOUND) and _stopped_by_a_run(row):
             own = _of_a_restore(row)
             if busy is None:
                 busy = _busy()

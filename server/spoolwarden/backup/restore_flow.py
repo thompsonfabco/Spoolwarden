@@ -1329,7 +1329,9 @@ def restore(
         # the restarted units need a moment: wait (bounded) for the Hub's services, API and inventory, the rows a
         # restore brings back; the whole status is shown, but a row about anything else does not fail the restore
         ready = run(HUB_READY)
-        shown = run([WRAPPER, "status"])
+        from .. import status
+        with status.as_found():    # as above: the restore still holds its lock
+            shown = run([WRAPPER, "status"])
         if ready != 0:
             out("error: the data is back, but the Hub's services, API or inventory do not answer yet (see above). Check "
                 "it again with: sudo spoolwarden status")

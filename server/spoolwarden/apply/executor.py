@@ -1728,7 +1728,10 @@ def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing
             else:
                 _wait_for_server(port, root=ex.root)
         print("\n==> Status")
-        if not ex.ok([WRAPPER, "status"]):
+        from .. import status
+        with status.as_found():    # this run still holds its lock: its own last look is not to wait for itself
+            healthy = ex.ok([WRAPPER, "status"])
+        if not healthy:
             print("Some checks failed; follow the 'fix:' lines above.")
         if pairing and not _guided():       # Guided Setup: the page has the app and the pairing
             tty = _can_ask()
