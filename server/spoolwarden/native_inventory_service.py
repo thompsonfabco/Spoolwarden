@@ -36,8 +36,8 @@ from starlette.routing import Route, WebSocketRoute
 
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
-from . import (address_cli, config, datastore_mode, demo, http_body, hubport, inventory_api_clients, inventory_meta,
-               moonraker_takeover as takeover, moved_store, tags)
+from . import (address_cli, config, datastore_mode, demo, hostlayout, http_body, hubport, inventory_api_clients,
+               inventory_meta, moonraker_takeover as takeover, moved_store, tags)
 from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
 from .inventory.repository import StoreProvider
@@ -175,17 +175,29 @@ def _port_page_texts(accept_language):
     return "en", {}
 
 
+def _hub_port():
+    """The Hub's port. The listener's user cannot enter the settings folder (root:group 2750), so the network advert,
+    which everyone may read and every port change rewrites, is asked first; without one, the settings."""
+    with contextlib.suppress(OSError, ValueError):
+        found = re.search(r"<port>([0-9]{1,5})</port>", Path(hostlayout.AVAHI_FILE).read_text(encoding="utf-8"))
+        if found:
+            return int(found[1])
+    with contextlib.suppress(OSError, ValueError):
+        return config.load().get("port", hubport.FALLBACK_PORT)
+    return hubport.FALLBACK_PORT
+
+
 def port_page(request):
     """What a browser sees at the printer port ("Manage Spools" in Fluidd, "open Spool Manager" in Mainsail): one
     short page with the way to the Hub. It shows nothing of the inventory."""
     lang, texts = _port_page_texts(request.headers.get("accept-language", ""))
-    cfg = config.load()
+    port = _hub_port()
     host = request.url.hostname or ""      # the name the browser used for this computer reaches the Hub too
     if re.fullmatch("[A-Za-z0-9.:-]+", host):
         shown = f"[{host}]" if ":" in host else host
-        url = f"https://{shown}{hubport.url_port(cfg.get('port', hubport.FALLBACK_PORT))}/setup"
+        url = f"https://{shown}{hubport.url_port(port)}/setup"
     else:
-        url = address_cli.hub_address(cfg)
+        url = address_cli.hub_address({"port": port})
     name = texts.get("app_name", "Spoolwarden")
     text, link = (html.escape(texts.get(key, fallback).replace("{product}", name)) for key, fallback in (
         ("inventory_port_page_text", "This address is for printers. Your spools are on the {product} Hub."),
