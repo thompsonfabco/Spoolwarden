@@ -2,7 +2,7 @@
 import { h, api, S, say, working, needCode, theCode, lockNote, boxFor } from "./setup_core.js";
 import { later, readRegion } from "./setup_regions.js";
 import { asking, entryField } from "./setup_form_kit.js";
-import { entFmtTime, entStepUpDialog, enterpriseSignInCard, buildPasskeysSection } from "./setup_enterprise_auth.js";
+import { entAuthErrorText, entFmtTime, entStepUpDialog, enterpriseSignInCard, buildPasskeysSection } from "./setup_enterprise_auth.js";
 import { entUsersPanel } from "./setup_enterprise_users.js";
 import { entSsoPanel, entCertsPanel, entActivityPanel } from "./setup_enterprise_sso.js";
 
@@ -97,11 +97,11 @@ function buildMfaSection(mfaBox, enrolled = null) {     // `enrolled`: set on th
           mfaPreview.replaceChildren(...(confCodes.length ? [h("div", {}, h("p", { class: "muted", textContent: SW.t("ent_mfa_recovery_label") }), h("ul", { class: "ent__recovery-list" }, confCodes.map((c) => h("li", { class: "ent__recovery-item", textContent: c }))))] : []));
           say(mfaBox, SW.t("ent_mfa_confirmed"), true);
           if (enrolled) enrolled();
-        } catch (err) { say(mfaBox, err.message, false); } finally { SW.idle(confirmBtn); }
+        } catch (err) { say(mfaBox, entAuthErrorText(err), false); } finally { SW.idle(confirmBtn); }
       } });
       mfaPreview.replaceChildren(h("div", { class: "ent__qr-wrap" }, ...qrKids, secretBox), codesEl, totpCode, h("div", { class: "ent__actions" }, confirmBtn));
       say(mfaBox, SW.t("ent_mfa_enrolled_hint"), true);
-    } catch (err) { say(mfaBox, err.message, false); } finally { SW.idle(enrollBtn); }
+    } catch (err) { say(mfaBox, entAuthErrorText(err), false); } finally { SW.idle(enrollBtn); }
   } });
   const disableMfaBtn = SW.btn(SW.t("ent_mfa_disable_btn"), { cls: "danger", run: async () => {
     const codeField = SW.field({ label: SW.t("ent_mfa_confirm_code"), name: "mfa_disable_code", mono: true, optional: true });
@@ -119,7 +119,7 @@ function buildMfaSection(mfaBox, enrolled = null) {     // `enrolled`: set on th
     ssoAccount ? h("p", { class: "muted", textContent: SW.t("ent_mfa_idp_handled") }) : h("div", { class: "ent__actions" }, enrollBtn, enrolled ? null : disableMfaBtn), mfaPreview, mfaBox);
 }
 
-function buildPwSection(pwBox) {
+function buildPwSection(pwBox, changed = null) {     // `changed`: set on the change-first card, told of the change
   const curPw = SW.field({ label: SW.t("ent_pw_current"), name: "current_password", type: "secret" });
   const newPw = SW.field({ label: SW.t("ent_pw_new"), name: "new_password", type: "secret" });
   const confPw = SW.field({ label: SW.t("ent_pw_confirm"), name: "confirm_password", type: "secret" });
@@ -131,6 +131,7 @@ function buildPwSection(pwBox) {
       await api("auth/change-password", { current_password: curPw._control.value, new_password: newPw._control.value });
       curPw._control.value = newPw._control.value = confPw._control.value = "";
       say(pwBox, SW.t("ent_pw_changed"), true);
+      if (changed) changed();
     } catch (err) { say(pwBox, err.message, false); } finally { SW.idle(changePwBtn); }
   } });
   return h("section", { class: "card" }, h("h2", {}, SW.t("ent_my_pw_title")), h("div", { class: "ent__form" }, curPw, newPw, confPw), h("div", { class: "ent__actions" }, changePwBtn), pwBox);
@@ -262,6 +263,21 @@ function entOverviewPanel(data, out) {
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_passkey_pol_title")), h("div", { class: "ent__form" }, waRpId, waRpName, waOrigins, waUv, waAttachment, waAllowSynced, waAllowPasswordless, waDeviceBoundRoles), h("div", { class: "ent__actions" }, saveWaBtn), waBox),
     h("div", { class: "ent__grid" }, buildMfaSection(mfaBox), buildPwSection(pwBox)),
     buildPasskeysSection(passkeyBox));
+}
+
+// The account whose password change is due: the server refuses it every other read, so the page shows this alone.
+export const mustChangePassword = () => !!(S && S.enterprise_user && S.enterprise_user.must_change_password);
+let passwordCard = null;  // the card of one sign-in, kept: a redraw must not empty what was typed
+
+export function enterprisePasswordCard() {
+  const key = S.enterprise_user.session_id;
+  if (passwordCard && passwordCard.key === key) return passwordCard.el;
+  const next = h("div", { class: "ent__actions" });
+  const changed = () => next.replaceChildren(SW.btn(SW.t("auto_continue"), { cls: "btn--primary", run: () => location.reload() }));
+  const el = h("div", { class: "ent" }, h("p", { class: "muted" }, SW.t("ent_password_first")),
+    buildPwSection(h("div"), changed), next);
+  passwordCard = { key, el };
+  return el;
 }
 
 // The account that has to set up a factor first: the server refuses it every other read, so the page shows this alone.
