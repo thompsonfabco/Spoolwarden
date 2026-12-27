@@ -203,6 +203,22 @@ def test_an_unreadable_pack_and_a_hub_without_presets_gets_the_library_list(tmp_
     assert cli._orca_bambu(orca).startswith("not sent: BBL.opc cannot be read")
 
 
+def test_an_unreadable_pack_is_not_sent_to_a_hub_that_still_stores_presets_of_an_earlier_pc(tmp_path):
+    """A PC paired again: the Hub has no sync PC, so it gives no hash, but says it holds presets."""
+    _orca, _dirs, hub, run = _pc(tmp_path, F.seal(BODY, version=3))
+    hub.st["orca_system_stored"] = True
+    sent = run(T0)
+    assert "orca_system" not in sent and "orca_live" in sent
+
+
+def test_an_unreadable_pack_is_not_sent_to_an_older_hub_that_shows_its_hash_without_a_sync_pc(tmp_path):
+    """A 0.8.2 Hub has no `orca_system_stored`: the hash it still sends says it holds presets."""
+    _orca, _dirs, hub, run = _pc(tmp_path, F.seal(BODY, version=3))
+    hub.st.update(owner=None, orca_system_hash="a" * 64)
+    sent = run(T0)
+    assert "orca_system" not in sent and "orca_live" in sent
+
+
 def test_an_unreadable_pack_keeps_the_hubs_presets_until_it_changes(tmp_path, monkeypatch):
     orca, dirs, hub, run = _pc(tmp_path, PACKED)
     run(T0)

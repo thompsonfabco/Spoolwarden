@@ -722,6 +722,18 @@ def _owner_edits() -> dict | None:
     return d or None
 
 
+def _keep_owner_record(raw: dict) -> None:
+    """Save the owner's part of the builds installed.json `raw` names to owner-edits.json, before that record goes."""
+    rec = _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
+    if rec is None:
+        return
+    kept = _owner_edits() or {}             # a slicer not installed yet: the owner's record kept so far (e.g.
+    for keys in OWNER_KEYS.values():        # seeded before the first install) still counts (B-I3)
+        if keys[0] not in rec:
+            rec.update({k: kept[k] for k in keys if k in kept})
+    _write_json(_dir() / OWNER_EDITS, rec)
+
+
 def _forget_old_pc(meta: dict, new_pc: str | None = None) -> None:
     """A new sync PC (the owner changes; also the same PC re-paired, which gets a new device id): the old PC's
     install snapshot (the basis for deletions and diffs), partial build and deletion record are dropped, so the new
@@ -732,13 +744,8 @@ def _forget_old_pc(meta: dict, new_pc: str | None = None) -> None:
     _guard_states(OWNER_EDITS, "installed.json", "deleted.json")
     raw = _state_obj(_dir() / "installed.json")
     reported = new_pc is not None and raw.get("device_id") == new_pc
-    rec = None if reported else _owner_record(raw.get("stamp"), raw.get("orca_stamp"))
-    if rec is not None:
-        kept = _owner_edits() or {}             # a slicer not installed yet: the owner's record kept so far (e.g.
-        for keys in OWNER_KEYS.values():        # seeded before the first install) still counts (B-I3)
-            if keys[0] not in rec:
-                rec.update({k: kept[k] for k in keys if k in kept})
-        _write_json(_dir() / OWNER_EDITS, rec)
+    if not reported:
+        _keep_owner_record(raw)
     for name in ("deleted.json",) if reported else ("installed.json", "deleted.json"):
         _drop_state(_dir() / name)
     meta.pop("partial", None)
@@ -959,6 +966,10 @@ def _orca_presets(tree: Path) -> int:
     return len(store.bbl.names()) + len(store.library)
 
 
+def _has_json(folder: Path) -> bool:
+    return any(f.suffix.casefold() == ".json" and f.is_file() for f in folder.rglob("*"))
+
+
 def _old_pc_files() -> dict[Path, bytes | None]:
     """Keep both representations of the three small records reset during an owner change. ENTERPRISE_PG: nothing;
     they change in the upload's transaction, which a refusal rolls back."""
@@ -1040,6 +1051,11 @@ def store_upload(kind: str, src: BinaryIO, *, device_id: str, user_id: str | Non
                     make_state_dir(dest.parent)
             old = tmp / "old"
             meta = _meta()
+            if kind == "orca_system":       # a PC that cannot read BBL.opc (PC Sync 0.8.2) sends the library list alone
+                stored = _live() / "orca" / "system" / "BBL"
+                if not _has_json(tree / "BBL") and _has_json(stored):      # the stored Bambu presets stay
+                    shutil.copytree(stored, tree / "BBL", dirs_exist_ok=True)
+                    h, jsons = tree_hash(tree), _orca_presets(tree)
             changing_pc = meta.get("owner") != device_id and (
                 meta.get("owner") or _state_exists(_dir() / "installed.json"))
             if changing_pc or fresh:
@@ -1877,8 +1893,9 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
         check_owner(device_id, paired=not database)
         if database:
             _still_paired(tx, device_id)
-        # a report from a device that is not the owner yet starts empty: nothing of a forgotten PC's install is its own
-        prev = (_installed() or {}) if _meta().get("owner") == device_id else {}
+        # only the reporting PC's own record counts, also before its first upload: nothing of another PC's install does
+        raw = _state_obj(_dir() / "installed.json")
+        prev = raw if raw.get("device_id") == device_id else {}
         seen = [i for i in prev.get("install_ids") or [] if isinstance(i, str)]
         if install_id is not None and install_id in seen:
             return _installed_view()
@@ -1902,6 +1919,8 @@ def record_installed(stamp: str, device_id: str, trees: list[str] | None = None,
             rec["install_ids"] = [*seen, install_id][-MAX_INSTALL_IDS:]
         settled = _settled(stamp, trees, written) if is_current and written and any(written.values()) else None
         guard_install()
+        if raw.get("device_id") != device_id:   # another PC's record is replaced: the owner's part of it stays
+            _keep_owner_record(raw)
         _write_json(_dir() / "installed.json", rec)
         if settled is not None:                 # written now: no longer waiting for the PC
             updates_mod.save_accepted(_dir(), settled, _write_json)
@@ -2079,6 +2098,8 @@ def state_view(device_id: str) -> dict:
             "live_hash": held.get("live_hash"), "system_hash": _system_hash(held),
             "orca_live_hash": held.get("orca_live_hash"), "orca_system_hash": _system_hash(held, "orca_system"),
             "orca_target": _orca_config() is not None,     # B-I2: pc-sync syncs Orca only when true
+            # no sync PC, so no hash, but presets are stored: a PC that cannot read its own must not replace them
+            **({"orca_system_stored": True} if not pc and _system_hash(meta, "orca_system") else {}),
             **({"without_studio": True} if _without_studio(meta) else {}),    # the build holds no Bambu Studio preset
             "build": _build_view(),
             "last_attempt": _attempt_view(), "installed": _installed_view(), "installed_trees": _installed_trees(),
@@ -2225,10 +2246,12 @@ def _status() -> dict:
     # C-I5: the Orca count (None: the build has no Orca target) and the Orca presets to delete in Orca Slicer
     orca_presets = len([p for p in rows if isinstance(p, dict) and p.get("target") == generate.ORCA])         if "orca_live_hash" in m else None
     _stamp, items, new = _update_items()
+    # the Hub page looks for the no-Bambu-presets line among the problems shown, so it goes first
+    problems = sorted(m.get("problems", []), key=lambda p: p != generate.ORCA_NO_BAMBU)
     return {"lines": n_lines, "presets": len(bambu_rows(m)), "orca_presets": orca_presets, "build": _build_view(),
             "updates": {**updates_mod.summary(items), "new": new,
                         "yours": len(updates_mod.yours(_build_folder(_stamp))) if _stamp else 0},
             "last_attempt": _attempt_view(), "installed": _installed_view(),
             "pc": _pc_view(o, meta, ups),
             "stale": list(m.get("stale", [])), "orca_stale": list(m.get("orca_stale", [])),
-            "problems": list(m.get("problems", []))[:20]}
+            "problems": problems[:20]}
