@@ -77,6 +77,7 @@ def test_an_administrator_off_the_allow_list_is_told_about_the_list(hub, tmp_pat
     result = drive(hub, tmp_path, "off_list", DENIED, OFF_LIST)
     assert result["wanted"].replace("`", "").split(":")[0] in result["main"], result
     assert "clear-allowlist" in result["main"] and "dmin_ip_denied" not in result["top"]
+    assert "`" not in result["main"], result["main"]    # the sentence is shown as written: no command markers
     assert result["chip"] not in result["top"], result
 
 
