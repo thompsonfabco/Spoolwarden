@@ -1,6 +1,8 @@
 """One extruder: the slot is Moonraker's active spool (`SET_ACTIVE_SPOOL` / `CLEAR_ACTIVE_SPOOL`)."""
 from __future__ import annotations
 
+import re
+
 from .. import hardware as kh
 from .base import Adapter, SlotState, UnitState, UnknownSlot, fill, say_for, sensor_values, spool_value
 
@@ -19,8 +21,11 @@ class Single(Adapter):
     def read(self, status, spool_id, db, model, system, hw):
         s = _slot(model)
         printing = (status.get("print_stats") or {}).get("state") == "printing"
-        seen = sensor_values(status).values()     # one extruder: every runout sensor is on its filament path
-        present = all(seen) if seen else None
+        # "single" is also every printer the Hub does not recognise, with any number of extruders or lane sensors: a
+        # sensor speaks for the slot only with one extruder and when all of them agree
+        seen = set(sensor_values(status).values())
+        extruders = sum(bool(re.fullmatch(r"extruder\d*", k)) for k in status)
+        present = seen.pop() if len(seen) == 1 and extruders <= 1 else None
         return [UnitState(0, s.label, "toolhead",
                           [SlotState(s.label, say_for(s, hw), spool_value(spool_id), printing, present)])]
 
