@@ -1154,6 +1154,19 @@ turns on the Features the backup names (installing what they need), and shows `s
 setup code, the trusted computers, the printers and the pairings are the ones from the backup: phones and Slicer
 Sync keep working without pairing again.
 
+**A nightly file** (`<date>.tar.gz`, or `<date>.tar.gz.enc` with a backup password) is restored the same way, with
+`sudo spoolwarden restore <date>.tar.gz`.
+
+**When what is on the machine is damaged.** If no backup of it can be made because a database is damaged or missing,
+the restore copies the present folders as they are into `/var/backups/filament-kit/present-data-<date>-...` (readable
+by root only), says so, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
+is full. Remove the folder once you no longer need it.
+
+**A data folder that is a disk or bind mount of its own** (for example `/var/lib/filament-kit` on a second disk)
+cannot be replaced by a restore yet. The restore refuses before it stops or writes anything and names the steps: stop
+the Hub, unmount, make sure it is a plain folder, restore, copy the restored content back onto the disk, mount it
+again.
+
 On a machine with **another computer name**, the Hub makes a new certificate, and the phones and Slicer Sync need
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one
 step. For a backup of a Hub on PostgreSQL add `--modules server,enterprise`.
