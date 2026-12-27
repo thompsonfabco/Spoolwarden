@@ -230,6 +230,31 @@ def test_the_switch_is_off_only_when_the_hub_says_it_does_not_know_the_browser(s
     assert out["held"] == ["new"], json.dumps(out)
 
 
+# The panel opened again after a dropped subscription, then after the switch was used.
+AGAIN = """
+window.__push.sub = window.__push.make("old", [9, 9, 9]);      // of an earlier key
+const look = async () => {
+  const panel = alertsPanel(); document.body.append(panel); await sleep(1200);
+  const seen = text($(".alerts__state", panel)); return [panel, seen];
+};
+const [first, dropped] = await look(); first.remove();
+const [second, again] = await look();
+$(".toggle__input", second).click();
+await until(() => window.__push.log.includes("subscribe new"), "the new subscription"); await sleep(600);
+second.remove(); window.__push.sub = null;
+const [, after] = await look();
+return { dropped, again, after };
+"""
+
+
+@pytest.mark.browser_audit
+def test_why_the_switch_is_off_is_said_until_it_is_used(served_printers, tmp_path):
+    init = PUSH_STAND_IN + 'localStorage.setItem("spoolwarden.push_language", "en");'
+    out = _drive(served_printers, tmp_path, AGAIN, 1280, "light", init_js=init)
+    assert "Switch them on again." in out["dropped"] and "Switch them on again." in out["again"], out
+    assert "Switch them on again." not in out["after"], out
+
+
 # What a load after a language change posts.
 LANGUAGE = """
 await until(() => window.__push.asked, "the language change to ask the Hub");
