@@ -46,8 +46,8 @@ def _checked(s: dict) -> bool:
 def stubbed(monkeypatch):
     real_view, real_edit = spools_tab.view, inventory.edit_spool
 
-    def view(spool, low_g):
-        v = real_view(spool, low_g)
+    def view(spool, low_g, ctx=None):
+        v = real_view(spool, low_g, ctx)
         home, since = _prev(spool)
         v.update(checked_out=_checked(spool), home=home or None, checked_out_since=since if home else None)
         return v

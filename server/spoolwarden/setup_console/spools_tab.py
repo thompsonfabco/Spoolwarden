@@ -64,8 +64,9 @@ def _loaded(location: str | None) -> dict | None:
     return {"printer_id": serial, "printer": name, "slot": slot}
 
 
-def view(spool: dict, low_g: float) -> dict:
-    v = inventory.spool_view(spool)
+def view(spool: dict, low_g: float, ctx=None) -> dict:
+    """`ctx` (`inventory.view_context()`): give it for a list, so the registry and alert settings are read once."""
+    v = inventory.spool_view(spool, ctx)
     if "loaded" not in v:
         v["loaded"] = _loaded(v["location"])
     if "low" not in v:
@@ -178,13 +179,14 @@ def routes(page) -> list[tuple]:
         if (expected is not None or filament_id is not None) and authority_id(cfg) != expected:
             raise Refused(409, "Inventory authority changed. Reload the inventory.")
         client = configured_client(cfg, default=Spoolman)
+        ctx = inventory.view_context()
         for s in sorted(inventory_provider(client).list_spools(archived=named is not None), key=lambda x: x.get("id") or 0,
                         reverse=sort == "id_desc"):
             if visible is not None and not visible(s):
                 continue
             if filament_id is not None and (s.get("filament") or {}).get("id") != filament_id:
                 continue
-            v = view(s, low)
+            v = view(s, low, ctx)
             if (named is None or v["id"] != named) and (v["state"] == "empty" or not all(w in _words(s, v) for w in words)):
                 continue
             if flt in ("sealed", "opened") and v["state"] != flt or flt == "loaded" and not v["loaded"] or flt == "low" and not v["low"]                     or flt == "checked_out" and not v.get("checked_out"):
