@@ -1033,6 +1033,7 @@ window.SW_TEXT = Object.freeze({
   "unlock_field_label": "Setup code",
   "unlock_text_change": "To {change}, enter the 8-digit setup code. Viewing needs nothing; every change needs the code.",
   "unlock_text_chip": "Viewing needs nothing. Every change needs the 8-digit setup code.",
+  "unlock_text_view": "To view this, enter the 8-digit setup code.",
   "unlock_title": "Enter the setup code",
   "unlock_toast_trusted": "Unlocked. This computer is trusted for 90 days.",
   "unlock_toast_unlocked": "Unlocked. Changes are allowed in this browser.",

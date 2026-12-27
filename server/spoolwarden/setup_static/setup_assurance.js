@@ -49,7 +49,7 @@ export function assurancePanel() {
       }
     }
     if (ops.status === "rejected" && ops.reason.locked) children.push(btn(t("ops_title"),
-      { cls: "btn--ghost", run: () => globalThis.SW.guard(null, load) }));     // the label names no action
+      { cls: "btn--ghost", run: () => globalThis.SW.guard(true, load) }));     // the code is asked only to view
     contents.replaceChildren(...children);
     if (!children.length && ops.status === "rejected") status.textContent = hubText(ops.reason.message);
   }

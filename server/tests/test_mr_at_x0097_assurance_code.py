@@ -45,4 +45,4 @@ return { text: dialog.textContent };
 
 def test_the_locked_panel_asks_for_the_code_in_a_sentence(hub, tmp_path):
     out = drive(hub, tmp_path, "x0097_locked", LOCKED)
-    assert T("unlock_text_chip") in out["text"]
+    assert T("unlock_text_view") in out["text"] and T("unlock_text_chip") not in out["text"]

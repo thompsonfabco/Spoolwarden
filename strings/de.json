@@ -1062,6 +1062,7 @@
   "unlock_field_label": "Einrichtungscode",
   "unlock_text_change": "Um {change}, geben Sie den 8-stelligen Einrichtungscode ein. Zum Ansehen ist nichts nötig; jede Änderung erfordert den Code.",
   "unlock_text_chip": "Zum Ansehen ist nichts nötig. Jede Änderung erfordert den 8-stelligen Einrichtungscode.",
+  "unlock_text_view": "Um dies anzusehen, geben Sie den 8-stelligen Einrichtungscode ein.",
   "unlock_title": "Einrichtungscode eingeben",
   "unlock_toast_trusted": "Entsperrt. Dieser Computer ist für 90 Tage vertrauenswürdig.",
   "unlock_toast_unlocked": "Entsperrt. Änderungen sind in diesem Browser erlaubt.",

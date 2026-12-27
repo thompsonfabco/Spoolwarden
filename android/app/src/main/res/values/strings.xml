@@ -1242,6 +1242,7 @@
     <!-- 1=change -->
     <string name="unlock_text_change">To %1$s, enter the 8-digit setup code. Viewing needs nothing; every change needs the code.</string>
     <string name="unlock_text_chip">Viewing needs nothing. Every change needs the 8-digit setup code.</string>
+    <string name="unlock_text_view">To view this, enter the 8-digit setup code.</string>
     <string name="unlock_title">Enter the setup code</string>
     <string name="unlock_toast_trusted">Unlocked. This computer is trusted for 90 days.</string>
     <string name="unlock_toast_unlocked">Unlocked. Changes are allowed in this browser.</string>
