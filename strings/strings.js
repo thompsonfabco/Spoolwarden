@@ -2307,7 +2307,6 @@ window.SW_TEXT = Object.freeze({
   "printer_error_said_no": "The printer said no: {error}.",
   "printer_slot_left": "{left} g left",
   "printer_stopped_line": "Stopped.",
-  "printer_temperature": "{name} {current} / {target} °C",
   "printer_time_hours": "{hours} h {minutes} min",
   "printer_time_minutes": "{minutes} min",
   "printer_too_many_views": "Too many phones and tabs are watching the printers. Close one; this page tries again by itself.",

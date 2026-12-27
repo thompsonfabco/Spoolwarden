@@ -2576,7 +2576,6 @@
   "printer_error_said_no": "Принтер отклонил команду: {error}.",
   "printer_slot_left": "осталось {left} г",
   "printer_stopped_line": "Остановлено.",
-  "printer_temperature": "{name} {current} / {target} °C",
   "printer_time_hours": "{hours} ч {minutes} мин",
   "printer_time_minutes": "{minutes} мин",
   "printer_too_many_views": "Слишком много телефонов и вкладок просматривают принтеры. Закройте одну; эта страница повторит попытку сама.",

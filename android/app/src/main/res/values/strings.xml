@@ -2981,8 +2981,6 @@
     <!-- 1=left -->
     <string name="printer_slot_left">%1$s g left</string>
     <string name="printer_stopped_line">Stopped.</string>
-    <!-- 1=name 2=current 3=target -->
-    <string name="printer_temperature">%1$s %2$s / %3$s °C</string>
     <!-- 1=hours 2=minutes -->
     <string name="printer_time_hours">%1$s h %2$s min</string>
     <!-- 1=minutes -->
