@@ -1029,6 +1029,10 @@ def _finish_enterprise_and_services(
         })
         if services:
             run(["systemctl", "try-restart", *services])
+        if ent_dump is not None and BUILD_UNIT in services:
+            # the apply above started a preset build, and the stop for the database restore ended it: build again
+            run(["systemctl", "reset-failed", BUILD_UNIT])
+            run(["systemctl", "start", "--no-block", BUILD_UNIT])
     return True
 
 
