@@ -438,3 +438,4 @@ test_w01_label_scan.py
 test_w01_page_faults_address.py
 test_w01_pool_close.py
 test_mend_installed_state.py
+test_enterprise_pg_idle_scope.py
