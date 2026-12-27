@@ -269,3 +269,9 @@ def test_a_start_that_fails_says_what_to_do(monkeypatch, capsys):
     assert db_cli._cmd_db_start(err_line=said.append, audit_fn=lambda kind, data: None) == 1
     assert "journalctl -u postgresql@16-spoolwarden.service" in said[0]
     assert "enterprise db start" in said[0]
+
+
+def test_the_run_after_a_failed_one_starts_the_hub_again(upgrade):
+    upgrade.fails = "systemctl is-active"    # what an earlier run stopped is not active
+    upgrade.run()
+    assert upgrade.at("pg_upgradecluster") < upgrade.at(f"systemctl start {hostlayout.HUB_UNIT}")

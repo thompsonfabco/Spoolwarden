@@ -935,8 +935,10 @@ def db_upgrade(
             _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record, run=run_fn)
             _move_units_to_cluster(old_major, new_major, run_fn, log_say)
 
-        # Step 5: Start the units, keeping the old cluster stopped until --drop-old.
-        _start_hub_units(stopped_units, run_fn, log_say)
+        # Step 5: Start the units, keeping the old cluster stopped until --drop-old. An earlier run that failed left
+        # them stopped, so the enabled ones start too.
+        enabled = [unit for unit in _enabled_hub_units(run_fn) if unit not in stopped_units]
+        _start_hub_units(stopped_units + enabled, run_fn, log_say)
     except BaseException:
         _start_job_triggers(stopped_units, run_fn, log_say)
         raise
