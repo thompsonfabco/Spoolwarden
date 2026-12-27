@@ -237,9 +237,28 @@ def test_the_page_finds_the_commands_of_a_job_by_their_attempt(pg_role_conn):
         assert cur.fetchone()[0] == 0
 
 
+def test_the_uncertain_filter_finds_the_attempts_of_a_job_by_their_plate(pg_role_conn):
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    w = _world(owner)
+    with owner.transaction():
+        _jobs(owner, w["member_id"], "p", ("queued",) * 400)
+    su = pg_role_conn("postgres", autocommit=True)
+    _commands(su, w["member_id"])
+    su.execute("ANALYZE")
+    opener, tok = w["callers"]["administrator"]
+    svc = pg_role_conn("sw_service_r")
+    with svc.transaction(), svc.cursor() as cur:
+        cur.execute(opener, (tok,))
+        cur.execute("SELECT ctx.production_jobs_queue('uncertain',0,50)")
+        assert cur.fetchone()[0]["total"] == 0  # every attempt is finished, so each job's attempts are looked through
+        cur.execute("SELECT pg_stat_get_xact_numscans(to_regclass('production.attempt_plate_idx'))")
+        assert cur.fetchone()[0]  # without it the whole of another index of the attempts is walked for each job
+
+
 @pytest.mark.parametrize("version", [38, 81], ids=["from-0.8.2", "from-0.8.90"])
 def test_the_command_index_goes_on_a_filled_database_and_comes_off(version, pg_cluster, pg_template_db, pg_role_conn):
-    index = "SELECT to_regclass('production.command_intent_attempt_idx') IS NOT NULL"
+    index = ("SELECT count(*) FROM unnest(ARRAY['production.command_intent_attempt_idx',"
+             "'production.attempt_plate_idx']) name WHERE to_regclass(name) IS NOT NULL")
     with _fresh_owner_db(pg_cluster) as (db_name, owner):
         assert migrate.run_migrations(owner, to_version=version, render=False, pre_dump=False) == version
         with owner.transaction(), owner.cursor() as cur:
@@ -249,6 +268,6 @@ def test_the_command_index_goes_on_a_filled_database_and_comes_off(version, pg_c
         su = pg_role_conn("postgres", dbname=db_name, autocommit=True)
         _commands(su, user)
         assert migrate.run_migrations(owner, pre_dump=False) == migrate.schema_requirement()[0]
-        assert owner.execute(index).fetchone()[0]
+        assert owner.execute(index).fetchone()[0] == 2
         owner.execute((_DOWN.parent / "0083_w01_command_attempt_index.sql").read_text(encoding="utf-8").encode())
-        assert not owner.execute(index).fetchone()[0]
+        assert owner.execute(index).fetchone()[0] == 0
