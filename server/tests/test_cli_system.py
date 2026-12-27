@@ -948,3 +948,11 @@ def test_the_self_call_loads_no_ca_store_and_says_when_the_hub_is_down(monkeypat
         monkeypatch.setattr(ssl.SSLContext, name, lambda *a, **k: pytest.fail("a CA store is loaded"), raising=True)
     assert context._api_answers(port) == (False, f"https://127.0.0.1:{port}/api/info")
     assert seen[0].verify_mode == ssl.CERT_NONE and not seen[0].check_hostname
+
+
+def test_config_set_null_clears_the_public_address(capsys, monkeypatch):
+    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)       # the saved setting is what is looked at
+    modules_on(web={"port": 8101, "public_url": "https://hub.example.test/filament"})
+    rc, out, err = run(capsys, ["config", "set", "web.public_url", "null"])
+    assert rc == 0, err
+    assert config.load()["web"]["public_url"] is None and "Public address is not set." in out
