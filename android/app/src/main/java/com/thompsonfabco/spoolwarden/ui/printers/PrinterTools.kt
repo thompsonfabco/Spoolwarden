@@ -54,7 +54,7 @@ object UsageHelp {
     /** "12.4 g · benchy.3mf · A2": a part the Hub does not give reads as a dash. */
     fun headline(e: UsageEntry): Say = Say.Words(
         R.string.printer_usage_headline,
-        listOf(grams(e.grams), e.job?.ifBlank { null } ?: DASH, e.slot?.ifBlank { null } ?: DASH),
+        listOf(if (amountUnknown(e)) DASH else grams(e.grams), e.job?.ifBlank { null } ?: DASH, e.slot?.ifBlank { null } ?: DASH),
     )
 
     private const val DASH = "–"

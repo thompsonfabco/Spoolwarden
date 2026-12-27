@@ -3272,6 +3272,7 @@
   "printer_unload_title": "Выгрузить из {slot}?",
   "printer_usage_empty": "За последние 7 дней ничего не записано.",
   "printer_usage_headline": "{grams} г · {job} · {slot}",
+  "printer_usage_note_amount_unknown": "катушка {id}: Hub не знает, сколько с неё списано и списано ли вообще; проверьте её вес",
   "printer_usage_note_logged": "только в журнале",
   "printer_usage_note_no_spool": "в этом слоте нет катушки, ничего не списано",
   "printer_usage_note_not_taken": "не списано с катушки: {reason}",

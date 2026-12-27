@@ -247,6 +247,10 @@ class PrinterLoadTest {
             UsageHelp.headline(entry("a")),
         )
         assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_logged), usageNote(entry("a", observe = true)))
+        val lost = entry("k-000001").copy(grams = null)      // a Klipper job with no amount
+        assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_amount_unknown, listOf("7")), usageNote(lost))
+        assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_headline, listOf("–", "Benchy", "A1")), UsageHelp.headline(lost))
+        assertNull(usageNote(entry("k-000002")))
         assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_undone), usageNote(entry("a", undone = true)))
         assertNull(usageNote(entry("a")))
         assertEquals(

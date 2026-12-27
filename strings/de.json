@@ -3122,6 +3122,7 @@
   "printer_unload_title": "Aus {slot} entladen?",
   "printer_usage_empty": "In den letzten 7 Tagen nichts protokolliert.",
   "printer_usage_headline": "{grams} g · {job} · {slot}",
+  "printer_usage_note_amount_unknown": "Spule {id}: Der Hub weiß nicht, wie viel abgezogen wurde und ob überhaupt etwas; prüfe ihr Gewicht",
   "printer_usage_note_logged": "nur protokolliert",
   "printer_usage_note_no_spool": "keine Spule in diesem Slot, nichts abgezogen",
   "printer_usage_note_not_taken": "nicht von einer Spule abgezogen: {reason}",

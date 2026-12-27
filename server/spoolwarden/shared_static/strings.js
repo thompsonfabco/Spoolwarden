@@ -2898,6 +2898,7 @@ window.SW_TEXT = Object.freeze({
   "printer_unload_title": "Unload from {slot}?",
   "printer_usage_empty": "Nothing logged in the last 7 days.",
   "printer_usage_headline": "{grams} g · {job} · {slot}",
+  "printer_usage_note_amount_unknown": "spool {id}: the Hub does not know how much was taken off it, or whether any was; check its weight",
   "printer_usage_note_logged": "logged only",
   "printer_usage_note_no_spool": "no spool in that slot, nothing taken off",
   "printer_usage_note_not_taken": "not taken off a spool: {reason}",

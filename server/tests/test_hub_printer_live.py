@@ -1300,3 +1300,14 @@ await until(() => !$(".plive__autonotice").dataset.state, "offline notice cleare
     assert "Loaded Sunlu PETG Blue into A3." in page["chosenLine"]
     assert page["undoToast"] == "From error only."
     assert page["offlineDisabled"] == ["true", None]
+
+
+def test_a_klipper_job_whose_usage_never_came_says_so(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+Object.assign(hub.usage[2], {grams: null, spool_id: 1});
+unlock();
+mount();
+await until(() => $$(".plive__used").length === 4, "the usage");
+out.row = text($$(".plive__used")[2]);
+""")
+    assert T("printer_usage_note_amount_unknown", id=1) in page["row"] and "? g" not in page["row"]
