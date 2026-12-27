@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import datastore_mode as dm, modules, pairing, report
+from spoolwarden import datastore_mode as dm, hostlayout, modules, pairing, report
 from spoolwarden.apply import executor
 from spoolwarden.enterprise.store import cluster, conversion_preflight, conversion_recovery
 from spoolwarden.enterprise.store.restore import situation
@@ -37,7 +37,7 @@ def test_the_recorded_release_is_the_highest_of_the_folders(tmp_path):
 
 
 def test_a_stopped_preset_build_is_not_a_failed_unit():
-    unit = (ROOT / "install/systemd/filament-kit-build.service").read_text(encoding="utf-8")
+    unit = (ROOT / f"install/systemd/{hostlayout.BUILD_UNIT}").read_text(encoding="utf-8")
     assert "\nSuccessExitStatus=SIGTERM\n" in unit
 
 
