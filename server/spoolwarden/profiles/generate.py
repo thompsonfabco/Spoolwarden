@@ -398,8 +398,8 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
     unnamed = [str(f.get("id")) for f in filaments
                if isinstance(f, dict) and not f.get("archived") and not lines_mod._vendor(f)]
     if unnamed:
-        problems.append(f"filament {', '.join(unnamed[:20])}{' and more' if len(unnamed) > 20 else ''}: no maker, so no "
-                        "preset; give it a maker in the inventory")
+        problems.append(f"filament {', '.join(unnamed[:20])}{' and more' if len(unnamed) > 20 else ''}: no maker, so no Bambu "
+                        "Studio or Orca Slicer preset; give it a maker in the inventory")
     new_lines = set(ls) - before
     for line in list(ls.values()):
         if line.parent_source != "user":

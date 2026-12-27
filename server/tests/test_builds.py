@@ -375,7 +375,7 @@ def test_build_says_which_filament_gets_no_preset_for_want_of_a_maker(env):
     r = builds.run_build(env, now=TG.NOW)
     assert r["ok"] is True
     assert [x for x in r["problems"] if "no maker" in x] == [
-        "filament 41: no maker, so no preset; give it a maker in the inventory"], r["problems"]
+        "filament 41: no maker, so no Bambu Studio or Orca Slicer preset; give it a maker in the inventory"], r["problems"]
 
 
 def test_build_problems_include_store_problems(env):
