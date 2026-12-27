@@ -919,16 +919,6 @@ _STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut"
 _STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fix that starts services
 
 
-def _restore_job_runs() -> bool:
-    """The setup page's restore job: it has stopped services before and after it holds the restore's own lock."""
-    units = [hostlayout.setup_job_unit(job) for job in ("restore", "restore_host_files")]
-    try:
-        r = subprocess.run(["systemctl", "is-active", *units], capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return bool({"active", "activating"} & set(r.stdout.split()))    # a one-shot unit at work says activating
-
-
 def _busy() -> str:
     """What is stopping and starting the Hub's services just now, as the words to say ("" = nothing is)."""
     from . import cli, updates
@@ -936,10 +926,10 @@ def _busy() -> str:
 
     if cli._no_systemd():
         return ""
-    if audit_spool.restore_running() or _restore_job_runs():
+    if audit_spool.restore_running():
         return catalogue_text("check_busy_restore", "A restore is running on this Hub. Wait for it to end, then look "
                               "again.")
-    if updates.under_way():
+    if updates.install_lock_held():
         return catalogue_text("check_busy_update", "An install, update or setup run is going on. Wait for it to end, "
                               "then look again.")
     if datastore_status.is_running():

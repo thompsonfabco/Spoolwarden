@@ -16,7 +16,7 @@ from .... import backup_crypt, backup_io as bio, config, datastore_mode as dm, d
 from ... import secrets_store
 from ....apply import executor
 from ....backup import policy, restore_flow, verifier
-from .. import conninfo, conversion_freeze
+from .. import audit_spool, conninfo, conversion_freeze
 from ..errors import StoreError
 from ..types import DumpManifest
 from . import ask, bound_run, files, key_check, leftovers, lost_key, situation
@@ -254,23 +254,24 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
     """`step` with the Hub's services stopped, and its lines printed. 0 when both it and the start afterwards worked."""
     run = run or policy.default_run
     started = False
-    try:
-        still = dm.stop_units(dm.freeze_units(), conversion_freeze._systemctl, conversion_freeze._is_active)
-        if still:
-            raise Refused("services", f"the Hub's services could not be stopped ({', '.join(still)}); nothing was "
-                          "changed.")
-        for line in step() or ():
-            out(line)
-    except _failures() as e:
-        # said now, and again by `_reported` after the start's many lines, so that the reason is the last thing
-        out(f"error: {_why(e)}")
-        raise
-    finally:
-        sys.stdout.flush()
-        started = _start_services(run, out)
-        if sys.exc_info()[0] is not None:
-            out("")
-            sys.stdout.flush()      # the reason goes to the error stream and must not overtake what is above
+    with audit_spool.restore_marked():
+        try:
+            still = dm.stop_units(dm.freeze_units(), conversion_freeze._systemctl, conversion_freeze._is_active)
+            if still:
+                raise Refused("services", f"the Hub's services could not be stopped ({', '.join(still)}); nothing was "
+                              "changed.")
+            for line in step() or ():
+                out(line)
+        except _failures() as e:
+            # said now, and again by `_reported` after the start's many lines, so that the reason is the last thing
+            out(f"error: {_why(e)}")
+            raise
+        finally:
+            sys.stdout.flush()
+            started = _start_services(run, out)
+            if sys.exc_info()[0] is not None:
+                out("")
+                sys.stdout.flush()      # the reason goes to the error stream and must not overtake what is above
     return 0 if started else 1
 
 

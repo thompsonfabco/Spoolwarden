@@ -40,13 +40,15 @@ def test_while_a_restore_runs(stopped):
     assert any(r.fix.startswith("sudo systemctl start ") for r in after), after
 
 
-@pytest.mark.parametrize("module, name, word", [(updates, "under_way", "update"),
+@pytest.mark.parametrize("module, name, word", [(updates, "install_lock_held", "update"),
                                                (datastore_status, "is_running", "moved")])
 def test_while_an_update_or_a_move_runs(stopped, monkeypatch, module, name, word):
     monkeypatch.setattr(module, name, lambda *a: True)
     _says_wait(word)
 
 
-def test_while_the_restore_job_runs(stopped, monkeypatch):
-    monkeypatch.setattr(status, "_restore_job_runs", lambda: True)
-    _says_wait("restore")
+@pytest.mark.skipif(not safe_fs.supported(), reason="a restore's lock is a Linux Hub's")
+def test_while_a_restore_has_the_services_stopped(stopped):
+    with audit_spool.restore_marked():    # an Enterprise restore, between its stop and its start
+        _says_wait("restore")
+    assert not audit_spool.restore_running()
