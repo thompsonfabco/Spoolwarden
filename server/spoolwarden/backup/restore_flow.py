@@ -198,8 +198,9 @@ def _refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
         if exc.reason == "sealed_source":       # with a cutover row abandon is always refused
             text += (" While a conversion is unfinished, `sudo spoolwarden datastore migrate --abandon` returns the "
                      "Hub to its files.")
-        text += (" After activation, write this Hub's data out as files with `sudo spoolwarden datastore export-legacy "
-                 "DIR`; an older file backup restores only on a Hub that is not on PostgreSQL.")
+        text += (" After activation, to return to pre-cutover data, use the authorized reverse export: `sudo spoolwarden "
+                 "datastore export-legacy DIR` writes this Hub's data out as files, and an older file backup restores only "
+                 "on a Hub that is not on PostgreSQL")
     return text
 
 
