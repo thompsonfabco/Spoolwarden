@@ -6,7 +6,7 @@ import json
 import pytest
 
 import enterprise_seal
-from spoolwarden import config
+from spoolwarden import config, qr
 from spoolwarden.enterprise import mfa, sessions, users
 from test_enterprise_c3_fixes import ADMIN_PW, _multiuser, enterprise_env  # noqa: F401
 from test_hub_enterprise_lock import PRELUDE, _WithCookie
@@ -17,6 +17,21 @@ from spoolwarden import helper as setup_helper, setup_page
 from starlette.applications import Starlette
 
 pytestmark = pytest.mark.browser_audit
+
+# What a picture shows, module by module ("1" is dark); it throws when the browser cannot draw the file.
+READ_PICTURE = """
+const picture = async (img) => {
+  await img.decode();
+  if (!img.naturalWidth) throw new Error("the picture is not drawn");
+  const side = img.naturalWidth, canvas = document.createElement("canvas");
+  canvas.width = canvas.height = side;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0);
+  const n = side / 4 - 8;     // four pixels a module, four modules of white on every side
+  return Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) =>
+    ctx.getImageData((x + 4) * 4 + 2, (y + 4) * 4 + 2, 1, 1).data[0] < 128 ? "1" : "0").join(""));
+};
+"""
 
 # The page's own steps: sign in, enrol with the code an administrator gave, confirm with the secret the card shows.
 SIGN_IN_AND_ENROL = """
@@ -37,6 +52,7 @@ const code = await until(() => $("input[name=enrol_code]"), "the enrol code ques
 type(code, ENROL);
 button(T("ent_mfa_enroll_btn"), code.closest("dialog") || document).click();
 const secret = text(await until(() => $(".ent__qr-wrap .code__text"), "the secret"));
+const shows = await picture($(".ent__qr-img"));
 location.hash = "#overview";
 await sleep(800);
 const kept = text($(".ent__qr-wrap .code__text")) === secret;
@@ -51,7 +67,7 @@ const otp = String((((mac[at] & 127) << 24) | (mac[at + 1] << 16) | (mac[at + 2]
 type($("input[name=mfa_code]"), otp);
 button(T("ent_mfa_confirm_btn"), $("main")).click();
 await until(() => button(T("auto_continue"), $("main")), "the button that goes on");
-return { before, banner, disable, kept, codes: document.querySelectorAll(".ent__recovery-item").length };
+return { before, banner, disable, kept, secret, shows, codes: document.querySelectorAll(".ent__recovery-item").length };
 """
 
 # A page loaded while the account is still held back, at an address other than the Enterprise one.
@@ -79,6 +95,29 @@ def _hub(token: str = ""):
     return _serve(AsHttps(app), port)
 
 
+def _modules(address: str) -> list[str]:
+    return ["".join("1" if dark else "0" for dark in row) for row in qr.modules(address)]
+
+
+# Every picture the Hub makes of an address: the authenticator entry, and the Devices page's web app and pairing links.
+@pytest.mark.parametrize("make,address", [
+    (mfa.qr_svg, "otpauth://totp/Spoolwarden%20%28Test%20Hub%29:boss?secret=JBSWY3DPEHPK3PXP&issuer=x"),
+    (setup_page.qr_svg, "https://192.168.50.2:7913/app"),
+], ids=["authenticator", "devices-page"])
+def test_the_picture_is_drawn_and_shows_the_address(enterprise_env, tmp_path, make, address):
+    script = READ_PICTURE + """
+    const img = new Image();
+    img.src = URL.createObjectURL(new Blob([__SVG__], { type: "image/svg+xml" }));      // as the page loads it
+    return { shows: await picture(img) };
+    """.replace("__SVG__", json.dumps(make(address)))
+    running = _hub()
+    try:
+        out = _drive(running.url + "/setup", tmp_path, script)
+    finally:
+        running.stop()
+    assert out["shows"] == _modules(address)
+
+
 def _boss():
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(mfa_require_admins=True)
@@ -91,11 +130,12 @@ def test_the_card_comes_at_sign_in_and_the_enrolment_goes_through(enterprise_env
     running = _hub()
     try:
         script = SIGN_IN_AND_ENROL.replace("__PW__", json.dumps(ADMIN_PW)).replace("__ENROL__", json.dumps(enrol_code))
-        out = _drive(running.url + "/setup", tmp_path, PRELUDE + script)
+        out = _drive(running.url + "/setup", tmp_path, PRELUDE + READ_PICTURE + script)
     finally:
         running.stop()
     assert "login_required" not in out["before"], "the sign-in page says a refusal of its own"
     assert out["banner"] and not out["disable"] and out["kept"] and out["codes"], out
+    assert out["shows"] == _modules(mfa.provisioning_uri(out["secret"], "boss")), "the picture is of another address"
     assert users.get_user(boss["id"])["mfa_enabled"]
 
 
