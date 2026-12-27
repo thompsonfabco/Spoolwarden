@@ -16,7 +16,6 @@ from typing import Callable, Iterable, NamedTuple
 from .. import (backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, events, modules, output,
                 moved_store, safe_fs)
 from ..core.hooks import get_providers
-from ..hostlayout import BUILD_UNIT
 from ..inventory_database import SIDECARS, verify_snapshot
 from ..hub_ready import COMMAND as HUB_READY
 from ..rule_journal import FILE as RULE_JOURNAL
@@ -1068,10 +1067,11 @@ def _finish_enterprise_and_services(
         })
         if services:
             run(["systemctl", "try-restart", *services])
-        if ent_dump is not None and BUILD_UNIT in services:
+        builds = [u for u in services if u.endswith("-build.service")]    # the preset build's (hostlayout.BUILD_UNIT)
+        if ent_dump is not None and builds:
             # the apply above started a preset build, and the stop for the database restore ended it: build again
-            run(["systemctl", "reset-failed", BUILD_UNIT])
-            run(["systemctl", "start", "--no-block", BUILD_UNIT])
+            run(["systemctl", "reset-failed", *builds])
+            run(["systemctl", "start", "--no-block", *builds])
     return True
 
 
