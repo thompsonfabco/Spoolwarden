@@ -42,10 +42,10 @@ def test_a_refusal_with_a_sentence_is_said_without_the_request():
 class HubError extends Error {{ constructor(status, m) {{ super(m); this.status = status; }} text() {{ return this.message; }} }}
 const SW = {{ HubError, t: (k) => k }}, unconfirmed = () => false;
 {code}
-console.log(JSON.stringify([says(new HubError(502, "spoolman PATCH spool/1 -> 500: The change may be saved.")),
-  says(new HubError(502, "spoolman PATCH spool/1 -> 503"))]));
+console.log(JSON.stringify([says(new HubError(502, "store PATCH spool/1 -> 500: The change may be saved.")),
+  says(new HubError(502, "store PATCH spool/1 -> 503"))]));
 """)
-    assert out == ["The change may be saved.", "spoolman PATCH spool/1 -> 503"]
+    assert out == ["The change may be saved.", "store PATCH spool/1 -> 503"]
 
 
 def test_a_late_good_answer_leaves_the_database_banner():
