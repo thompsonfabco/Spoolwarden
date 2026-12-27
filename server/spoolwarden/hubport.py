@@ -298,7 +298,7 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
             config.save(cfg)
         apply.write_hub_dropin(ex, n)
         apply.write_avahi(ex, n)
-        named = moonraker_takeover.port_in_policy(kept[policy], cfg)
+        named = moonraker_takeover.port_in_policy(_read_bytes(base / policy.lstrip("/")), cfg)   # as it is now
         if named is not None:
             ex.write(policy, named, int(FileMode.PUBLIC_FILE))
         if "station" in on:

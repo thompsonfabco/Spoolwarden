@@ -556,11 +556,13 @@ class IntakeRoutesMixin:
         if state != "on":
             from ...station.page import catalogue_text
 
-            key = "public_changes_printers_only" if state == "printers" else "public_changes_off"
-            return JSONResponse(
-                {"error": "home_only", "message": catalogue_text(key, "Changes from the public address are off.")},
-                403,
-            )
+            message = catalogue_text(
+                "public_changes_printers_only",
+                "On for printers only. Alerts and voice cannot be changed here until you allow them on the Hub page, "
+                "under Security.") if state == "printers" else catalogue_text(
+                "public_changes_off",
+                "Changes from the public address are off. You can allow them on the Hub page, under Security.")
+            return JSONResponse({"error": "home_only", "message": message}, 403)
         b = await self._body(request)
         person = None
         if self.origin is not None and path.startswith(self.VOICE_API):   # voice is judged by the signed-in person

@@ -484,7 +484,8 @@ def test_the_storage_screen_lists_the_rows_and_a_number_opens_one(capsys, sm, mo
     assert (rc, err) == (0, "")
     assert "Settings > Storage locations" in out
     assert "a add   m move   r remove   s save   q back   ? help" in out
-    rows = [ln for ln in out.splitlines() if ln.strip()[:1].isdigit() and ("of 12" in ln or "spools -" in ln)]
+    screen = out[out.index("Settings > Storage locations"):]    # the main list has its own "of 12" row (Alerts)
+    rows = [ln for ln in screen.splitlines() if ln.strip()[:1].isdigit() and ("of 12" in ln or "spools -" in ln)]
     assert "Sealed stock" in rows[0] and "4 spools - Only when chosen - Sealed spools" in rows[0]
     assert "Rack 1" in rows[1] and "18 of 20 spools - PLA" in rows[1]
     assert "1 of 12 containers used - Any material" in rows[2] and "7 spools - Only when chosen - Default overflow" in rows[3]

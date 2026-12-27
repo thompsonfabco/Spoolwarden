@@ -1246,12 +1246,13 @@ def _apply_policy(cfg: dict, policy: Policy) -> Policy:
             policy = Policy.parse({**policy.config(), "nfc_readers": keep})
         written = {**before, "native_moonraker": policy.config()}
         config.save(written)
+        saved = config.load()      # the port as it is now: it may have changed since `cfg` was read
     try:
         readers = reader_keys(cfg, policy)
         _bring_up([*policy.install_actions(printer_edits=printer_edits(cfg), api_clients=_api_clients_to_write(),
-                                           readers=readers, cfg=cfg),
+                                           readers=readers, cfg=saved),
                    apply.Action("daemon_reload"), apply.Action("enable", UNIT), apply.Action("wait_http", URL + READY)],
-                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg), readers=readers, cfg=cfg),
+                  policy.policy_action(armed=True, printer_edits=printer_edits(cfg), readers=readers, cfg=saved),
                   retry="try again.")
     except TakeoverError:
         config.put_back(written, before)

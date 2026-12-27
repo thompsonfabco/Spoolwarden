@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from spoolwarden import apply, config, hostlayout, hubport, modules
+from spoolwarden import moonraker_takeover as takeover
 from spoolwarden.apply import executor as apply_executor, systemd_units
 
 OLD_ADVERT = "<port>8710</port> old advert"      # what the advert file held before the change
@@ -155,3 +156,30 @@ def test_a_failed_port_change_puts_back_only_the_port_of_the_policy_file(env):
     with pytest.raises(RuntimeError):
         hubport.change_port("443", run=run, root=env / "root", state=_states)
     assert json.loads(policy.read_bytes()) == {"armed": True, "clients": [], "hub_port": 8710}
+
+
+def test_a_port_change_keeps_what_was_written_to_the_policy_file_meanwhile(env):
+    policy = _policy(env, b'{"armed": true, "clients": ["192.168.50.7"], "hub_port": 8710}\n')
+    changed: list[int] = []
+
+    def run(cmd):
+        if "avahi-daemon" in " ".join(cmd) and not changed:
+            changed.append(1)       # a printer is forgotten before the port's write
+            policy.write_bytes(b'{"armed": true, "clients": [], "hub_port": 8710}\n')
+
+    hubport.change_port("443", run=run, root=env / "root", state=_states)
+    assert changed and json.loads(policy.read_bytes()) == {"armed": True, "clients": [], "hub_port": 443}
+
+
+def test_the_listener_policy_names_the_port_saved_now_not_the_one_read_earlier(env, monkeypatch):
+    config.save({**config.load(), "security": {"mdns": False}, "port": 8710})
+    earlier = config.load()
+    config.save({**config.load(), "port": 443})     # a port change after `enable` read the settings
+    written: list[str] = []
+    monkeypatch.setattr(takeover, "reader_keys", lambda cfg, policy: {})
+    monkeypatch.setattr(takeover, "printer_edits", lambda cfg: False)
+    monkeypatch.setattr(takeover, "_api_clients_to_write", lambda: None)
+    monkeypatch.setattr(takeover, "_bring_up", lambda actions, armed, **kw: written.extend(
+        a.arg[1] for a in [*actions, armed] if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)))
+    takeover._apply_policy(earlier, takeover.Policy.parse({"bind": "0.0.0.0", "clients": ["192.168.50.7"]}))
+    assert written and [json.loads(w)["hub_port"] for w in written] == [443] * len(written)
