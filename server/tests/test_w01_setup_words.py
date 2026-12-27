@@ -83,7 +83,7 @@ def test_a_database_xml_made_for_a_refused_switch_on(monkeypatch, tmp_path, had,
 
 
 @pytest.mark.parametrize("stop, drop, words", [
-    (("a finished move", "datastore verify", False), True, "the Hub is free again and goes on with its files"),
+    (("a finished move", "datastore verify", False), True, "datastore verify"),
     (("a restore left", "restore --abandon", True), False, "goes on with its files until it next starts"),
 ])
 def test_the_switch_on_stop_says_what_the_next_start_does(monkeypatch, stop, drop, words):
@@ -95,9 +95,22 @@ def test_the_switch_on_stop_says_what_the_next_start_does(monkeypatch, stop, dro
     assert words in f"{told.value} {told.value.fix}"
 
 
-def test_a_cutover_row_stop_names_no_command_that_cannot_find_the_row(monkeypatch):
+@pytest.mark.parametrize("had", [False, True])
+def test_a_cutover_row_stop_names_a_command_only_while_it_finds_the_row(monkeypatch, tmp_path, had):
+    path = tmp_path / "database.xml"
+    if had:
+        path.write_text("old")
+    info = SimpleNamespace(major=18, port=5432, running=True)
+    monkeypatch.setattr(cluster, "cluster_info", lambda **kw: info)
+    for name in ("ensure_socket_group_and_dir", "mend_createcluster_conf", "set_start_conf", "_call_run",
+                 "_include_conf_d", "run_bootstrap"):
+        monkeypatch.setattr(cluster, name, lambda *a, **k: None)
+    monkeypatch.setattr(cluster, "_apply_managed_config", lambda *a, **k: (False, False, False))
+    monkeypatch.setattr(cluster, "write_local_database_xml", lambda *a, **k: path.write_text("new") > 0)
     monkeypatch.setattr(situation, "switch_on_stop", lambda: ("a finished move", "datastore verify", False))
     monkeypatch.setattr(modules, "save_enterprise", lambda on: None)
     with pytest.raises(executor.ApplyError) as told:
-        executor._refuse_over_a_restore(True)
-    assert "sudo" not in told.value.fix  # its database.xml is removed, so verify would show a consistent HOME
+        cluster.provision_local_cluster(root=tmp_path, run=lambda *a, **k: None, db_xml_path=path,
+                                        before_bootstrap=lambda: executor._refuse_over_a_restore(True))
+    # a database.xml of this run is removed: verify would show a consistent HOME, and no row
+    assert ("datastore verify" in told.value.fix, "free again" in told.value.fix) == (had, not had), told.value.fix

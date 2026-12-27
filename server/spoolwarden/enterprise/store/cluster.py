@@ -1223,6 +1223,7 @@ def provision_local_cluster(
         except Exception as e:
             if not had_xml and getattr(e, "drop_new_database_xml", False):
                 Path(xml).unlink(missing_ok=True)
+                e.fix = getattr(e, "fix_once_dropped", getattr(e, "fix", ""))
             raise
     run_bootstrap(info_after.port, socket_dir=socket_dir, bootstrap_sql=bootstrap_sql, run=run)
     if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
