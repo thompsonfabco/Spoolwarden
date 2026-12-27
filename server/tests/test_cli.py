@@ -793,3 +793,17 @@ def test_pair_text_goes_with_either_kind(capsys, flags):
     _cert()
     assert cli.main(["pair", *flags, "--no-wait"]) == 0
     assert not capsys.readouterr().err
+
+
+def test_restore_help_does_not_say_a_zip_only():
+    import contextlib
+
+    from spoolwarden.cli import help_text
+
+    for argv in (["restore", "--help"], ["enterprise", "db", "restore", "--help"]):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
+            cli.main(argv)
+        said = " ".join(out.getvalue().split())
+        assert "backup file" in said and "backup zip" not in said, argv
+    assert not any("Hub backup zip" in row[1] for row in help_text._COMMAND_TABLE)
