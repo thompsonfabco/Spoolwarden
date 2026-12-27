@@ -241,6 +241,25 @@ def test_a_timeout_with_free_places_is_not_busy(monkeypatch):
     assert not isinstance(caught.value, StoreBusy) and caught.value.reason == "PoolTimeout"
 
 
+def test_a_timeout_while_others_are_served_is_busy(monkeypatch):
+    class PoolTimeout(Exception):
+        __module__ = "psycopg_pool"
+
+    connector = pool._PooledConnector(None, "service_r", pool.PoolSpec(pooled=True, max_size=4))
+
+    @contextmanager
+    def connection(timeout):
+        connector._served += 1    # another caller got a sound connection while this one waited
+        raise PoolTimeout("no connection")
+        yield
+
+    monkeypatch.setattr(pool, "_check_before_connect", lambda: None)
+    connector._pool = SimpleNamespace(connection=connection)
+    with pytest.raises(StoreBusy):
+        with connector.connection():
+            pytest.fail("no pool connection")
+
+
 def test_a_right_the_hubs_role_lacks_is_told_as_the_databases(pg_db):
     with closing(pool._PooledConnector(conninfo.load_config(), "service_w", pool.PoolSpec(pooled=True, max_size=1))) as connector:
         connector.open()
