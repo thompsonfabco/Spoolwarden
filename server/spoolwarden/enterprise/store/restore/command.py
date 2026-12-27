@@ -510,7 +510,7 @@ def _naming_file(call: Callable[[], list[str]], zip_path: Path) -> list[str]:
         said = str(e)
         if " restore FILE " not in said or policy.JOB_UPLOAD.fullmatch(Path(zip_path).name):
             raise
-        raise Refused(e.reason, said.replace(" FILE ", f" {shlex.quote(str(zip_path))} ")) from None
+        raise Refused(e.code, said.replace(" FILE ", f" {shlex.quote(str(zip_path))} ")) from None
 
 
 def _unfinished_restore() -> None:
