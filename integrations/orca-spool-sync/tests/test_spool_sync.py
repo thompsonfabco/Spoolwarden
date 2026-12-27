@@ -177,13 +177,15 @@ def test_another_kind_of_host_is_refused_naming_the_entry_to_choose(plugin, monk
     assert plugin.orca_stub.selected == []
 
 
+@pytest.mark.parametrize("wrapped", [False, True], ids=["address", "connection"])
 @pytest.mark.parametrize("host_type", ["octoprint", "moonraker"])
-def test_an_open_question_about_the_printer_says_to_allow_it(plugin, monkeypatch, host_type):
+def test_an_open_question_about_the_printer_says_to_allow_it(plugin, monkeypatch, host_type, wrapped):
     bundle = plugin.orca_stub.bundle = Bundle(PRESETS, ["a"])
     bundle.current_printer_preset = lambda: HostPrinter(host_type)
 
     def refused(request, timeout):
-        raise PermissionError("Plugin attempted audited operation")
+        error = PermissionError("Plugin attempted audited operation")
+        raise plugin.urllib.error.URLError(error) if wrapped else error
     monkeypatch.setattr(plugin.urllib.request, "urlopen", refused)
     for ok, text in (plugin.run_sync(), (False, plugin.loaded_spool()[1])):
         assert not ok and text == "allow it in Orca's question, then press Sync again", text

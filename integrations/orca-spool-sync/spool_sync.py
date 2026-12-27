@@ -109,6 +109,10 @@ def http_json(url, body=None):
             return json.loads(response.read().decode("utf-8"))
     except PermissionError as exc:
         raise HostNotAllowed(ALLOW_HOST) from exc
+    except urllib.error.URLError as exc:    # refused at the connection: urllib wraps the PermissionError
+        if isinstance(exc.reason, PermissionError):
+            raise HostNotAllowed(ALLOW_HOST) from exc
+        raise
 
 
 def printer_base(printer):
