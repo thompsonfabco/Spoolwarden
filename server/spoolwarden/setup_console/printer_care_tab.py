@@ -42,7 +42,7 @@ def printer_view(pid, decision, days, now):
     state["downtime"] = [r for r in state["downtime"] if r["start"] < now and r["end"] > start.timestamp()]
     state["connection"] = {"from": start.isoformat(), "until": end.isoformat(), "online": online,
                            "offline": values["offline"], "unknown": values["unknown"],
-                           "uptime": online / coverage if coverage else None}
+                           "uptime": online / coverage if coverage and not isinstance(rows, printer_observations.IdleWithheld) else None}
     state["observed_downtime"] = [[max(a, start.timestamp()), min(b, now), kind] for a, b, kind in rows
                                   if kind in ("offline", "idle", "fault") and a < now and b > start.timestamp()]
     state["family"] = printer.family

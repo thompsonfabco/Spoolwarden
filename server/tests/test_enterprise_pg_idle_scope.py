@@ -4,12 +4,15 @@ The idle spans are read from the printer's own record, which no row policy cover
 narrowed by the production scope.
 """
 import datetime as dt
+from types import SimpleNamespace
 
 import enterprise_seal
 import pytest
 
-from spoolwarden import audit_read, config, printer_observations
+from spoolwarden import audit_read, config, operating_report, printer_observations, workshop_digest
+from spoolwarden.bridge import registry
 from spoolwarden.enterprise import users
+from spoolwarden.setup_console import printer_care_tab
 
 _PASSWORD = "Kx4-orchid-harbor-52"  # made up, for the made-up accounts
 _IDLE = [[400, 1000, "idle"]]  # what both printers' records hold
@@ -58,3 +61,23 @@ def test_a_member_reads_idle_time_only_of_a_printer_in_his_scope(pg_role_conn):
         owner.execute("INSERT INTO production.scope_deployment(enabled) VALUES(true)")
     assert _idle("prn-member", member) == _IDLE
     assert _idle("prn-other", member) == [] and _idle("prn-unmapped", member) == []
+
+
+def test_withheld_idle_time_leaves_use_and_uptime_unknown(pg_role_conn, monkeypatch):
+    users.create_user("member", "viewer", password=_PASSWORD)
+    owner = pg_role_conn("sw_owner", autocommit=True)
+    with owner.transaction():
+        owner.execute("INSERT INTO production.scope_deployment(enabled) VALUES(true)")  # no printer is in any scope
+    monkeypatch.setattr(workshop_digest, "scoped_events", lambda start, end, decision: [
+        {"id": 1, "at": 1000, "kind": "print.started", "subject": {"id": "prn"}, "data": {"run": "r"}},
+        {"id": 2, "at": 1600, "kind": "print.finished", "subject": {"id": "prn"}, "data": {"run": "r"}}])
+    monkeypatch.setattr(operating_report, "_time", lambda ev: ev["at"])
+    monkeypatch.setattr(registry, "load", lambda: {"prn": SimpleNamespace(configured=True, family="f", model="m")})
+    member = _decision("member")
+    start, end = (dt.datetime.fromtimestamp(v, dt.timezone.utc) for v in (0, 3000))
+    rows = printer_observations.scoped_intervals("prn", start, end, member)
+    assert rows == [[1000, 1600, "busy"]]
+    observed, capacity = (printer_observations.heatmap(rows, start, end, 3000, d) for d in ("observed", "capacity"))
+    assert [h["utilization"] for h in observed] == [None]
+    assert [h["utilization"] for h in capacity] == [600 / 3000]  # busy over the whole time needs no idle time
+    assert printer_care_tab.printer_view("prn", member, "7", 3000)["connection"]["uptime"] is None

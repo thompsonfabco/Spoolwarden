@@ -117,6 +117,10 @@ def _outside(spans, taken):
             yield a, b
 
 
+class IdleWithheld(list):
+    """Spans without the idle time the caller may not read: no share of the observed time can be told from them."""
+
+
 def scoped_intervals(pid, start, end, decision):
     if decision is None:
         return intervals(pid)
@@ -141,7 +145,7 @@ def scoped_intervals(pid, start, end, decision):
     # The record has no row policy: a signed-in account gets it only for a printer its production scope holds.
     who = audit_read.caller_of(decision)
     if who is not None and who.kind in ("user", "service_account") and not events.store().scope_holds_printer(pid, who):
-        return out
+        return IdleWithheld(out)
     idle = [(a, b) for a, b, kind in intervals(pid) if kind == "idle"]   # after the events: they refuse a caller first
     return out + [[a, b, "idle"] for a, b in _outside(idle, [(a, b) for a, b, _ in out])]
 
@@ -183,6 +187,8 @@ def heatmap(rows, start, end, now, denominator):
     result = []
     for hour, counts in buckets.items():
         base = counts["busy"] + counts["idle"] if denominator == "observed" else sum(counts.values())
+        if denominator == "observed" and isinstance(rows, IdleWithheld):
+            base = 0  # busy over busy alone would read as full use
         evidence = counts["busy"] + counts["idle"] + counts["offline"] + counts["fault"]
         result.append({"hour": hour, **counts, "utilization": counts["busy"] / base if base and evidence else None})
     return result
