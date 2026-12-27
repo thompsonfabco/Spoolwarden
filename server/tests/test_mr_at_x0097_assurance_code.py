@@ -36,6 +36,7 @@ await pageUp();
 const panel = $$("details.overview__guide").find((d) => d.querySelector("summary")?.textContent.trim() === T("ops_title"));
 panel.open = true;
 const button = await until(() => [...panel.querySelectorAll("button")].find((b) => b.textContent.trim() === T("ops_title")), "the button");
+button.focus();
 button.click();
 const dialog = await until(() => document.querySelector("dialog[open]"), "the code dialog");
 return { text: dialog.textContent };
