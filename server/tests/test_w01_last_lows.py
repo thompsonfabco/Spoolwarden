@@ -2,10 +2,14 @@
 a mounted single file, a deadlocked trail shut, and an LDAP pass during an update."""
 from __future__ import annotations
 
+import contextlib
 import tarfile
+
+import pytest
 
 from spoolwarden import backup, inventory
 from spoolwarden.backup import restore_flow
+from spoolwarden.enterprise.store import cluster
 from test_backup import Runner, kit  # noqa: F401 - kit is a fixture
 from test_hub_page_audit import hub_app  # noqa: F401 - a fixture
 from test_hub_spools_checked_out import get, made  # noqa: F401 - a fixture and its helper
@@ -64,3 +68,31 @@ def test_a_mounted_single_file_gets_its_own_steps(kit):  # noqa: F811
     text = restore_flow._mount_refusal([single])
     assert f"sudo cp -p {single} {single}.mounted && sudo umount {single} && sudo mv {single}.mounted {single}" in text, text
     assert "sudo install -d" not in text, text
+
+
+class _Trail:
+    """A connection whose first statement fails with `sqlstate`; `begun` counts the transactions opened."""
+
+    def __init__(self, sqlstate):
+        self.sqlstate, self.begun = sqlstate, 0    # the failure to raise once; transactions so far
+
+    def transaction(self):
+        self.begun += 1
+        return contextlib.nullcontext()
+
+    def cursor(self):
+        return contextlib.nullcontext(self)
+
+    def execute(self, _sql):
+        if self.begun == 1:
+            error = RuntimeError(self.sqlstate)
+            error.sqlstate = self.sqlstate
+            raise error
+
+
+@pytest.mark.parametrize("sqlstate,begun", [("40P01", 2), ("55P03", 1)])
+def test_shutting_the_event_trail_runs_once_more_after_a_deadlock_only(sqlstate, begun):
+    conn = _Trail(sqlstate)
+    with contextlib.nullcontext() if sqlstate == "40P01" else pytest.raises(RuntimeError):
+        cluster._close_event_trail(conn)
+    assert conn.begun == begun
