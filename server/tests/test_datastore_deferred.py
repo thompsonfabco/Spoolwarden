@@ -122,3 +122,21 @@ def test_a_refused_clear_waits_before_it_is_tried_again(caplog):
     assert worker._target.call_count == 2                   # once for each slot, then both wait
     assert all(until > 10.0 for until, _ in worker._uncleared["p"].values())
     assert len([r for r in caplog.records if r.name == loads.__name__]) == 2
+
+
+def test_a_database_that_refuses_connections_logs_one_line_and_pauses(caplog):
+    worker = loads.LoadsMixin()
+    worker.add_listener = Mock()
+    worker._loads_init()
+    worker._follow_clock = lambda: 10.0
+    worker._conn = Mock(return_value=Mock(state="connected", sub=Mock(connected=True)))
+    worker._current = Mock(side_effect=OSError("connection refused"))
+    worker._follow_q = Mock()
+    worker._follow_q.empty.return_value = True
+    with caplog.at_level(logging.WARNING, logger=loads.__name__):
+        for _ in range(8):                                   # one status update each, all within the pause
+            worker._follow_q.get.side_effect = ["p", None]
+            worker._follow_run()
+    records = [r for r in caplog.records if r.name == loads.__name__]
+    assert len(records) == 1 and not records[0].exc_info
+    assert worker._current.call_count == 1
