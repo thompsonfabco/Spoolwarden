@@ -395,6 +395,11 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
         except Exception as e:
             fid = f.get("id") if isinstance(f, dict) else None
             problems.append(f"filament {fid}: skipped ({e.__class__.__name__}: {e})")
+    unnamed = [str(f.get("id")) for f in filaments
+               if isinstance(f, dict) and not f.get("archived") and not lines_mod._vendor(f)]
+    if unnamed:
+        problems.append(f"filament {', '.join(unnamed[:20])}{' and more' if len(unnamed) > 20 else ''}: no maker, so no "
+                        "preset; give it a maker in the inventory")
     new_lines = set(ls) - before
     for line in list(ls.values()):
         if line.parent_source != "user":
