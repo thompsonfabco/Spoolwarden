@@ -492,3 +492,21 @@ def test_a_forgotten_printers_look_does_not_end_a_later_wait(service, pg_role_co
     kusage.forget(PRINTER)
     usage_state.set_waiting(PRINTER, True)      # a wait kept since
     _stays_after_the_history_is_cleared(monkeypatch, pg_role_conn)
+
+
+def test_a_caught_up_klipper_job_has_its_price_and_inventory_origin(service, monkeypatch):  # noqa: F811
+    first = _job("7", START)
+    kusage.record(PRINTER, first, None, client=History(first))
+    missed = {**_job("8", START + 100), "auxiliary_data": [{"name": "spool_ids", "value": [1]}]}
+    _leave_waiting(monkeypatch, missed)
+    spool = ObservedSpool({"id": 1, "price": 25.0, "initial_weight": 1000, "filament": {}}, "hub-inventory")
+    monkeypatch.setattr(KlipperFamily, "_spool_list", lambda self: [spool])
+    monkeypatch.setattr(KlipperFamily, "reporting_url", lambda self, url=None: "http://hub")
+    monkeypatch.setattr(kusage, "spoolman_report", lambda *args: {"match": "same"})
+    history = History(first, missed)
+    history.server_config = dict
+    family = KlipperFamily(None)
+    family._conns[PRINTER] = SimpleNamespace(client=history, state="connected", p=SimpleNamespace(host="printer"))
+    family.catch_up_waiting()
+    entry = next(e for e in kusage.entries(PRINTER, 10_000, evidence=True) if e["job"] == "8")
+    assert (entry["price_amount"], entry["inventory_authority"]) == (25.0, "hub-inventory")

@@ -845,7 +845,7 @@ class KlipperFamily(LoadsMixin):
         for pid in sorted(kusage.waiting_printers() | set(self._conns.copy())):     # each is looked at once after a start
             c = self._conn(pid)
             if c is not None and c.state in ONLINE:
-                kusage.catch_up_if_waiting(pid, c.client)
+                kusage.catch_up_if_waiting(pid, c.client, known=self._job_spool(c))
 
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)
@@ -870,17 +870,28 @@ class KlipperFamily(LoadsMixin):
             return
         with c.lock:
             spool_id = kusage.job_spool_id(job, c.spool_id)
-        spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
+        known = self._job_spool(c)
+        spool, origin = known(spool_id)
+        kusage.record(pid, job, spool_id, spool=spool, origin=origin, client=c.client, known=known)
+
+    def _job_spool(self, c):
+        """What the Hub knows of a job's spool number on printer `c`: a function giving (spool, origin). The origin,
+        and with it the price, is taken only when the printer reports to this inventory (asked once)."""
         from ...inventory_identity import observation
-        origin = observation(spool)
-        if origin:
-            try:
-                report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
-            except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
-                report = {}
-            if report.get("match") != "same":
-                origin = {}
-        kusage.record(pid, job, spool_id, spool=spool, origin=origin, client=c.client)
+
+        same: list[bool] = []       # the answer about the printer's inventory, once asked
+
+        def known(spool_id):
+            spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
+            origin = observation(spool)
+            if origin and not same:
+                try:
+                    report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
+                except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
+                    report = {}
+                same.append(report.get("match") == "same")
+            return spool, origin if origin and same[0] else {}
+        return known
 
     # --- camera --------------------------------------------------------------------------------------------------
     def camera_url(self, pid: str) -> str | None:
