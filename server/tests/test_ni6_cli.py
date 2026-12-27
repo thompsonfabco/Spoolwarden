@@ -262,11 +262,19 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
 
 
 def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
+    monkeypatch.setattr(demo, "MOUNTABLE", True)
     out = _status(capsys, monkeypatch, has_spools=False)
     assert "Add your first spool: spoolwarden add" in out
     assert "Try with sample data: sudo spoolwarden demo start" in out
     assert not ni6_fakes.names_the_old_backend(out.split("\nHub\n")[0])          # the Getting started block names no old backend and offers no import
     assert "inventory import" not in out
+
+
+def test_status_offers_no_sample_data_while_the_demo_cannot_start(capsys, monkeypatch):
+    monkeypatch.setattr(demo, "MOUNTABLE", False)
+    out = _status(capsys, monkeypatch, has_spools=False)
+    assert "Add your first spool: spoolwarden add" in out
+    assert "demo start" not in out and "sample data" not in out
 
 
 def test_the_first_run_texts_name_no_old_backend_in_any_language():

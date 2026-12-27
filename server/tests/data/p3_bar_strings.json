@@ -762,6 +762,12 @@
    "\\s+(?:counter|timeout|expires)\\b"
   ]
  },
+ "status.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "systemctl (re)?start|(features|modules) apply"
+  ]
+ },
  "updates.py::_installer_runs": {
   "reason": "regular expression",
   "values": [

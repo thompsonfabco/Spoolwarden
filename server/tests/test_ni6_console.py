@@ -135,10 +135,17 @@ def test_the_spool_check_does_not_double_the_api_prefix(monkeypatch):
 
 def test_a_fresh_hub_offers_the_two_ways_to_start(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
+    monkeypatch.setattr(demo, "MOUNTABLE", True)
     first = getting_started.view()["first_run"]
     assert [o["id"] for o in first["options"]] == ["add", "sample"]
     assert [o["line"] for o in first["options"]] == ["Add your first spool", "Try with sample data"]
     assert next(o for o in first["options"] if o["id"] == "sample")["command"] == "sudo {command} demo start"
+
+
+def test_the_sample_data_is_not_offered_while_the_demo_cannot_start(env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
+    monkeypatch.setattr(demo, "MOUNTABLE", False)
+    assert [o["id"] for o in getting_started.view()["first_run"]["options"]] == ["add"]
 
 
 def test_a_migrated_hub_has_no_first_run(env, monkeypatch):  # noqa: F811
