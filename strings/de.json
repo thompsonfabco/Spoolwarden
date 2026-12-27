@@ -5973,6 +5973,7 @@
   "hook_private": "Genau diese private IP für dieses Ziel zulassen",
   "hook_help": "Jede Zustellung enthält ihre ID, Ereignistyp, Ereignis-ID und Zeitstempel. Die HMAC-SHA256-Signatur über den unveränderten Anfrageinhalt prüfen. Der Idempotenzschlüssel kennzeichnet Wiederholungen.",
   "hook_key": "Diesen Signaturschlüssel jetzt speichern: {key}",
+  "hook_blocked": "Die Netzwerksperre dieses Hubs weist diese Adresse ab, es kommt dort nichts an. Zum Öffnen auf dem Hub sudo systemctl edit {unit} ausführen, die Zeilen [Service] und IPAddressAllow=any eintragen, speichern und sudo systemctl restart {unit} ausführen.",
   "hook_disable": "Abonnement deaktivieren",
   "hook_disabled": "Abonnement deaktiviert",
   "hook_save": "Abonnement speichern und Signaturschlüssel erstellen",

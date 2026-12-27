@@ -7514,6 +7514,8 @@
     <string name="hook_help">Each delivery includes its ID, event kind, event ID and timestamp. Verify the HMAC-SHA256 signature over the exact request body. Use the idempotency key to recognize retries.</string>
     <!-- 1=key -->
     <string name="hook_key">Save this signing key now: %1$s</string>
+    <!-- 1=unit -->
+    <string name="hook_blocked">This Hub\'s network block refuses this address, so nothing reaches it. To open it, on the Hub run sudo systemctl edit %1$s, add the lines [Service] and IPAddressAllow=any, save, and run sudo systemctl restart %1$s.</string>
     <string name="hook_disable">Disable subscription</string>
     <string name="hook_disabled">Subscription disabled</string>
     <string name="hook_save">Save subscription and generate signing key</string>

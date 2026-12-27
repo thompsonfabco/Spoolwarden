@@ -10,7 +10,7 @@ import anyio.to_thread
 import uvicorn
 from uvicorn.main import STARTUP_FAILURE
 
-from . import config, database_ask, datastore_mode, demo, event_sink, hub_jobs, logging_cfg, modules, moved_store, procguard, watch
+from . import __version__, config, database_ask, datastore_mode, demo, event_sink, hub_jobs, logging_cfg, modules, moved_store, procguard, watch
 from .api import create_app
 from .inventory import outbox
 from .bridge import camera, discovery, family, mapping, registry, usage
@@ -184,6 +184,8 @@ class _Server(uvicorn.Server):
         running Hub's socket."""
         await super().startup(sockets=sockets)
         database_ask.started()
+        if self.started and not config.START_SHORT.is_set():    # a short start is ended and made again
+            _report_start()
         if self.started:
             self._jobs = hub_jobs.start()
 
@@ -197,6 +199,16 @@ class _Server(uvicorn.Server):
             self._on_exit()
         finally:
             super().handle_exit(sig, frame)
+
+
+def _report_start() -> None:
+    """Records that the Hub started, on its own thread: the start neither waits for it nor fails with it."""
+    def send() -> None:
+        try:
+            event_sink.emit_stored("hub.started", "hub", {"version": __version__})
+        except Exception as e:  # noqa: BLE001 - an event that cannot be written must not touch the Hub
+            log.warning("the start of the Hub could not be recorded: %s", type(e).__name__)
+    threading.Thread(target=send, daemon=True, name="hub-started").start()
 
 
 def serve(app, hub, **kw) -> None:

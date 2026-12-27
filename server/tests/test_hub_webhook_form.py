@@ -174,3 +174,24 @@ await sleep(120);
 return {stale, late: exposed(hooks), open: hooks.open, retried: calls(path).length !== count};
 """.replace("__METHOD__", method))
     assert result == {"stale": False, "late": False, "open": False, "retried": False}
+
+
+def test_a_blocked_address_is_said_after_a_save_and_in_the_list(hub, tmp_path):
+    result = drive(hub, tmp_path, "webhook_blocked", COMMON + """
+window.__fake["GET " + path] = () => ({json: {rules: [entry], kinds: entry.kinds, deliveries: [], blocked: {w1: "the-hub"}}});
+window.__fake["POST " + path] = () => ({json: {signing_key: "temporary-key", blocked: "the-hub"}});
+await unlockWithCode();
+const hooks = panel(allowed);
+document.body.append(hooks);
+hooks.open = true;
+const edit = await until(() => btnIn(hooks, T("common_edit")), "edit subscription");
+const words = T("hook_blocked", {unit: "the-hub"});
+const times = () => hooks.textContent.split(words).length - 1;
+const listed = times();
+edit.click();
+btnIn(hooks, T("hook_save")).click();
+await until(() => hooks.textContent.includes("temporary-key"), "saved key", 70);
+await sleep(120);
+return {named: words.includes("IPAddressAllow=any"), listed, saved: times()};
+""")
+    assert result == {"named": True, "listed": 1, "saved": 2}
