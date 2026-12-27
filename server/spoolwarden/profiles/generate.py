@@ -576,6 +576,16 @@ def _lineage(parent, template, lookup, fields, sources, edited):
             "fields": {key: "slicer_edit" if key in edited else sources.get(key, "generator") for key in fields}}
 
 
+def _summary(line: Line, sv, *held: dict | None) -> str:
+    """The first line of a preset's notes. A preset the slicer already holds (`held`: its copies) keeps the earlier
+    words: new words alone would list it as changed."""
+    start = "One profile for every "
+    earlier = any(text.startswith(start) and " colour in Spoolman (" in text
+                  for cfg in held if cfg for text in inapp.notes_text(cfg.get("filament_notes")).splitlines())
+    name = "Spoolman" if earlier else "Spoolwarden"
+    return f"{start}{line.vendor} {line.product} colour in {name} ({sv.colors})."
+
+
 def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, parent: str, sv, material, btype,
                   entry, ids, *, store: Store, lookup=None, live_preset, snapshot, base_out: Path, user_id: str, now: float,
                   problems, clamps, edits, recorded: dict | None = None, partial: Path | None = None,
@@ -604,14 +614,14 @@ def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, par
                          log=clamps, material=material, sources=sources, local=lookup.local if lookup else None)
     protected = values.apply_spoolman(cfg, sv, variants=variants, template=template)
     sources.update(dict.fromkeys(protected, "inventory"))
-    # 7 (before 5, so the owner's note lines go above the ids line). Notes in the Decision's order.
-    summary = f"One profile for every {line.vendor} {line.product} colour in Spoolman ({sv.colors})."
-    spec = values.spec_notes(entry)
-    cfg["filament_notes"] = "\n".join([summary] + ([spec] if spec else [])
-                                      + [f"{inapp.IDS_PREFIX} {', '.join(str(i) for i in ids)}"])
     # 5. in-app edits
     installed = _read_json(Path(snapshot) / "base" / f"{name}.json") if snapshot is not None else None
     live_cfg, live_info = live_preset(name)
+    # 7 (before the edits are kept, so the owner's note lines go above the ids line). Notes in the Decision's order.
+    summary = _summary(line, sv, installed, live_cfg)
+    spec = values.spec_notes(entry)
+    cfg["filament_notes"] = "\n".join([summary] + ([spec] if spec else [])
+                                      + [f"{inapp.IDS_PREFIX} {', '.join(str(i) for i in ids)}"])
     half = _read_json(Path(partial) / "base" / f"{name}.json") if partial is not None else None
     mine = inapp.keep_edits(cfg, installed, live_cfg, edits, recorded=recorded, partial=half, notes=notes)
     _fit_variants(cfg, mine, variants, (live_cfg or {}).get("filament_extruder_variant"), edits)
@@ -1010,12 +1020,12 @@ def _build_orca_preset(line: Line, name: str, p: OrcaPrinter, nozzle: str, paren
     if isinstance(fid, str) and fid:
         sources["filament_id"] = "slicer_edit"
         cfg["filament_id"] = fid                    # the owner's preset keeps its filament id (adoption)
-    summary = f"One profile for every {line.vendor} {line.product} colour in Spoolman ({sv.colors})."
+    # 4. in-app edits
+    installed = _read_json(Path(t.snapshot) / ORCA / f"{name}.json") if t.snapshot is not None else None
+    summary = _summary(line, sv, installed, live_cfg)
     spec = values.spec_notes(entry)
     cfg["filament_notes"] = "\n".join([summary] + ([spec] if spec else [])
                                       + [f"{inapp.IDS_PREFIX} {', '.join(str(i) for i in ids)}"])
-    # 4. in-app edits
-    installed = _read_json(Path(t.snapshot) / ORCA / f"{name}.json") if t.snapshot is not None else None
     half = _read_json(Path(t.partial) / ORCA / f"{name}.json") if t.partial is not None else None
     # a stale live folder is not diffed: the installed copy stands in for it, so only the record and
     # the installed note lines are carried
