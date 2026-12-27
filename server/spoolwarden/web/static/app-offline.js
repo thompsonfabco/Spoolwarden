@@ -75,6 +75,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   document.querySelector(".topbar__tools").prepend(chip);
   let down = false, lanRefused = false, banner = null, timer = 0, probing = false, answered = Date.now(), tick = 0;
   let dbDown = false, dbBanner = null, dbMessage = "", dbReason = "";
+  let dbSince = 0;     // when the database was last told down (performance.now)
   const sentence = () => (lanRefused ? SW.t("common_offline_text") : navigator.onLine === false ? SW.t("shell_banner_no_network") : `${SW.t("shell_banner_offline")} ${SW.t("shell_banner_retrying")}`);
   const reasonOf = (b) => SW.t(b.dataset.needsHub === "reach" ? "shell_hub_cannot_be_reached" : "shell_needs_hub");
 
@@ -93,8 +94,8 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     dbBanner.classList.add("ent-db-banner");
     document.getElementById("main").prepend(dbBanner);
   }
-  function dbUnavailable(msg, reason = "") { if (down) hubUp(); dbDown = true; dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
-  function dbRestored() { if (!dbDown) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
+  function dbUnavailable(msg, reason = "") { if (down) hubUp(); dbDown = true; dbSince = performance.now(); dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
+  function dbRestored(began) { if (!dbDown || began < dbSince) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
   const seen = new MutationObserver(() => marks());
   function marks() {
     seen.disconnect();

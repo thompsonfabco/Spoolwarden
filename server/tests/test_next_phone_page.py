@@ -5,6 +5,8 @@ from __future__ import annotations
 from test_mend_slots_unknown import SERVER, _cut, _node
 from test_web_tools import add, env, item, sm, tools  # noqa: F401  (the fixtures)
 
+CORE = "web/static/app-core.js"  # the phone page's shared code
+
 
 def _read(path: str) -> str:
     return (SERVER / path).read_text(encoding="utf-8")
@@ -30,3 +32,17 @@ return shownRows.map((r) => r.id); }};
 console.log(JSON.stringify([pick("#10"), pick("10"), pick("")]));
 """)
     assert out == [[10], [10, 100], [10, 100]]
+
+
+def test_a_late_good_answer_leaves_the_database_banner():
+    code = _cut("web/static/app-offline.js", "  function dbUnavailable", "  const seen = new MutationObserver")
+    out = _node(f"""
+let now = 0, down = false, dbDown = false, dbBanner = null, dbMessage = "", dbReason = "", dbSince = 0;
+const performance = {{ now: () => ++now }}, hubUp = () => {{}}, paintDbDown = () => {{}}, later = () => {{}}, refreshPlace = () => {{}};
+{code}
+const early = performance.now(); dbUnavailable("m"); dbRestored(early);
+const kept = dbDown; dbRestored(performance.now());
+console.log(JSON.stringify([kept, dbDown]));
+""")
+    assert out == [True, False]
+    assert "markDbUp(began)" in _read(CORE)

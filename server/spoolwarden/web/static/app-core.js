@@ -75,9 +75,10 @@ const waitFor = (path) => (/^read$|\/revise$/.test(path) ? 90000 : path === "gen
 
 export async function api(path, opts = {}) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), waitFor(path));
+  const began = performance.now();     // an answer asked for before the database was told down does not end that
   try {
     const res = await SW.api(path, { ...opts, signal: stop.signal });
-    if (markDbUp) markDbUp();
+    if (markDbUp) markDbUp(began);
     return res;
   } catch (e) {
     if (e && e.name === "AbortError") throw new SW.HubError({ unreachable: true, timeout: true, message: SW.t("common_timeout") });
