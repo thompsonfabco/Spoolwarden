@@ -1075,7 +1075,10 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             words = sync.other_pc_words(exc.message)
         _out(words or "Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
-    except (OSError, ValueError, client.Offline, client.CertChanged, store.AlreadyRunning):
+    except store.AlreadyRunning:
+        _out("Another sync run is in progress; try again in a moment.")
+        return 1
+    except (OSError, ValueError, client.Offline, client.CertChanged):
         _out("Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
 

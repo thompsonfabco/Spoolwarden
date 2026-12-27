@@ -237,3 +237,14 @@ def test_a_refused_export_says_what_the_other_commands_say(tmp_path, monkeypatch
     monkeypatch.setattr(cli, "_sync_client", lambda *_a, **_kw: SimpleNamespace(export_state=refuse))
     assert cli.cmd_exports(dirs, None) == 1
     assert words in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_an_export_beside_another_run_names_that_run(tmp_path, capsys, apply):
+    from sw_sync import __main__ as cli
+
+    dirs = store.AppDirs(tmp_path / "pc-sync")
+    with store.single_instance(dirs):
+        assert cli.cmd_exports(dirs, "prusa", native=True, apply=apply) == 1
+    out = capsys.readouterr().out
+    assert "Another sync run is in progress" in out and "Check pairing" not in out, out
