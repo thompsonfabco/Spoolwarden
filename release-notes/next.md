@@ -67,9 +67,9 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
 - A Hub moved to PostgreSQL cannot go back to 0.8.2.
 - With Enterprise on: if you move the master key back into a file after going back to 0.8.2, first delete `30-enterprise-master-key.conf` from the preset build unit's drop-in folder under `/etc/systemd/system/` and run `sudo systemctl daemon-reload`, or preset builds no longer start.
-- A Hub that was not moved goes back with `sudo spoolwarden update --rollback`. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
+- A Hub that was not moved goes back with `sudo spoolwarden update --rollback`, as long as it still keeps the version it had before; the command says so if not. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
 - Deductions that wait for your answer are not shown after going back to 0.8.2, so those spools may show more filament than they hold; `update --rollback` names them first, and they come back when you update again.
-- With only Orca Slicer: after going back to 0.8.2, presets you deleted can come back with the next build. Changes you made in Orca Slicer can then be listed as updates: do not accept those, or your change is replaced.
+- With only Orca Slicer: after going back, 0.8.2 builds no new presets. If Bambu Studio presets were sent from that PC earlier, it does build: presets you deleted can then come back, and changes you made in Orca Slicer can be listed as updates. Do not accept those, or your change is replaced.
 
 See [Known limitations](../docs/known-gaps.md) for hardware and deployment coverage.
 
