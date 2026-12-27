@@ -437,7 +437,8 @@ COUNT | N7 | strings/ | 128
 COUNT | N1 | tests/ | 19
 COUNT | N4 | tests/ | 1
 COUNT | N6 | tests/ | 2
-COUNT | N7 | tests/ | 4
+# +1: the port page test reads docs/update-from-spoolman.md, a guide that keeps its name
+COUNT | N7 | tests/ | 5
 COUNT | N1 | tests/allowlists/ | 8
 COUNT | N2 | tests/allowlists/ | 1
 COUNT | N7 | tests/allowlists/ | 8
