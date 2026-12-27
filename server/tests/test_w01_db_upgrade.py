@@ -316,3 +316,32 @@ def test_the_kept_copy_a_killed_upgrade_left_open_is_closed_after_the_next_one(u
     upgrade.command = command
     upgrade.run()
     assert kept in upgrade.steps[upgrade.at("pg_upgradecluster"):]
+
+
+def _kept_open(upgrade) -> str:
+    """The kept copy answers as open; the statement that closes it."""
+    ran = upgrade.command
+
+    def command(cmd, **kw):
+        res = ran(cmd, **kw)
+        if "datallowconn" in upgrade.steps[-1]:
+            res.stdout = "t|postgres\nt|spoolwarden\nt|spoolwarden_before_restore\n"
+        return res
+
+    upgrade.command = command
+    return 'psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS false;'
+
+
+def test_the_run_that_finishes_a_stopped_upgrade_closes_the_kept_copy(upgrade, monkeypatch):
+    _, rerun = _stopped_short(upgrade, monkeypatch, "1111")
+    _bind(monkeypatch, upgrade)
+    closed = _kept_open(upgrade)
+    rerun()
+    assert closed in upgrade.steps
+
+
+def test_closing_a_database_that_was_found_open_is_said(upgrade):
+    closed, said = _kept_open(upgrade), []
+    upgrade.run(say=said.append)
+    assert closed in upgrade.steps
+    assert any("spoolwarden_before_restore" in line and "ALLOW_CONNECTIONS true" in line for line in said), said
