@@ -659,7 +659,10 @@ class _PooledConnector:
                     words = str(exc)  # what the server or the driver said
                     connector._refusal = (refused.connect_off(words, connector._cfg.roles[connector._role_key],
                                                               connector._cfg.dbname)
-                                          or refused.login_off(words))
+                                          or refused.login_off(words)
+                                          # any other refusal of a server that is there: no start is named for it
+                                          or (StoreUnavailable(words, reason="login_refused")
+                                              if database_ask.server_refused(exc) else None))
                     raise _let_go(exc)
 
         return Noting
@@ -791,7 +794,8 @@ class _PooledConnector:
             raised = type(exc).__name__  # the pool's own errors are told by name
             if not held and (raised == "TooManyRequests"
                              or raised == "PoolTimeout" and (self._taken >= self._spec.max_size
-                                                             or self._served != served and self._refusal is None)):
+                                                             or self._served != served
+                                                             and (self._refusal is None or isinstance(self._refusal, StoreUnavailable)))):
                 busy = StoreBusy()
                 database_ask.missed(busy)
                 raise busy from exc
