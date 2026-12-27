@@ -405,9 +405,12 @@ class SetupPage:
             return grant
         if not grant or grant != getattr(state, "setup_code_grant_ref", None):
             if getattr(state, "setup_code_db_unavailable", False):
+                unanswered = getattr(state, "setup_code_db_unanswered", False)
                 banner = _db_unavailable_banner(rights=getattr(state, "setup_code_db_rights", False),
-                                                unanswered=getattr(state, "setup_code_db_unanswered", False))
-                raise Refused(503, banner, code="ent_db_unavailable")
+                                                unanswered=unanswered)
+                # the guard writes the text anew from the refusal: the reason in it keeps the database's start
+                raise Refused(503, banner, code="ent_db_unavailable",
+                              **({"reason": "database_unreachable"} if unanswered else {}))
             return await self._refuse_grant(request, "no grant for this request")
         if not getattr(state, "setup_code_admin_level", False):
             return await self._refuse_grant(request, "the grant is not administrator-level")

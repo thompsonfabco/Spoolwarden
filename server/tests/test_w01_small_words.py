@@ -1,6 +1,7 @@
 """Words from the first lab rehearsal: a stopped database names its start, a station elsewhere its page."""
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,13 +9,14 @@ import pytest
 
 from spoolwarden import config, database_ask, datastore_mode as dm, enterprise, modules, readiness, storage
 from spoolwarden.cli import cmd_config, config_items
-from spoolwarden.enterprise.store import conninfo, datastore_probe
+from spoolwarden.enterprise.store import break_glass, conninfo, datastore_probe
 from spoolwarden.enterprise.store.errors import SchemaIncompatibleError, StoreBusy, StoreUnavailable
 from spoolwarden.enterprise.auth.helper_client import HelperRefused
 from spoolwarden.enterprise.auth.signin import factor_dispatch
 from spoolwarden.helper import server as helper_server
 from spoolwarden.events import sink
-from spoolwarden.setup_page import auth_gate
+from spoolwarden.setup_console.enterprise import routes_roles
+from spoolwarden.setup_page import Refused, SetupPage, auth_gate
 
 START = "enterprise db start"  # the command that helps a stopped cluster of this machine
 
@@ -118,3 +120,25 @@ def test_verify_and_the_storage_row_name_no_start_for_a_refused_login(monkeypatc
     assert "refuses the Hub's login" in found and START not in way, (found, way)
     problem = storage._no_answer(StoreUnavailable(REFUSED_LOGIN, reason="OperationalError")).problems[0]
     assert "refuses the Hub's login" in problem.error and START not in problem.fix, problem
+
+
+@pytest.mark.parametrize("unanswered", [True, False])
+def test_the_setup_codes_refusal_carries_that_no_answer_came(unanswered):
+    state = SimpleNamespace(enterprise_on=True, enterprise_user=None, setup_code_db_unavailable=True,
+                            setup_code_db_unanswered=unanswered)
+    with pytest.raises(Refused) as caught:
+        asyncio.run(SetupPage.code_grant(SimpleNamespace(), SimpleNamespace(state=state)))
+    assert caught.value.extra.get("reason") == ("database_unreachable" if unanswered else None)
+
+
+@pytest.mark.parametrize("reason,carried", [("no_answer", "database_unreachable"), ("55P03", None)])
+def test_the_session_list_with_emergency_access_carries_that_no_answer_came(monkeypatch, reason, carried):
+    async def code_tx(*a, **k):
+        raise StoreUnavailable("away", reason=reason)
+
+    monkeypatch.setattr(break_glass, "is_active", lambda: True)
+    monkeypatch.setattr(routes_roles.demo, "is_on", lambda: False)
+    ctx = SimpleNamespace(page=SimpleNamespace(code_tx=code_tx))
+    with pytest.raises(Refused) as caught:
+        asyncio.run(routes_roles.sessions_list(ctx, SimpleNamespace(cookies={}), {}))
+    assert caught.value.extra.get("reason") == carried
