@@ -10,10 +10,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
+import com.thompsonfabco.spoolwarden.net.InventoryLabelSnapshot
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -105,5 +107,12 @@ class LabelScanTest {
         rule.onNodeWithText("The camera could not start, so the label can't be scanned.").assertExists()
         rule.onAllNodesWithText("Enter the address instead").assertCountEquals(0)
         rule.onAllNodesWithText("Try again").assertCountEquals(0)
+    }
+
+    @Test fun theScanResultOfASpoolWithoutAPlaceDoesNotEndInADot() {
+        fun facts(location: String?) = labelFacts(InventoryLabelSnapshot(JsonPrimitive(3), "Violet", "PETG", location))
+        assertEquals("3 · Violet · PETG · Rack 1", facts("Rack 1"))
+        assertEquals("3 · Violet · PETG", facts(""))
+        assertEquals("3 · Violet · PETG", facts(null))
     }
 }
