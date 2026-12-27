@@ -2475,7 +2475,7 @@ window.SW_TEXT = Object.freeze({
   "signin_admin_code": "Authenticator code (if the account has one)",
   "signin_admin_code_needed": "Enter the code from the administrator's authenticator app.",
   "signin_admin_wrong": "The Hub did not accept that administrator sign-in.",
-  "hub_admin_ip_denied": "This computer's address is not on the Hub's admin allow-list. Use a computer on the list, or clear the list on the Hub: sudo spoolwarden enterprise clear-allowlist.",
+  "hub_admin_ip_denied": "This computer's address is not on the Hub's admin allow-list. Use a computer on the list, or clear the list on the Hub: sudo spoolwarden enterprise clear-allowlist",
   "signin_admin_ip_denied": "This administrator may not sign in from this computer's address (the Hub's admin allow-list).",
   "signin_admin_not_admin": "Only an administrator of this Hub may allow this.",
   "signin_admin_unreachable": "The Hub did not answer. Try again in a moment.",
