@@ -149,7 +149,7 @@ def test_the_installers_own_status_names_a_dead_service(stopped, monkeypatch):
     monkeypatch.setattr(executor, "_guided", lambda: True)
     monkeypatch.setattr(executor, "_keep_service_spool_parent", lambda: None)
     seen = []
-    executor.finish({"modules": {}}, run=_shown_by(seen), pairing=False)
+    executor.finish({"modules": {"server": True}}, run=_shown_by(seen), pairing=False)
     assert seen and not any(r.key == "hub.busy" for r in seen), seen
     assert any(r.key.startswith("hub.service.") and r.state == status.FAIL and r.fix for r in seen), seen
     assert any(r.key == "hub.busy" for r in status.rows(live_key=False))    # and only for that one look

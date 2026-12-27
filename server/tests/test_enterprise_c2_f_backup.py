@@ -547,7 +547,7 @@ PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
                    "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
-                   "get_providers", "datastore_mode", "datastore_status", "moved_store"}
+                   "get_providers", "datastore_mode", "datastore_status", "moved_store", "status"}
 _VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
 BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
@@ -642,6 +642,7 @@ ATTRIBUTES = {
     "siem": {"audit_state", "notice_restore"},
     "socket": {"gethostname"},
     "stat": {"S_IMODE", "S_ISDIR", "S_ISREG"},
+    "status": {"as_found"},    # sets one environment variable for the status it runs; no file
     "sys": {"argv", "exit", "stderr"},
     "time": {"localtime", "strftime", "time"},
 }
