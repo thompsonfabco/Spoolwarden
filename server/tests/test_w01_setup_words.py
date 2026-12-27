@@ -83,7 +83,7 @@ def test_a_database_xml_made_for_a_refused_switch_on(monkeypatch, tmp_path, had,
 
 
 @pytest.mark.parametrize("stop, drop, words", [
-    (("a finished move", "datastore verify", False), True, "datastore verify"),
+    (("a finished move", "datastore verify", False), True, "the Hub is free again and goes on with its files"),
     (("a restore left", "restore --abandon", True), False, "goes on with its files until it next starts"),
 ])
 def test_the_switch_on_stop_says_what_the_next_start_does(monkeypatch, stop, drop, words):
@@ -93,3 +93,11 @@ def test_the_switch_on_stop_says_what_the_next_start_does(monkeypatch, stop, dro
         executor._refuse_over_a_restore(True)
     assert told.value.drop_new_database_xml is drop
     assert words in f"{told.value} {told.value.fix}"
+
+
+def test_a_cutover_row_stop_names_no_command_that_cannot_find_the_row(monkeypatch):
+    monkeypatch.setattr(situation, "switch_on_stop", lambda: ("a finished move", "datastore verify", False))
+    monkeypatch.setattr(modules, "save_enterprise", lambda on: None)
+    with pytest.raises(executor.ApplyError) as told:
+        executor._refuse_over_a_restore(True)
+    assert "sudo" not in told.value.fix  # its database.xml is removed, so verify would show a consistent HOME
