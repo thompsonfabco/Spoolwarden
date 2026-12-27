@@ -138,5 +138,5 @@ At no time are Spoolman and the new inventory both running.
 - Keep the pre-update backup: it is what the way back needs, and it is pruned after the days set with
   `sudo spoolwarden backup keep <days>`.
 - Port 7912 answers Moonraker, the printers' web pages and the tools you list under **Settings → Inventory → API
-  clients**. It is not a web page and not Spoolman: see [Klipper](klipper.md) and [Spoolman-compatible API](compatible-inventory-api.md).
+  clients**. A browser that opens it gets one short page with the way to the Hub. It is not Spoolman: see [Klipper](klipper.md) and [Spoolman-compatible API](compatible-inventory-api.md).
 - Turn automatic updates on again if you turned them off in step 1: `sudo spoolwarden features on updates`.

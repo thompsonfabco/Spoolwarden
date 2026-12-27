@@ -186,3 +186,16 @@ def test_migrated_moonraker_rollback_floor_only_applies_to_configured_listener(s
     assert "Moonraker compatibility listener" in pre.site(migrated, older=True, target="0.7.6")
     assert pre.site(native, older=True, target="0.7.6") is None
     assert pre.site(migrated, older=True, target="0.7.7") is None
+
+
+def test_going_back_keeps_sensor_observations_from_0_8_2_on(state):
+    from spoolwarden import telemetry
+    from spoolwarden.telemetry_history import TelemetryHistory
+
+    registry = telemetry.build_registry((telemetry.MetricSpec("environment.humidity", "%", 0, 100),))
+    TelemetryHistory(registry).record_observation("environment.humidity", "station:s1", 50, {"quality": "valid"},
+                                                  epoch="0" * 36, sequence=1)
+    for target in ("0.8.2", "0.8.3"):
+        assert pre.site({}, older=True, target=target) is None
+    for target in ("0.8.1", "0.7.7", None):
+        assert "sensor observations" in pre.site({}, older=True, target=target)

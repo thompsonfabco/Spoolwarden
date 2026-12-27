@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import threading
+import time
 import types
 
 import pytest
@@ -773,3 +774,29 @@ def test_enable_writes_the_policy_with_the_printer_edits_switch(listener, monkey
                    if a.kind == "install_file" and a.arg[0] == str(takeover.POLICY)]
         assert len(written) == 2 and all(("printer_edits" in w) is on for w in written)
         assert [w["armed"] for w in written] == [False, True]
+
+
+def test_a_name_that_does_not_answer_holds_one_request_and_a_new_address_is_seen(monkeypatch):
+    printer = types.SimpleNamespace(host="slow.example", ip="", port=7125, family="klipper", configured=True, name="Slow")
+    asked, answer, address = [], threading.Event(), ["192.168.1.50"]  # look-ups made; lets them end; what they find
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        asked.append(host)
+        answer.wait(20)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address[0], port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(takeover, "ROW_LOOKUP_WAIT_S", 0.3)
+    took = []  # seconds per request
+    for _ in range(5):
+        start = time.monotonic()
+        assert takeover.admitted_names({"a": printer}, ["192.168.1.50"]) == []
+        took.append(time.monotonic() - start)
+    assert asked == ["slow.example"] and sum(took[1:]) < 0.3, (asked, took)
+    answer.set()
+    takeover._looks[("slow.example", 7125)]["thread"].join(5)
+    assert takeover.admitted_names({"a": printer}, ["192.168.1.50"]) == ["Slow"]
+    address[0] = "192.168.1.51"
+    takeover._looks[("slow.example", 7125)]["at"] -= takeover.LOOKUP_KEEP_S
+    assert takeover.admitted_names({"a": printer}, ["192.168.1.51"]) == ["Slow"]
+    assert len(asked) == 2

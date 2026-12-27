@@ -64,10 +64,10 @@ Optional afterwards: Slicer Sync for Slicer presets in Bambu Studio ([Pair your 
 a scale and a tag reader ([Weigh Station](docs/user-guide.md#intake-station)), and a
 [Tag Reader](#tag-reader).
 
-Your spools are managed in the app, the web app and the Hub page. Port 7912 is not a web page: it is the
+Your spools are managed in the app, the web app and the Hub page. Port 7912 is the
 Klipper and Spoolman-compatible API port, which has no sign-in and answers only the Klipper printers you register and the
-clients you list, never the rest of the network. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
-what to do about a failing line.
+clients you list, never the rest of the network; a browser that opens it gets one short page with the way to the Hub. If
+something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says what to do about a failing line.
 
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself; turn its automatic
 updates off first (`sudo spoolwarden features off updates`):

@@ -61,6 +61,9 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ## Going back
 
+- Make a backup before you update: `sudo spoolwarden backup create`.
+- Going back is refused while a printer that is neither Bambu nor Klipper is registered.
+- Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
 - A Hub moved to PostgreSQL cannot go back to 0.8.2.
 - A Hub that was not moved goes back with `sudo spoolwarden update --rollback`. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
 - Deductions that wait for your answer are not shown after going back to 0.8.2, so those spools may show more filament than they hold; `update --rollback` names them first, and they come back when you update again.
