@@ -1088,8 +1088,9 @@ def waiting_rows() -> Iterator[Row]:
 
 def _port_printers(state: dict) -> str:
     """The names of the Klipper printers the listener's open port is for. "" when it is open to more than those (a listed
-    API client, an address that is no registered printer's) or for no printer, and when that cannot be told."""
-    if state["port_holder"] != "listener" or state.get("api_clients") or not state["clients"]:
+    API client, an address that is no registered printer's) or for no printer, and when that cannot be told (the API
+    client list not read included)."""
+    if state["port_holder"] != "listener" or state.get("api_clients") or state.get("api_unread") or not state["clients"]:
         return ""
     from . import moonraker_takeover
     from .bridge import registry

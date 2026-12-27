@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import stat
+import threading
+import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -475,6 +478,42 @@ def test_enterprise_port_row_is_fine_when_only_registered_printers_are_admitted(
         rows[name] = _rows(monkeypatch, tmp_path / name, enterprise=True, listener=listener)["printers.klipper-port-open"]
     assert rows["fine"].state == status.OK and rows["fine"].text == "Klipper compatibility port open for the printers: Voron, Ender"
     assert {name: row.state for name, row in rows.items() if name != "fine"} == dict.fromkeys(("client", "stranger", "no-printer"), status.FAIL)
+
+
+def test_the_port_row_warns_when_the_client_list_was_not_read_or_a_name_has_no_answer(env, monkeypatch, tmp_path):  # noqa: F811
+    from spoolwarden import moonraker_takeover
+    from spoolwarden.bridge import registry
+
+    hosts = {"a": "192.0.2.40", "b": "192.0.2.41"}      # the registered printers' hosts, changed per case
+    monkeypatch.setattr(registry, "peek", lambda: {pid: registry.Printer(serial=pid, name=pid, host=host, family="klipper",
+                                                                           configured=True) for pid, host in hosts.items()})
+    release = threading.Event()     # lets the hung look-ups end with the test
+    real = socket.getaddrinfo       # for the literal addresses
+
+    def lookup(host, *args, **kwargs):
+        if host.startswith("hung"):
+            release.wait(30)
+        if host.endswith(".example"):
+            raise socket.gaierror("no such name")
+        return real(host, *args, **kwargs)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(moonraker_takeover, "ROW_LOOKUP_WAIT_S", 0.5)
+
+    def row(name, listener=ON):
+        (tmp_path / name).mkdir()
+        return _rows(monkeypatch, tmp_path / name, enterprise=True, listener=listener)["printers.klipper-port-open"]
+
+    try:
+        assert row("fine").state == status.OK
+        assert row("unread", SimpleNamespace(**{**vars(ON), "api_unread": True})).state == status.FAIL
+        hosts["b"] = "gone.example"
+        assert row("unresolved").state == status.FAIL
+        hosts.update(a="hung-a.example", b="hung-b.example")
+        start = time.monotonic()
+        assert row("slow").state == status.FAIL
+        assert time.monotonic() - start < 10    # the look-ups would hold it for 30 s
+    finally:
+        release.set()
 
 
 def test_the_port_row_counts_listed_api_clients_and_shows_for_a_clients_only_hub(env, monkeypatch, tmp_path):  # noqa: F811
