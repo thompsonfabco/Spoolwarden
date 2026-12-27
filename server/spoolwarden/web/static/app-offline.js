@@ -117,6 +117,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     if (probing) return;
     probing = true;
     const stop = new AbortController(), cut = setTimeout(() => stop.abort(), 8000);
+    const began = performance.now();     // as in api(): this answer does not end a "database down" told after it was asked for
     try {
       const resp = await fetch(BASE + "/api/vendors", { credentials: "same-origin", cache: "no-store", signal: stop.signal });
       if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
@@ -128,7 +129,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
         let isLan = false; try { const d = await resp.clone().json(); isLan = !!(d && d.error === "home network only"); } catch {}
         if (isLan) { lanRefused = true; if (!down) hubDown(); else paintOffline(); later(); return; }
       }
-      lanRefused = false; dbRestored(); hubUp();
+      lanRefused = false; dbRestored(began); hubUp();
     } catch { lanRefused = false; if (down) later(); else hubDown(); }
     finally { clearTimeout(cut); probing = false; }
   }

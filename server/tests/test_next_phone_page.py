@@ -107,3 +107,31 @@ const during = downs; on["sw:restart"](); answer(502, false);
 console.log(JSON.stringify([during, downs]));
 """)
     assert out == [0, 1]
+
+
+def test_the_probes_own_late_good_answer_leaves_the_database_banner():
+    code = (_cut("web/static/app-offline.js", "  function dbUnavailable", "  const seen = new MutationObserver")
+            + _cut("web/static/app-offline.js", "  async function probe", "  function hubDown"))
+    out = _node(f"""
+let now = 0, down = false, dbDown = true, dbBanner = null, dbMessage = "", dbReason = "", dbSince = 0, probing = false, lanRefused = false;
+const performance = {{ now: () => ++now }}, hubUp = () => {{}}, paintDbDown = () => {{}}, later = () => {{}}, refreshPlace = () => {{}};
+const BASE = "", hubDown = () => {{}}, paintOffline = () => {{}};
+let during = () => dbUnavailable("m");      // another request is told "database down" while the probe's is on its way
+const fetch = async () => {{ during(); return {{ status: 200 }}; }};
+{code}
+probe().then(() => {{ const kept = dbDown; during = () => {{}}; return probe().then(() => console.log(JSON.stringify([kept, dbDown]))); }});
+""")
+    assert out == [True, False]
+
+
+def test_a_save_drops_an_earlier_weight_updated_and_a_preview_keeps_it():
+    code = _cut("web/static/app-spools-sheet.js", "  async function weightGo", "  return { weightForm, showWeight };")
+    out = _node(f"""
+let wWorking = false, wRev = 0, wKey = null, wShot = {{ rev: 0, value: 1 }};
+const actAns = {{ text: "Weight updated" }}, wAns = {{}}, wf = {{ _check: () => null, _control: {{}} }};
+const clear = (node) => {{ node.text = ""; }}, wLock = () => {{}}, num = () => 1, act = async () => {{}};      // the save is refused
+const SW = {{ t: (k) => k, fieldError: () => {{}} }};
+{code}
+weightGo(true).then(() => {{ const preview = actAns.text; return weightGo(false).then(() => console.log(JSON.stringify([preview, actAns.text]))); }});
+""")
+    assert out == ["Weight updated", ""]
