@@ -14,3 +14,10 @@ def test_the_guide_says_that_a_save_is_protected_in_postgresql():
     guide = _text("docs/user-guide.md")
     assert "so does every device while the Hub's data is in PostgreSQL" not in guide
     assert "While the Hub's data is in PostgreSQL, that address is protected too." in guide
+
+
+def test_the_next_release_notes_name_what_changes_without_being_asked():
+    notes = _text("release-notes/next.md")
+    assert "first turn Enterprise on for a Linux Hub that holds no data yet, it starts on PostgreSQL" in notes
+    assert "administrator address list also applies without multi-user login" in notes
+    assert "importers stay until 0.10.0" in notes
