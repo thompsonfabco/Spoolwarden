@@ -7,7 +7,7 @@ Exports (`export_csv`):
 - `activity` (`days`)
 - `printers` (omits address, serial, and access codes/API keys)
 - `lines`
-- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.9.0)
+- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.10.0)
 - the old name of that set stays accepted
 - `spoolman-filaments` (proxied from Spoolman's own CSV export)
 
@@ -57,7 +57,7 @@ EXPORT_SETS = frozenset({
     "printers",
     "lines",
     "inventory-spools",      # the spool export, new name (plan 1.2)
-    "spoolman-spools",       # the same export under its old name, accepted until 0.9.0
+    "spoolman-spools",       # the same export under its old name, accepted until 0.10.0
     "spoolman-filaments",
 })
 

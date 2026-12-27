@@ -11,6 +11,7 @@ import json
 import re
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fakes.claude_fake import FakeClaude
@@ -707,7 +708,7 @@ def test_pair_prints_the_qr_the_instruction_the_code_the_fingerprint_and_the_exp
     assert tail[0] == "Open the Spoolwarden app and scan this code, or type the pairing code."
     assert re.fullmatch(r"Pairing code: \d{3} \d{3}", tail[1])
     assert re.fullmatch(r"Hub address: https://\S+:\d+", tail[2])
-    assert tail[3] == "Certificate fingerprint (the phone asks for two groups of it):"
+    assert tail[3] == 'Certificate fingerprint, all on the phone ("It matches" / "It does not match"):'
     g = fingerprint_groups()
     assert tail[4] == "  " + " ".join(g[:8]) and tail[5] == "  " + " ".join(g[8:]) and len(g) == 16
     assert re.fullmatch(r"Expires at \d\d:\d\d \(in (10|9) min\)\.", tail[6])
@@ -1075,3 +1076,10 @@ def test_every_revised_by_ai_row_is_coloured(sm, capsys, monkeypatch):
 def test_pair_text_goes_with_slicer_sync_and_weigh_station(capsys, flag):
     rc, out, err = run(capsys, "pair", flag, "--text", "--no-wait")
     assert rc == 0 and err == "" and "fkit://pair" in out
+
+
+def test_the_pairing_page_names_the_buttons_the_phone_app_shows():
+    catalog = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text(encoding="utf-8"))
+    for key in ("devices_pair_fingerprint_phone", "cli_pair_fingerprint"):
+        assert "two groups" not in catalog[key]
+        assert all(f'"{catalog[b]}"' in catalog[key] for b in ("pair_fingerprint_matches", "pair_fingerprint_differs"))

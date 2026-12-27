@@ -588,7 +588,7 @@ def _task_registered() -> bool | None:
     if sys.platform != "win32":
         return None
     try:
-        r = subprocess.run(["schtasks", "/query", "/tn", TASK_NAME], capture_output=True,
+        r = subprocess.run([studio.system_exe("schtasks"), "/query", "/tn", TASK_NAME], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         return None
@@ -1036,7 +1036,7 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
                 for name, action in plan.items():
                     _out(f"{action}: {name}")
                 return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
-            destination = stage(dirs, target, files, row)
+            destination = stage(dirs, target, files, row, adapter.complete if adapter else None)
             _out(f"Validated export staged at {destination}. No live slicer presets were changed.")
             return 0
     except NativeFolderMissing as exc:
@@ -1446,7 +1446,7 @@ def _drop_schedule() -> None:
     release it had been rolled back to. Installing this release again puts it back."""
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
+            subprocess.run([studio.system_exe("schtasks"), "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     elif _linux():
         sc, where, units = _timer_places()

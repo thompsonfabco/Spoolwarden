@@ -117,7 +117,8 @@ def test_f052_on_a_host_with_systemd_creds_every_unit_loads_the_key_as_an_encryp
     assert apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     units = _dropins(kit)
     # every unit that reads or writes enterprise secrets (backup unit dumps PG as sw_backup and needs no master key)
-    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service"}
+    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
+                          "filament-kit-build.service"}
     for unit, text in units.items():
         assert text is not None, unit
         assert (f"LoadCredentialEncrypted=enterprise_master_key:{secrets_store.credential_path()}\n" in text
@@ -195,7 +196,6 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     no_secrets = {
         "spoolwarden-archive-expire.service": "removes old conversion archives (root): reads no secret",
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
-        "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
         "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "
                                                 "read-only; no master key needed",
         "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",

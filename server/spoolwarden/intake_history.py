@@ -816,6 +816,20 @@ def _changed_fields(rev: dict) -> set:
     return {c["field"] for c in rev.get("changes") or []}
 
 
+def _refuse_reused(sm, rec: dict, spool_ids: list) -> None:
+    """Before any write of a change or an undo: a number may belong to another spool by now."""
+    for s in spool_ids:
+        try:
+            spool = inventory_provider(sm).get_spool(s)
+        except InventoryError as e:
+            if e.status != 404:
+                raise
+            continue
+        if spool_reuse.other_than_saved(rec, spool):
+            raise HistoryError(409, "spool_changed", f"spool {s} is not the spool of this entry: its number was "
+                                                     "given to another spool since; nothing was changed")
+
+
 def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict | None = None,
           spool_ids: list | None = None, device: str | None = None) -> dict:
     """Write a change to the record's spools in Spoolman (see the module docstring) and add it as a revision. A change
@@ -852,6 +866,7 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
                     or any(isinstance(s, bool) or s not in targets for s in spool_ids)):
                 raise HistoryError(400, "bad_request", f"spool_ids must be some of {targets}")
             targets = [s for s in it["spool_ids"] if s in spool_ids]
+        _refuse_reused(sm, rec, targets)
         spools = {s: inventory_provider(sm).get_spool(s) for s in targets}
         fids = {((sp.get("filament") or {}).get("id")) for sp in spools.values()}
         if len(fids) != 1 or None in fids:
@@ -942,16 +957,7 @@ def undo(sm, rid: str, revision) -> dict:
         tare = "tare" in _changed_fields(rev)
         weights = rev.get("spool_weights") or {}
         targets = rev["spool_ids"]
-        for s in targets:                   # before any write: the number may belong to another spool by now
-            try:
-                spool = inventory_provider(sm).get_spool(s)
-            except InventoryError as e:
-                if e.status != 404:
-                    raise
-                continue
-            if spool_reuse.other_than_saved(rec, spool):
-                raise HistoryError(409, "spool_changed", f"spool {s} is not the spool of this entry: its number was "
-                                                         "given to another spool since; nothing was changed")
+        _refuse_reused(sm, rec, targets)
 
         def put_weight(patch: dict, s) -> dict:
             if tare and weights.get(str(s)) is not None:

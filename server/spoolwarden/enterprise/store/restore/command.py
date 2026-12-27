@@ -6,6 +6,7 @@ import contextlib
 import functools
 import logging
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -253,7 +254,7 @@ def _start_services(run: Callable[[list[str]], int], out) -> bool:
 def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[list[str]], int] | None, out) -> int:
     """`step` with the Hub's services stopped, and its lines printed. 0 when both it and the start afterwards worked."""
     run = run or policy.default_run
-    started = False
+    started, lost = False, []
     with audit_spool.restore_marked():
         try:
             still = dm.stop_units(dm.freeze_units(), conversion_freeze._systemctl, conversion_freeze._is_active)
@@ -262,6 +263,8 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
                               "changed.")
             for line in step() or ():
                 out(line)
+                if line.startswith(lost_key.CODES_LOST):
+                    lost.append(line)
         except _failures() as e:
             # said now, and again by `_reported` after the start's many lines, so that the reason is the last thing
             out(f"error: {_why(e)}")
@@ -272,6 +275,8 @@ def _with_services_stopped(step: Callable[[], list[str] | None], run: Callable[[
             if sys.exc_info()[0] is not None:
                 out("")
                 sys.stdout.flush()      # the reason goes to the error stream and must not overtake what is above
+    for line in lost:       # again after the start's many lines, so it is not buried
+        out(line)
     return 0 if started else 1
 
 
@@ -380,7 +385,7 @@ def _confirmed(manifest: DumpManifest, found: verifier.Manifest, *, yes: bool, l
                ask: Callable[[str], str], out, sign_in: list[str] | None = None,
                certificate: list[str] | tuple[str, ...] = (), disaster: bool = False,
                with_host_files: bool = False) -> bool:
-    out(f"Backup of {found.host or 'a Hub'} made {found.created} by Spoolwarden {found.kit}:\n"
+    out(f"{restore_flow.backup_line(found)}\n"
         f"{found.summary()['files']} files and the Enterprise database.")
     out("This replaces the database and the files of this Hub. The database from before is kept beside it.")
     if with_host_files:
@@ -478,7 +483,8 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 certificate = _certificate_lines() if new_machine and not with_host_files else []
                 if not _confirmed(manifest, found, yes=yes, lost=without_sealed_secrets, ask=ask, out=out,
                                   sign_in=sign_in, disaster=disaster,
-                                  certificate=([restore_flow.OLD_HUB_LINE, files.NEW_MACHINE_LINE, *certificate] if new_machine
+                                  certificate=([restore_flow.OLD_HUB_LINE if found.host else restore_flow.MAYBE_OLD_HUB_LINE,
+                                                files.NEW_MACHINE_LINE, *certificate] if new_machine
                                                else certificate),
                                   with_host_files=with_host_files):
                     out("Nothing changed.")
@@ -489,11 +495,23 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 if with_host_files:
                     call = functools.partial(call, with_host_files=True)
                 return _with_services_stopped(
-                    lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate,
-                             *_password_lines(opened_with)], run, out)
+                    lambda: [*_naming_file(functools.partial(call, connect, dump_file, manifest, work), zip_path),
+                             *sign_in, *certificate, *_password_lines(opened_with)], run, out)
 
     rc = _reported(action, out)
     return (None, other[0]) if other and rc == 0 else (rc, None)
+
+
+def _naming_file(call: Callable[[], list[str]], zip_path: Path) -> list[str]:
+    """`call()`; a refusal that names a command with FILE names this backup, unless it is the setup page's upload,
+    which is removed again."""
+    try:
+        return call()
+    except Refused as e:
+        said = str(e)
+        if " restore FILE " not in said or policy.JOB_UPLOAD.fullmatch(Path(zip_path).name):
+            raise
+        raise Refused(e.code, said.replace(" FILE ", f" {shlex.quote(str(zip_path))} ")) from None
 
 
 def _unfinished_restore() -> None:

@@ -1,10 +1,10 @@
 # Known limitations
 
-Applies to [Spoolwarden 0.8.2](../release-notes/v0.8.2.md).
+Applies to the [next release](../release-notes/next.md).
 
 ## Software limitations
 
-- **Sample data:** The first-run screen offers sample data, but demo mode is disabled in this release. Add a spool manually or [import an existing inventory](update-from-spoolman.md).
+- **Sample data:** Demo mode is disabled in this release, and the Hub page does not offer it. `spoolwarden status` still names `demo start` on an empty inventory; the command refuses. Add a spool manually or [import an existing inventory](update-from-spoolman.md).
 - **Klipper usage:** Moonraker's recorded deductions cannot be undone in the Hub. Correct the remaining weight in the inventory. See [Klipper printers](klipper.md).
 - **Spoolman migration:** Normal update rollback cannot reverse the migration. Going back requires 0.7.7 and the pre-update backup; changes made since that backup are lost. See [Going back to Spoolman](going-back-to-spoolman.md).
 - **Spoolman-compatible API:** Port 7912 implements a subset of the Spoolman API. Only registered printers and explicitly allowed clients can use it. See [supported API calls and permissions](compatible-inventory-api.md).

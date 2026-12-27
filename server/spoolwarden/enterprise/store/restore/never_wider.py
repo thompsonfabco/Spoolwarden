@@ -891,6 +891,11 @@ _EMPTY_LIVE_REFUSAL = (  # Instructions before a fresh restore replaces any data
     "choose the recovery mode explicitly. Verify this is the intended fresh Enterprise host, "
     "then run sudo spoolwarden enterprise db restore DUMP --disaster. Nothing was changed."
 )
+_EMPTY_LIVE_BOUND = (  # the same on a Hub on PostgreSQL, where `enterprise db restore` is refused
+    "the live Enterprise database has no users or service accounts, while the dump has some; "
+    "choose the recovery mode explicitly. Verify this is the intended fresh Enterprise host, "
+    "then run sudo spoolwarden restore FILE --disaster. Nothing was changed."
+)
 _EMPTY_LIVE_RESUMED = (  # Tell the operator how to end the prior attempt before a fresh restore.
     "the saved live state has no users or service accounts, while the dump has some; "
     "choose the recovery mode explicitly. Use --abandon first. If this is the intended fresh "

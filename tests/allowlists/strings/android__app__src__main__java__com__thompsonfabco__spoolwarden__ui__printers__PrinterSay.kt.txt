@@ -5,10 +5,12 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.k
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | cert_changed | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | deduction_uncertain | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | file_not_found | Hub identifier (printer state, job state, error code or field name), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | k- | the prefix of a Klipper job's id, never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | no_mapping | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | no_slice_info | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | not_configured | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | not_found | Hub identifier (printer state, job state, error code or field name), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | number_reused | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | other_spool | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | plate_not_found | Hub identifier (printer state, job state, error code or field name), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/printers/PrinterSay.kt | print_repeated | Hub identifier (printer state, job state, error code or field name), never shown

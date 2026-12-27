@@ -24,9 +24,10 @@ secrets and audit trail live in PostgreSQL (a dedicated local cluster by default
 
 ### Which database holds the current data?
 
-**Until you convert it, an Enterprise Hub uses split storage.** Enabling Enterprise adds PostgreSQL for the domains below.
-Inventory and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys separately. A PostgreSQL
-dump alone cannot recover the whole installation.
+**A Linux Hub that holds no data yet when you first turn Enterprise on starts on PostgreSQL** (`ENTERPRISE_PG`), with
+nothing to convert. **Any other Enterprise Hub uses split storage until you convert it:** Enterprise adds PostgreSQL for
+the domains below, and inventory and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys
+separately. On split storage, a PostgreSQL dump alone cannot recover the whole installation.
 
 Run `sudo spoolwarden status` on the Hub. The database mode row in Checks shows the mode and, when
 available, the record generation. It appears even with Enterprise turned off. Recording the current
@@ -317,7 +318,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 ### The master key and root MFA key
 
 - **Master key** encrypts configuration secrets (`policy.config_secret`: LDAP bind password, OIDC client secret, SAML SP key, webhook secret, CA bundle) and the ACME account key (`ops.acme_account`) using AES-256-GCM (`enc:v1:`). In file mode it lives at `/etc/filament-kit/enterprise/master.key` (`root:filament-kit` `0640`).
-- **Key credential mode.** Where systemd 250+ and `systemd-creds` are available, `features apply` moves the master key into `/etc/credstore.encrypted/spoolwarden-enterprise-master-key` (root-only, host-bound) and deletes `master.key`. Three units receive it via `30-enterprise-master-key.conf`: `filament-kit.service`, `filament-kit-setup@.service` and `filament-kit-setup-job@.service`. (`filament-kit-backup.service` does not read the master key.) While credential mode is active, `rotate-master-key` refuses to run. Inspect or switch modes with `sudo spoolwarden enterprise key-mode [auto|credential|file]`. Every mode change is audited. `SPOOLWARDEN_SECRETS_KEY` is also accepted from the environment (no shipped unit sets it).
+- **Key credential mode.** Where systemd 250+ and `systemd-creds` are available, `features apply` moves the master key into `/etc/credstore.encrypted/spoolwarden-enterprise-master-key` (root-only, host-bound) and deletes `master.key`. Four units receive it via `30-enterprise-master-key.conf`: `filament-kit.service`, `filament-kit-setup@.service`, `filament-kit-setup-job@.service` and `filament-kit-build.service`. (`filament-kit-backup.service` does not read the master key.) While credential mode is active, `rotate-master-key` refuses to run. Inspect or switch modes with `sudo spoolwarden enterprise key-mode [auto|credential|file]`. Every mode change is audited. `SPOOLWARDEN_SECRETS_KEY` is also accepted from the environment (no shipped unit sets it).
 - **Root MFA key** (`/etc/filament-kit/root-mfa/mfa.key`, root `0600`) encrypts TOTP seeds (`identity.credential_totp`, `enc:v2:` with per-row AAD). The Hub service never has access to this key or to `identity.credential_totp`.
 - **Web key.** `filament-kit-web.service` never gets the master key. The secrets it reads are sealed with a key derived from the master key, and the unit receives only that key as a systemd credential (in file mode from `/etc/filament-kit/enterprise/web.key`, `root` `0600`). A master-key change renews it and restarts the unit. It is in no backup.
 - **Keep a copy of the master key off the Hub** using `sudo spoolwarden enterprise key-export --out FILE` (see "Backup and restore"). Neither key is ever placed inside a backup archive.

@@ -421,7 +421,7 @@ def test_a_new_machine_confirmation_says_what_comes_back(monkeypatch, tmp_path):
             (command.restore_flow, "_take_job_password", lambda _path: None),
             (command.restore_flow, "_copy_in", lambda _source, target: target.write_bytes(b"x") and target),
             (command.bio, "is_encrypted", lambda _path: False),
-            (command.verifier, "verify", lambda _path, **_kw: _backup_found()),
+            (command.verifier, "verify", lambda _path, **_kw: SimpleNamespace(**{**vars(_backup_found()), "host": "oldbox"})),
             (command.verifier, "refusal", lambda _found: ""), (command, "_manifest", lambda _found: SimpleNamespace()),
             (command, "_require_open", lambda: None),
             (command.bio, "open_zip", lambda _path: contextlib.nullcontext()),

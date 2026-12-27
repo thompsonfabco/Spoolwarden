@@ -81,7 +81,7 @@ def test_the_cli_lists_the_type_and_that_an_idle_station_answers(capsys, station
     out = capsys.readouterr().out
     assert out.splitlines()[0].split() == ["NAME", "TYPE", "PAIRED", "LAST", "SEEN", "STATUS", "ID"]
     row = out.splitlines()[1]
-    assert "Weigh Station" in row and "(last intake)" in row and "answering" in row and "not answering" not in row
+    assert "Weigh Station" in row and "(last check-in)" in row and "answering" in row and "not answering" not in row
     assert cli.main(["devices", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)
     assert got[0]["type"] == "station" and got[0]["reachable"] is True

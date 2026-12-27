@@ -874,7 +874,10 @@ def rename_with_result(serial: str, name: str, *, actor=None, inventory_client=N
             if p.configured and (actor is not None or event_sink._actor.get() is not None):
                 event_sink.emit("printer.changed", {"type": "printer", "id": serial, "name": display_name(p)},
                                 {"family": p.family, "names": "name"}, actor=actor)
-        return RenameResult(previous, display_name(p), True)
+    if p.family == "klipper":       # outside the lock: it looks up names and calls the inventory
+        from .. import reused_usage
+        reused_usage.publish_rename(serial, previous)
+    return RenameResult(previous, display_name(p), True)
 
 
 def detected(serial: str, ip: str, model: str = "", name: str = "", keep_ip: bool = False) -> Printer:

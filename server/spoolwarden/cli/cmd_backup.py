@@ -322,9 +322,9 @@ COMMANDS: tuple[CommandSpec, ...] = (  # the `backup` commands this module regis
     ),
     CommandSpec(
         path=("restore",),
-        help="bring this machine to the state in a backup zip (root)",
+        help="bring this machine to the state in a backup file (root)",
         args=(
-            ArgSpec(("zip",), {"nargs": "?", "help": "the backup zip"}, group="what", group_required=True),
+            ArgSpec(("zip",), {"nargs": "?", "help": "the backup file: a zip, or a nightly .tar.gz"}, group="what", group_required=True),
             ArgSpec(("--uploaded",), {"action": "store_true", "help": "the zip the setup page received"}, group="what", group_required=True),
             ArgSpec(("--resume",), {"action": "store_true", "help": "finish an interrupted Enterprise database restore"}, group="what", group_required=True),
             ArgSpec(("--abandon",), {"action": "store_true", "help": "take an interrupted Enterprise database restore back"}, group="what", group_required=True),

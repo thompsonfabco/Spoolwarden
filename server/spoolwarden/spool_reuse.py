@@ -186,6 +186,15 @@ def _verify_usage():
             _cannot_read(f"the usage log of printer {key}", e)
 
 
+def reused_among(spools: list[dict]) -> set:
+    """The numbers among `spools` that `known_reused` says yes to, with one read of the records and logs."""
+    by_id = {s.get("id"): s for s in spools}
+    found = {n for rec in records() for item in rec.get("saved") or () for n in item.get("spool_ids", ())
+             if n in by_id and other_than_saved(rec, by_id[n])}
+    return found | {e["spool_id"] for e in usage_entries()
+                    if e.get("spool_id") in by_id and other_spool(e, by_id[e["spool_id"]])}
+
+
 def known_reused(spool: dict, *, strict: bool = False) -> bool:
     """Recently added or a usage log names this spool's number and means an earlier spool. `strict`
     (a label scan): moved_store.Unreachable when one of them is there and cannot be read; else a damaged one names

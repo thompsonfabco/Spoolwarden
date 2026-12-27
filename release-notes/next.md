@@ -15,6 +15,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **A purge of a Hub on PostgreSQL needs proof of a way back.** `sudo spoolwarden uninstall --purge` removes nothing until you name a current encrypted backup or export: see [Proof before a purge](../docs/enterprise.md#proof-before-a-purge).
 - **PC Sync: let a change of the Bambu Studio folder finish before going back to 0.8.2.** If PC Sync says the change is unfinished, run it once more. 0.8.2 does not know an unfinished change.
 - **For people on unstable builds only: a Hub held with Enterprise off is updated with the installer.** Unstable builds of 23 to 25 December could hold such a Hub ("a database restore may be unfinished") although nothing was wrong with it. Run `get.sh` or `install.sh` of this release: it ends the hold. `spoolwarden update` and the update page keep refusing, and `spoolwarden datastore verify` only repeats itself there. No stable release has this fault.
+- **A spool number that was used before, on a renamed printer.** If the spool's place still has the printer's name from before a rename made under 0.8.2 (also in a restored 0.8.2 backup), the printer's usage of it is refused: set the spool's place again.
 
 ## New
 
@@ -66,9 +67,10 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
 - After a return to 0.8.2 it takes no sensor reading while kept ones are dated ahead of the clock.
 - A Hub moved to PostgreSQL cannot go back to 0.8.2.
-- A Hub that was not moved goes back with `sudo spoolwarden update --rollback`. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
+- With Enterprise on: if you move the master key back into a file after going back to 0.8.2, first delete `30-enterprise-master-key.conf` from the preset build unit's drop-in folder under `/etc/systemd/system/` and run `sudo systemctl daemon-reload`, or preset builds no longer start.
+- A Hub that was not moved goes back with `sudo spoolwarden update --rollback`, as long as it still keeps the version it had before; the command says so if not. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
 - Deductions that wait for your answer are not shown after going back to 0.8.2, so those spools may show more filament than they hold; `update --rollback` names them first, and they come back when you update again.
-- With only Orca Slicer: after going back to 0.8.2, presets you deleted can come back with the next build. Changes you made in Orca Slicer can then be listed as updates: do not accept those, or your change is replaced.
+- With only Orca Slicer: after going back, 0.8.2 builds no new presets. If Bambu Studio presets were sent from that PC earlier, it does build: presets you deleted can then come back, and changes you made in Orca Slicer can be listed as updates. Do not accept those, or your change is replaced.
 
 See [Known limitations](../docs/known-gaps.md) for hardware and deployment coverage.
 

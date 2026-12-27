@@ -37,7 +37,7 @@ from starlette.routing import Route, WebSocketRoute
 from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, compat_record, create_empty,
                                  verify_snapshot)
 from . import (address_cli, config, datastore_mode, demo, hostlayout, http_body, hubport, inventory_api_clients,
-               inventory_meta, moonraker_takeover as takeover, moved_store, tags)
+               inventory_meta, moonraker_takeover as takeover, moved_store, reused_usage, tags)
 from .api.commit_unknown import TellUnconfirmed
 from .inventory import observations
 from .inventory.repository import StoreProvider
@@ -794,6 +794,13 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if found is None:
                 raise InventoryError("unknown setting", 404)
             return found
+        elif (operation == ["setting", "number_reuse"] and method == "POST" and not legacy
+                and not moonraker_only):      # the Hub's own note for the printers' port
+            def note(db):       # checked with the store open: an outage is answered as one, whatever was sent
+                if not (isinstance(body, dict) and set(body) == {"spools", "places", "printers"}):
+                    raise InventoryError("expected spools, places and printers", 422)
+                return inventory_meta.put_json(db, reused_usage.KNOWN, body)
+            return meta_call(note, write=True)
         elif operation == ["setting", "currency"] and method == "POST":
             value = body.get("value")
             if isinstance(value, str) and value.startswith('"'):
@@ -850,6 +857,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         # before the store is opened: these open their own connection, and a request holds one at a time
         if operation[0] in ("field", "setting") and len(operation) > 1:
             return meta_operation(operation, method, body)
+        if legacy and method == "PUT" and operation[2:] == ["use"] and _is_id(operation[1]):
+            refuse_reused(request, int(operation[1]), body)
         with _opened(store, method)() as repo:
             key = request.headers.get("idempotency-key")
             # record writes only: fields and settings are written through their own connection, outside this transaction
@@ -867,6 +876,25 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return repo.receipted(_printer_claim(request, operation, body),
                                       lambda: route(repo, request, body, operation, method))
             return route(repo, request, body, operation, method)
+
+    def refuse_reused(request, key, body):
+        """A printer's usage of a number another spool had before is refused (404: Moonraker then lets go of the
+        number) and kept for the Hub to show, unless the spool is placed on that printer."""
+        known = meta_call(lambda db: inventory_meta.get_setting(db, reused_usage.KNOWN), fallback=lambda: None)
+        known = json.loads(known["value"]) if known else None
+        if not known or str(key) not in known.get("spools", {}):
+            return
+        with _opened(store, "GET")() as repo:
+            spool = NativeInventory(repo).get_spool(key)
+        peer = request.client.host if request.client is not None else None
+        if not reused_usage.refuses(known, spool, peer):
+            return
+        meta_call(lambda db: inventory_meta.append_json(db, reused_usage.REFUSED,
+                                                        reused_usage.refusal(spool, peer, body), reused_usage.KEEP),
+                  write=True)
+        log.warning("Moonraker inventory usage refused: spool number %s was used by another spool before and is not "
+                    "placed on the printer at %s", key, peer)
+        raise InventoryError(f"No spool with ID {key} found.", 404)
 
     def route(repo, request, body, operation, method):
         """The routes on the records, for one request with its repository."""
@@ -1066,12 +1094,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             raise InventoryError(str(exc), 400) from None
         return meta_call(lambda db: inventory_meta.set_currency(db, value), write=True)
 
-    def client_dispatch(method, operation, query, body, usage_claim=None):
+    def client_dispatch(method, operation, query, body, usage_claim=None, reuse_check=None):
         """Serve a request of the full scope. Returns (answer, events); an event is (kind, type, record)."""
         first = operation[0]
         if first in ("field", "setting"):
             return client_meta(operation, method, body), []
         guard()
+        if reuse_check is not None:     # before the store is opened: it opens its own connections
+            reuse_check()
         with _opened(store, method)() as repo:
             inventory = NativeInventory(repo, compat=True)
             if first == "health":
@@ -1149,14 +1179,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     raise InventoryError(f"No {kind} with ID {key} found.", 404) from None
                 raise
 
-    def client_dispatch_admitted(method, operation, query, body, usage_claim=None):
+    def client_dispatch_admitted(method, operation, query, body, usage_claim=None, reuse_check=None):
         if method == "GET":
             return client_dispatch(method, operation, query, body)
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
-                return client_dispatch(method, operation, query, body, usage_claim)
+                return client_dispatch(method, operation, query, body, usage_claim, reuse_check)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
@@ -1201,13 +1231,16 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
                     body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
-            usage_claim = None
+            usage_claim = reuse_check = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
                     request.state.giving_back = False
                     return _printer_claim(request, operation, body)
+                # a registered printer that writes as a client is still a printer to the reused-number check
+                if getattr(request.state, "printer", False) and _is_id(operation[1]):
+                    reuse_check = functools.partial(refuse_reused, request, int(operation[1]), body)
             answer, events = await run_in_threadpool(client_dispatch_admitted, method, operation,
-                                                     dict(request.query_params), body, usage_claim)
+                                                     dict(request.query_params), body, usage_claim, reuse_check)
             if write:
                 log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
             await publish(events)
@@ -1233,6 +1266,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             method = "GET" if request.method == "HEAD" else request.method
             operation = request.path_params["operation"].strip("/").split("/")
             host = request.client.host if request.client is not None else None
+            request.state.printer = printer
             # A registered printer writes as a client only through an entry for its exact address (R6-S1): a network
             # entry that covers it gives reads.
             try:

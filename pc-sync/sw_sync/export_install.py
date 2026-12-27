@@ -77,7 +77,12 @@ def _verified_lineage(files, target):
     return files.lineage
 
 
-def stage(dirs, target, files, row):
+def _completed(files, complete):
+    """The files as this PC writes them: with what its own adapter adds to the Hub's, after they were verified."""
+    return files if complete is None else {name: complete(data) for name, data in files.items()}
+
+
+def stage(dirs, target, files, row, complete=None):
     """Stage in a fresh local directory; never overwrite existing exports."""
     if not isinstance(target, str) or not _KEY.fullmatch(target) or row["target"] != target:
         raise ValueError("invalid export target")
@@ -87,6 +92,7 @@ def stage(dirs, target, files, row):
     trace = _verified_lineage(files, target)
     if trace and trace["manifest_sha256"] != row["manifest_sha256"]:
         raise ValueError("stage manifest changed")
+    files = _completed(files, complete)
     base = dirs.base / "exports"
     store.win_long_path(base).mkdir(mode=0o700, exist_ok=True)
     if store.win_long_path(base).is_symlink():
@@ -119,6 +125,7 @@ class NativeAdapter:
     running: Callable[[], bool]  # native process detection
     validate: Callable[[str, bytes], None]  # native format and compatibility check
     name: str = "the slicer"  # what a refusal calls it while it is open
+    complete: Callable[[bytes], bytes] | None = None  # settings this PC adds to a downloaded preset
 
 
 def _read_native(path):
@@ -361,6 +368,7 @@ def install(adapter, files, state_dir, *, apply=False):
     trace = _verified_lineage(files, adapter.key)
     dest, state_dir, ledger, record = _receipt(adapter, state_dir)
     _files(files, adapter.format)
+    files = _completed(files, adapter.complete)
     if record.get("pending") is not None:
         raise ValueError("install receipt needs reconciliation")
     owned = record["owned"]

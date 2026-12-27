@@ -11,7 +11,7 @@ import stat
 import time
 from contextlib import ExitStack, closing
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 from .. import (backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, events, modules, output,
                 moved_store, safe_fs)
@@ -138,13 +138,20 @@ def _kit_units() -> list[str]:
     return sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
 
 
+def _installed(units: Iterable[str]) -> list[str]:
+    """Those of `units` this Hub has, so a stop does not name units that are not loaded; all of them where none is
+    found."""
+    here = {u for u in [*_kit_units(), *units] if bio.exists(Path("/etc/systemd/system", u))}
+    return [u for u in units if u in here] if here else list(units)
+
+
 def _stop_kit(run: Callable[[list[str]], int]) -> bool:
     """Stop every unit of every module; False when one of them is still running after the stop. A stop that names a
     unit this Hub does not have fails as well, so a failed stop is checked again with `is-active`, which answers 0
     only while one of the units is still active."""
     if _no_systemd():
         return True
-    units = _kit_units()
+    units = _installed(_kit_units())
     if run(["systemctl", "stop", *units]) == 0:
         return True
     return run(["systemctl", "is-active", "--quiet", *units]) != 0
@@ -478,8 +485,11 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
     bio.make_dirs(parent, 0o700)
     with bio.owned_scratch_dir(parent, _PRESENT_WORK) as work:
         copy = work / "copy"
-        # as a normal backup: without the password and the master key, which the restore itself keeps
-        bio.copy_as_is(folders, copy, skip=parent, secrets=(password_path(), _master_key_path()))
+        # as a normal backup: without the password and the master key, which the restore itself keeps, and without
+        # the web unit's key and the root helper's session seals
+        enterprise = config.paths().etc / "enterprise"
+        bio.copy_as_is(folders, copy, skip=parent, secrets=(
+            password_path(), _master_key_path(), enterprise / "web.key", enterprise / "session_seals.xml"))
         if not _present_data_damaged(copy, work):
             return None
         kept = parent / f"{_PRESENT_KEPT}{time.strftime('%Y%m%d-%H%M%S')}-{work.name[-4:]}"
@@ -490,22 +500,27 @@ def _keep_as_is(folders: list[Path]) -> Path | None:
 def _mount_refusal(folders: list[Path]) -> str:
     """Why a restore cannot start where a folder it replaces is a mount of its own, and the steps that work."""
     named = " and ".join(str(f) for f in folders)
-    unmount = " && ".join(f"sudo umount {f}" for f in reversed(folders))     # a mount inside another goes first
     from ..inventory_backends import NATIVE_UNIT
     units = sorted({*_kit_units(), NATIVE_UNIT})
     units = " ".join([u for u in units if bio.exists(Path("/etc/systemd/system", u))] or units)  # those this Hub has
+    owners = {f: bio.folder_owner_mode(f) for f in folders}    # None: a single file mounted on its own
+    files = [f for f in folders if owners[f] is None]
+    unmount = " && ".join(      # a file's content is carried over before its mount goes
+        f"sudo cp -p {f} {f}.mounted && sudo umount {f} && sudo mv {f}.mounted {f}" if f in files else f"sudo umount {f}"
+        for f in reversed(folders))
     made = " && ".join(  # the folder under the mount is root's: the new one is to be owned as the mounted one is
         f"sudo install -d -m {mode:o} -o {uid} -g {gid} {f}"
-        for f in folders for uid, gid, mode in [bio.folder_owner_mode(f)])
+        for f in folders if f not in files for uid, gid, mode in [owners[f]])
     return (
         f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder around it, "
         "which cannot be done with a mount at or inside it. Nothing was changed. Do this:"
         f"\n  1. Stop the Hub: sudo systemctl stop {units}"
-        f"\n  2. Unmount, and comment the line out in /etc/fstab: {unmount}"
-        f"\n  3. Make the plain folder with the owner and the rights it has now: {made}"
+        f"\n  2. Unmount: {unmount}\n     Then comment its line out in /etc/fstab: sudo nano /etc/fstab"
+        f"\n  3. " + (f"Make the plain folder with the owner and the rights it has now: {made}" if made
+                       else "Nothing to make: the file is in place") +
         "\n  4. Run this restore again"
         "\n  5. Stop the Hub again (step 1). Mount the disk somewhere else, move its old content aside and copy the "
-        "restored folder onto it: sudo cp -a FOLDER/. DISK/"
+        "restored folder onto it: sudo cp -a FOLDER/. DISK/" + (" (a single file: sudo cp -a FILE DISKFILE)" if files else "") +
         "\n  6. Put the line back in /etc/fstab, mount it, and start the Hub: sudo spoolwarden features apply"
     )
 
@@ -730,13 +745,35 @@ OLD_HUB_LINE = ("Switch the old Hub off now and leave it off: two Hubs would bot
                 "is written on the old one after its backup is lost.")
 
 
+def _other_name_line(m: Manifest, base_kept: bool) -> str:
+    """What a backup from another computer name means for the certificate and the pairing: said before the question
+    and again when the data is back."""
+    what = ("" if base_kept else "the Hub gets a new certificate. ")
+    pair = "Pair" if what else "pair"
+    return (f"The backup is from {m.host}, this machine is {host()}: {what}{pair} the phones and Slicer Sync again "
+            "(Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
+
+
+# said where the backup names no machine (an older release's nightly), so it may or may not be another Hub's
+MAYBE_OLD_HUB_LINE = ("This backup does not say which machine made it. If it came from another Hub, switch that Hub off and "
+                      "leave it off: two Hubs would both send work to the same printers, and what is written on the old one "
+                      "after its backup is lost.")
+
+
+def backup_line(m: Manifest) -> str:
+    """Who made the backup and when, as a confirmation says it."""
+    return (f"Backup made {m.created} (machine: {m.host or 'not recorded'}, "
+            f"Spoolwarden version: {m.kit or 'not recorded'}):") if not (m.host and m.kit) else (
+            f"Backup of {m.host} made {m.created} by Spoolwarden {m.kit}:")
+
+
 def _confirm_restore_prompt(
     m: Manifest, opened_with: str | None, *, with_host_files: bool, yes: bool, ask: Callable[[str], str], out,
 ) -> tuple[bool, bool, bool]:
     s = m.summary()
     titles = [modules.MODULES[n].title for n in m.modules if n in modules.MODULES]
     out(
-        f"Backup of {m.host or 'a Hub'} made {m.created} by Spoolwarden {m.kit}:\n{s['files']} files"
+        f"{backup_line(m)}\n{s['files']} files"
         + (" and the native inventory database" if m.native_inventory else " and the Spoolman database" if m.spoolman else "")
         + f". Features: {', '.join(titles) or 'none'}."
     )
@@ -759,7 +796,9 @@ def _confirm_restore_prompt(
     else:
         out("The Hub restarts, and afterwards the setup code is the one from the backup.")
     if other_host:
-        out(OLD_HUB_LINE)
+        out(_other_name_line(m, base_kept))
+    if other_host or not m.host:
+        out(OLD_HUB_LINE if m.host else MAYBE_OLD_HUB_LINE)
     if not yes:
         try:
             said = ask("Type restore to go on: ")
@@ -994,7 +1033,7 @@ def _finish_enterprise_and_services(
                 for u in modules.MODULES[n].units if "@" not in u
             })
             if hub_stop_units:
-                run(["systemctl", "stop", *hub_stop_units])
+                run(["systemctl", "stop", *_installed(hub_stop_units)])
         try:
             restored = bio.enterprise_restore(ent_dump)
         except Exception as e:  # noqa: BLE001
@@ -1028,6 +1067,11 @@ def _finish_enterprise_and_services(
         })
         if services:
             run(["systemctl", "try-restart", *services])
+        builds = [u for u in services if u.endswith("-build.service")]    # the preset build's (hostlayout.BUILD_UNIT)
+        if ent_dump is not None and builds:
+            # the apply above started a preset build, and the stop for the database restore ended it: build again
+            run(["systemctl", "reset-failed", *builds])
+            run(["systemctl", "start", "--no-block", *builds])
     return True
 
 
@@ -1136,7 +1180,7 @@ def restore(
         if (m.native_inventory or current_bridge) and not _no_systemd():
             from ..inventory_backends import NATIVE_UNIT
             # A new machine has no such unit yet and the stop fails: only a unit that still runs cancels.
-            if (run(["systemctl", "stop", NATIVE_UNIT]) != 0
+            if (_installed([NATIVE_UNIT]) and run(["systemctl", "stop", NATIVE_UNIT]) != 0
                     and run(["systemctl", "is-active", "--quiet", NATIVE_UNIT]) == 0):
                 out("Could not stop the native inventory service. Restore was cancelled.")
                 return 1
@@ -1210,12 +1254,11 @@ def restore(
                 write_password(opened_with)
             except (OSError, ValueError) as e:
                 log.warning("restore: could not save backup password (%s)", e)
-        if other_host and base_kept:
-            out(f"The backup is from {m.host}, this machine is {host()}: pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
-        elif other_host:
+        if other_host and not base_kept:
             for n in ("cert.pem", "key.pem"):
                 bio.unlink(config.paths().etc / n)
-            out(f"The backup is from {m.host}, this machine is {host()}: the Hub gets a new certificate. Pair the phones and Slicer Sync again (Devices on the Hub page). Tag Readers set up for this Hub must be set up again.")
+        if other_host:
+            out(_other_name_line(m, base_kept))
         out("The data is back. Setting up the features it names (this installs their packages and may take a while)...")
         step("Starting the services")
         rc = _apply(run)
@@ -1283,6 +1326,8 @@ def restore(
             return 1
         if shown != 0:
             out("Some rows above need a look; they are not part of the restore.")
+        if other_host and config.load().get("server_name") == m.host:
+            out(f"The Hub keeps the backup's display name, {m.host}; this machine is {host()}.")
         out("Restored. The Hub is back.")
         return 0
 

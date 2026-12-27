@@ -1160,7 +1160,8 @@ Sync keep working without pairing again.
 
 **When what is on the machine is damaged.** If no backup of it can be made because a database is damaged or missing,
 the restore copies the present folders as they are into a folder named `present-data-<date>-...` among the backups
-(readable by root only; without the backup password and the enterprise master key), says where it is, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
+(readable by root only; as in a normal backup, without the backup password, the enterprise master key, the web
+key and the session seals), says where it is, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
 is full or a database is reached through a link. Remove the folder once you no longer need it.
 
 **A data folder that is a disk or bind mount of its own, or has one inside it** (the Hub's data on a second disk,
