@@ -308,7 +308,7 @@ async function loadPluginTabs() {
     }
   } catch (e) {
     // an unreachable Hub is already said by the top bar; any other failure leaves the plugin tabs out, which the page now says
-    if (!(e && (e.unreachable || SIGN_IN_FIRST.includes(e.data?.error)))) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
+    if (!(e && (e.unreachable || SIGN_IN_FIRST.includes(e.message)))) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
   }
 }
 
