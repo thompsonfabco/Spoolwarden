@@ -104,17 +104,20 @@ def _same_nozzle(a, b) -> bool:
 
 def _orca_printers(model: str, nozzle: str, printer_name: str | None) -> set[str]:
     """Orca printer names a Klipper printer's rows can carry: the klipper_hardware.xml model's `<orca>` name for
-    this nozzle, and every config `slicer_printers` entry that is that printer (by its name or label) or lists that
-    Orca name among its compatible printers (a row's `printer` is the entry's name)."""
+    this nozzle, and every config `slicer_printers` entry that is that printer (by its name or label, or by any of
+    the model's `<orca>` names: one entry carries all its nozzles, as the user guide writes it) or lists this
+    nozzle's Orca name among its compatible printers (a row's `printer` is the entry's name)."""
     from .. import config
     from ..bridge.klipper import hardware as kh
-    xml = {o.printer for o in kh.load().model(model).orca if _same_nozzle(o.nozzle, nozzle)}
+    orca = kh.load().model(model).orca
+    xml = {o.printer for o in orca if _same_nozzle(o.nozzle, nozzle)}
     names = set(xml)
+    own = {o.printer for o in orca}       # the model's Orca names, whatever the nozzle
     for e in (config.load().get("slicer_printers") or []):
         if not isinstance(e, dict) or not isinstance(e.get("name"), str):
             continue
         compat = e.get("compatible_printers") if isinstance(e.get("compatible_printers"), dict) else {}
-        if (printer_name and printer_name in (e.get("name"), e.get("label"))) or \
+        if (printer_name and printer_name in (e.get("name"), e.get("label"))) or e["name"] in own or \
                 any(_same_nozzle(k, nozzle) and v in xml for k, v in compat.items()):
             names.add(e["name"])
     return names

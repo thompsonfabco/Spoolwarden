@@ -100,3 +100,16 @@ def test_orca_row_missing_temps_refused(built):
 def test_generic_model_has_no_orca_printer(built):
     _add_rows(built, [_row()])
     assert profiles.preset_for(SUNLU[0], "generic", 0.4, family="klipper", printer_name="Voron") is None
+
+
+@pytest.mark.parametrize("nozzle", ["0.6", "1.0"])
+def test_the_user_guides_entry_is_found_for_every_nozzle(built, nozzle):
+    # the guide's slicer_printers entry: one name for all nozzles, and the printer registered under another name
+    cfg = config.load()
+    cfg["slicer_printers"] = [{"name": "Sovol SV08 MAX", "slicer": "orca", "nozzles": ["0.4", "0.6", "1.0"],
+                               "label": "SV08 MAX"}]
+    config.save(cfg)
+    name = f"X @SV08 MAX {nozzle}"
+    _add_rows(built, [_row(nozzle=nozzle, name=name)])
+    got = profiles.preset_for(SUNLU[0], "SOVOL-SV08-MAX", float(nozzle), family="klipper", printer_name="SimMax")
+    assert got is not None and got.name == name
