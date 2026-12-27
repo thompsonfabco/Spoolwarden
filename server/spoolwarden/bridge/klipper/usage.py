@@ -507,9 +507,9 @@ def _catch_up(pid: str, client, ended: tuple | None = None, known=None) -> bool 
         return False
     ids = [str(j.get("job_id") or "") for j in jobs]
     read = len(jobs)
-    known = mark or start       # the job to find again: by its number and, where both are known, its start time
-    at = next((i for i, j in enumerate(jobs) if ids[i] == str(known.get("job"))
-               and not _restarted(known.get("started"), _num(j.get("start_time")))), None)
+    sought = mark or start      # the job to find again: by its number and, where both are known, its start time
+    at = next((i for i, j in enumerate(jobs) if ids[i] == str(sought.get("job"))
+               and not _restarted(sought.get("started"), _num(j.get("start_time")))), None)
     if mark and at == 0:
         jobs, ids = jobs[1:], ids[1:]
     elif not mark and at is not None:

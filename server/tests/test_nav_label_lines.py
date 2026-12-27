@@ -425,6 +425,7 @@ export default async function run(page) {
     page.log({ look, broken: await page.eval(`(() => {
       const out = [];
       for (const cell of document.querySelectorAll(".coll--printers .coll__head .coll__cell")) {
+        if (cell.getBoundingClientRect().width < 8) continue;      // hidden from sight: the stacked layout's headers
         const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
         for (let node; (node = walker.nextNode());) {
           if (node.parentElement.closest(".sr")) continue;
