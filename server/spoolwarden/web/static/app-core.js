@@ -160,7 +160,8 @@ export function says(e, o = {}) {
   else if (e.status === 403 && (e.error === "home network only" || e.data?.error === "home network only")) text = SW.t("common_offline_text");
   else if (unconfirmed(e)) text = SW.unconfirmedText(e);
   else if (e.status === 500) text = SW.t("shell_error_internal");
-  else text = e.text("") || SW.t("shell_error_status", { status: e.status });
+  // a refusal that brings a sentence is said by the sentence, without the request in front of it
+  else text = e.text("").replace(/^spoolman [A-Z]+ \S+ -> \d+: (?=\S)/, "") || SW.t("shell_error_status", { status: e.status });
   return o.kept && e instanceof SW.HubError && e.status === 502 ? `${text} ${SW.t("add_read_kept")}` : text;
 }
 

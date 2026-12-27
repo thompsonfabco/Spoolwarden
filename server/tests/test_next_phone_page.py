@@ -34,6 +34,18 @@ console.log(JSON.stringify([pick("#10"), pick("10"), pick("")]));
     assert out == [[10], [10, 100], [10, 100]]
 
 
+def test_a_refusal_with_a_sentence_is_said_without_the_request():
+    code = _cut(CORE, "export function says", "export function ssoErrorNotice")
+    out = _node(f"""
+class HubError extends Error {{ constructor(status, m) {{ super(m); this.status = status; }} text() {{ return this.message; }} }}
+const SW = {{ HubError, t: (k) => k }}, unconfirmed = () => false;
+{code}
+console.log(JSON.stringify([says(new HubError(502, "spoolman PATCH spool/1 -> 500: The change may be saved.")),
+  says(new HubError(502, "spoolman PATCH spool/1 -> 503"))]));
+""")
+    assert out == ["The change may be saved.", "spoolman PATCH spool/1 -> 503"]
+
+
 def test_a_late_good_answer_leaves_the_database_banner():
     code = _cut("web/static/app-offline.js", "  function dbUnavailable", "  const seen = new MutationObserver")
     out = _node(f"""
