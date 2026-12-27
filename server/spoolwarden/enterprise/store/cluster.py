@@ -882,9 +882,15 @@ def _psql(database: str, sql: str, port: int, socket_dir: Path | str, run: Calla
 def closed_databases(port: int, *, socket_dir: Path | str = SOCKET_DIR,
                      run: Callable[..., Any] | None = None) -> list[str]:
     """The cluster's databases, templates aside, that take no connections."""
+    return [name for name, opens in databases(port, socket_dir=socket_dir, run=run).items() if not opens]
+
+
+def databases(port: int, *, socket_dir: Path | str = SOCKET_DIR,
+              run: Callable[..., Any] | None = None) -> dict[str, bool]:
+    """The cluster's databases, templates aside, each with whether it takes connections."""
     rows = _psql("postgres", "SELECT datallowconn, datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n",
                  port, socket_dir, run)
-    return [name for opens, _, name in (row.partition("|") for row in rows.splitlines()) if name and opens != "t"]
+    return {name: opens == "t" for opens, _, name in (row.partition("|") for row in rows.splitlines()) if name}
 
 
 def set_connections_allowed(port: int, databases: list[str], allowed: bool, *, socket_dir: Path | str = SOCKET_DIR,

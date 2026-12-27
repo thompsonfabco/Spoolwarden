@@ -301,3 +301,18 @@ def test_a_closed_database_is_open_for_pg_upgradecluster_and_closed_again(upgrad
     with contextlib.suppress(admin_ops.AdminOpError):
         upgrade.run()
     assert during == [False] and closed == [True]
+
+
+def test_the_kept_copy_a_killed_upgrade_left_open_is_closed_after_the_next_one(upgrade):
+    kept = 'psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS false;'
+    ran = upgrade.command
+
+    def command(cmd, **kw):
+        res = ran(cmd, **kw)
+        if "datallowconn" in upgrade.steps[-1]:
+            res.stdout = "t|postgres\nt|spoolwarden\nt|spoolwarden_before_restore\n"
+        return res
+
+    upgrade.command = command
+    upgrade.run()
+    assert kept in upgrade.steps[upgrade.at("pg_upgradecluster"):]

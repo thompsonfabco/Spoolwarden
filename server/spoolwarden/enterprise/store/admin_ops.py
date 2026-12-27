@@ -664,10 +664,11 @@ def _carry_install_marker(old_major: int, new_major: int) -> None:
 
 
 @contextlib.contextmanager
-def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[str], None]) -> Any:
+def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[str], None], kept: str) -> Any:
     """For pg_upgradecluster: the old cluster has PostgreSQL's own right on pg_logical_emit_message while it is dumped.
     Taken again when the command fails; on the new cluster bootstrap.sql takes it. A database closed to connections
-    (a restore's kept copy) makes the command refuse, so each is open while it runs and closed again after it."""
+    (a restore's kept copy) makes the command refuse, so each is open while it runs and closed again after it.
+    `kept` is closed after a success even when it was found open: a killed upgrade leaves it so."""
     from . import cluster
 
     given: list[str] = []      # the databases that got the right here; only these lose it again
@@ -698,6 +699,8 @@ def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[
                 "run: sudo spoolwarden modules apply")
         raise
     try:    # the upgraded cluster took the old one's port
+        if kept not in opened and cluster.databases(info.port, socket_dir=info.socket_dir, run=run_fn).get(kept):
+            opened.append(kept)
         close()
     except (OSError, subprocess.SubprocessError) as exc:
         say(f"could not close to connections again: {', '.join(opened)} ({exc})")
@@ -931,7 +934,8 @@ def db_upgrade(
             # Step 3: Run `pg_upgradecluster -v <new> <old> spoolwarden`.
             log_say(f"Running pg_upgradecluster -v {new_major} {old_major} {cluster_name}...")
             cmd = ["pg_upgradecluster", "-v", str(new_major), str(old_major), cluster_name]
-            with _old_cluster_dumpable(info, run_fn, log_say):
+            live = record.database_name if record else (cfg or {}).get("dbname")
+            with _old_cluster_dumpable(info, run_fn, log_say, f"{live or 'spoolwarden'}_before_restore"):
                 res = run_fn(cmd, capture_output=True, text=True, check=False, timeout=1800)
                 if getattr(res, "returncode", 1) != 0:
                     err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
