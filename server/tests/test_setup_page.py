@@ -7,6 +7,7 @@ CLI's, one audit line per change without the value, the root helper's own checks
 closing line at a terminal and without one."""
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from spoolwarden import (api, apply, cli, config, modules, pairing, reader_token
 import shutil
 from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
 from spoolwarden import hostlayout
+from spoolwarden.api.commit_unknown import TellUnconfirmed
 from spoolwarden.bridge import registry
 from spoolwarden.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
 from spoolwarden.inventory_client import InventoryClient
@@ -1485,6 +1487,12 @@ def test_a_dropped_read_never_says_a_change_was_not_confirmed(tmp_path):
 
         thread = threading.Thread(target=drop)
         thread.start()
-        reply = setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"})
+        replies = []
+
+        async def page(scope, receive, send):       # a read of the page: its code check is what the socket dropped
+            replies.append(setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"}))
+
+        asyncio.run(TellUnconfirmed(page)({"type": "http", "method": "GET"}, None, None))
         thread.join()
+    reply = replies[0]
     assert reply["status"] == 503 and "confirm" not in reply["error"] and "try again" in reply["error"]
