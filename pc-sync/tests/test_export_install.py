@@ -76,7 +76,7 @@ def test_the_first_layer_gets_the_temperatures_too(tmp_path, slicer):
     assert (live / name).read_bytes() == hub + first
     assert install(adapter, {name: hub}, state, apply=True) == {name: "unchanged"}
     assert install(adapter, {name: hub + first}, state, apply=True) == {name: "unchanged"}   # nothing twice
-    row = {"target": slicer, "format": "ini", "files": 1, "manifest_sha256": "0" * 64}
+    row = {"target": slicer, "format": "ini", "schema_version": 1, "files": 1, "manifest_sha256": "0" * 64}
     staged = stage(store.AppDirs(tmp_path), slicer, {name: hub}, row, adapter.complete)
     assert (staged / name).read_bytes() == hub + first
 
