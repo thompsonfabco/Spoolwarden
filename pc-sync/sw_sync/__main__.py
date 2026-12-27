@@ -588,7 +588,7 @@ def _task_registered() -> bool | None:
     if sys.platform != "win32":
         return None
     try:
-        r = subprocess.run(["schtasks", "/query", "/tn", TASK_NAME], capture_output=True,
+        r = subprocess.run([studio.system_exe("schtasks"), "/query", "/tn", TASK_NAME], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         return None
@@ -1446,7 +1446,7 @@ def _drop_schedule() -> None:
     release it had been rolled back to. Installing this release again puts it back."""
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
+            subprocess.run([studio.system_exe("schtasks"), "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     elif _linux():
         sc, where, units = _timer_places()

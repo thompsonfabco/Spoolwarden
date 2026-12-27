@@ -113,6 +113,29 @@ def test_a_failed_tasklist_counts_as_running(monkeypatch):
     assert studio.running() is True
 
 
+def test_windows_programs_start_by_their_full_path(monkeypatch):
+    """A tasklist.exe in the program's folder or in the current one must not run instead of Windows' own."""
+    from types import SimpleNamespace
+
+    from sw_sync import __main__ as cli
+
+    def system_directory(buffer, size):
+        buffer.value = "C:\\Windows\\System32"
+    kernel32 = SimpleNamespace(GetSystemDirectoryW=system_directory)
+    monkeypatch.setattr(studio.ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    started = []
+
+    def run(args, **kwargs):
+        started.append(args[0])
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+    monkeypatch.setattr(studio.subprocess, "run", run)
+    studio.running()
+    cli._task_registered()
+    cli._drop_schedule()
+    assert started == ["C:\\Windows\\System32\\tasklist.exe"] + ["C:\\Windows\\System32\\schtasks.exe"] * 2
+
+
 def test_running_false_when_not_windows_or_linux(monkeypatch):
     monkeypatch.setattr(studio.sys, "platform", "darwin")      # Linux reads /proc: test_linux_running
     assert studio.running() is False
