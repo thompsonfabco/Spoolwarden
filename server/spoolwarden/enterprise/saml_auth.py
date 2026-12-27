@@ -288,7 +288,7 @@ def _record_request_id(req_id: str, now: float, client: str = "") -> None:
         raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes") from exc
 
 
-def _consume_request_id(req_id: str, now: float) -> bool:
+def _consume_request_id(req_id: str) -> bool:
     if not req_id:
         return False
     from .store import get as get_store
@@ -298,11 +298,8 @@ def _consume_request_id(req_id: str, now: float) -> bool:
     if st.write is None:
         return False
     with st.write.task("signin") as tx:
-        row = federation_repo.saml_request_take(tx, req_id)
-    if row is None:
-        return False
-    now_dt = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc)
-    return row.expires_at > now_dt
+        row = federation_repo.saml_request_take(tx, req_id)     # gives no expired row, on the database's clock
+    return row is not None
 
 
 def _record_assertion_id(assertion_id: str, expires_at: float, now: float) -> None:
@@ -796,7 +793,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         resp_irt = signed_el.attrib.get("InResponseTo", "").strip()
         if resp_irt and resp_irt != sc_irt:
             raise SamlError("SAML SubjectConfirmationData InResponseTo mismatch")
-    if not _consume_request_id(sc_irt, now):
+    if not _consume_request_id(sc_irt):
         raise SamlError("Invalid, expired, or replayed SAML InResponseTo")
 
     conditions = assertion.find(f"{{{SAML_NS}}}Conditions")

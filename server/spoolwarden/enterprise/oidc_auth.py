@@ -479,7 +479,7 @@ def _store_flow(
         raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes") from exc
 
 
-def _pop_flow(state: str, now: float | None = None) -> dict | None:
+def _pop_flow(state: str) -> dict | None:
     if not state:
         return None
     from .store import get as get_store
@@ -489,15 +489,8 @@ def _pop_flow(state: str, now: float | None = None) -> dict | None:
     if st.write is None:
         return None
     with st.write.task("signin") as tx:
-        row = federation_repo.oidc_flow_take(tx, _state_hash(state))
+        row = federation_repo.oidc_flow_take(tx, _state_hash(state))     # gives no expired row, on the database's clock
     if row is None:
-        return None
-    check_now = (
-        dt.datetime.fromtimestamp(now, tz=dt.timezone.utc)
-        if now is not None
-        else dt.datetime.now(dt.timezone.utc)
-    )
-    if row.expires_at <= check_now:
         return None
     return {
         "nonce": row.nonce,
@@ -785,7 +778,7 @@ def exchange_and_verify(
         raise OidcError("OIDC client_id is not configured")
 
     now = time.time()
-    flow = _pop_flow(state, now)
+    flow = _pop_flow(state)
     if flow is None:
         raise OidcError("Invalid or expired OIDC state")
     flow_ref = flow.get("pending_ref")

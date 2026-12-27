@@ -408,7 +408,6 @@ def _admin_refusal(
     key: str,
     client: str,
     pol: dict,
-    now: dt.datetime,
     lock_max: int,
     *,
     device: str = "",
@@ -433,7 +432,7 @@ def _admin_refusal(
     )
     for tier_key, _threshold in tiers:
         until = lockout_repo.marker_live(wtx, "delay:" + tier_key)
-        if until is not None and until > now:
+        if until is not None and until > (now := lockout_repo.db_now(wtx)):
             return max(1, int(math.ceil((until - now).total_seconds())))
     if count_account and not (known_here or net_known) and not known_lane:
         if lockout_repo.attempt_count(wtx, account_key, ADMIN_ACCOUNT_WINDOW_S) >= ADMIN_ACCOUNT_MAX_FAILS:
@@ -495,7 +494,6 @@ def reserve_attempt(
                 return (), tarpit, False
             return (res.reservation,), tarpit, False
 
-        now = _now_utc()
         tiers, known_here, net_known, known_lane = _admin_backoff_tiers(
             wtx,
             key,
@@ -512,7 +510,7 @@ def reserve_attempt(
         worst_recent = 0
         for tier_key, tier_threshold in tiers:
             until = lockout_repo.marker_live(wtx, "delay:" + tier_key)
-            if until is not None and until > now:
+            if until is not None and until > (now := lockout_repo.db_now(wtx)):
                 for prev in taken:
                     lockout_repo.attempt_refund(wtx, prev, clear_key=False)
                 wait_s = max(1, int(math.ceil((until - now).total_seconds())))
@@ -541,7 +539,7 @@ def reserve_attempt(
         for tier_key, tier_threshold, res in reserved_tiers:
             if res.recent >= tier_threshold:
                 delay_s = min(ADMIN_MAX_DELAY_S, 2 * (2 ** min(16, res.recent - tier_threshold)))
-                lockout_repo.marker_set(wtx, "delay:" + tier_key, now + dt.timedelta(seconds=delay_s))
+                lockout_repo.marker_set(wtx, "delay:" + tier_key, lockout_repo.db_now(wtx) + dt.timedelta(seconds=delay_s))
             if tier_key == _known_lane_key(account_key) and res.recent == ADMIN_KNOWN_LANE_CEILING:
                 ceiling_hit = True
 
@@ -714,7 +712,6 @@ def login_precheck(
 
     pol = policy if policy is not None else load_policy(tx=tx)
     lock_max, lock_window = _lock_limits(pol)
-    now = _now_utc()
     clean_name = fold_username(name)
 
     def _run(wtx: Any) -> tuple[bool, str]:
@@ -731,14 +728,14 @@ def login_precheck(
                 if lockout_repo.attempt_count(wtx, lockout_key_for_account(user_id), lock_window) >= lock_max:
                     refuse = True
             elif client:
-                if _admin_refusal(wtx, user_id, client, pol, now, lock_max, device=device) is not None:
+                if _admin_refusal(wtx, user_id, client, pol, lock_max, device=device) is not None:
                     refuse = True
         elif clean_name:
             name_key = lockout_key_for_name(clean_name)
             if lockout_repo.attempt_count(wtx, name_key, lock_window) >= lock_max:
                 refuse = True
             elif client and _admin_refusal(
-                wtx, name_key, client, pol, now, lock_max, device=device, count_account=False
+                wtx, name_key, client, pol, lock_max, device=device, count_account=False
             ) is not None:
                 refuse = True
         return refuse, lane

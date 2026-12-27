@@ -174,7 +174,7 @@ def test_build_auth_url_pkce_s256_and_single_use_pg_flow(pg_store):
     assert qs["nonce"] == [meta["nonce"]]
 
     # Persisted flow in PG is single-use and its code_verifier hashes to code_challenge.
-    flow = oidc_auth._pop_flow(meta["state"], time.time())
+    flow = oidc_auth._pop_flow(meta["state"])
     assert flow is not None
     assert flow["nonce"] == meta["nonce"]
     assert flow["redirect_uri"] == redirect_uri
@@ -182,7 +182,7 @@ def test_build_auth_url_pkce_s256_and_single_use_pg_flow(pg_store):
     assert qs["code_challenge"] == [expected_challenge]
 
     # Second pop returns None (single-use).
-    assert oidc_auth._pop_flow(meta["state"], time.time()) is None
+    assert oidc_auth._pop_flow(meta["state"]) is None
 
 
 # ---------------------------------------------------------------------------

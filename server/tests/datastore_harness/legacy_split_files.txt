@@ -454,3 +454,4 @@ test_w01_pool_close.py
 test_mend_installed_state.py
 test_enterprise_pg_idle_scope.py
 test_w01_enrol_page_browser.py
+test_w01_clock_skew_signin.py

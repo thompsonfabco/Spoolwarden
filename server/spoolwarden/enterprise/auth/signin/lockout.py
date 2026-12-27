@@ -147,7 +147,7 @@ def _record_admin_delay(tx: Any, delay_key: str, delay_s: int) -> None:
         return
     from ...store.repos import lockout as lockout_repo
 
-    lockout_repo.marker_set(tx, delay_key, datetime.now(timezone.utc) + timedelta(seconds=delay_s))
+    lockout_repo.marker_set(tx, delay_key, lockout_repo.db_now(tx) + timedelta(seconds=delay_s))
 
 
 def _clear_admin_markers(tx: Any, user_id: str) -> None:
@@ -206,7 +206,7 @@ def _reserve_attempt(
     admin_res: UUID | None = None
     admin_delay_s = 0
     if is_admin and account is not None:
-        now = datetime.now(timezone.utc)
+        now = lockout_repo.db_now(tx)
         until = lockout_repo.marker_live(tx, delay_key)
         if until is not None and until > now:
             wait_s = max(1, int(math.ceil((until - now).total_seconds())))
