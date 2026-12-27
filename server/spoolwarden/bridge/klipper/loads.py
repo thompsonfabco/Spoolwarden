@@ -298,12 +298,10 @@ class LoadsMixin:
         except PrinterOffline:
             raise
         except Exception as e:  # noqa: BLE001
-            first, cap = FOLLOW_BACKOFF
-            until, last = self._follow_fail.get(pid, (0.0, first / 2))
-            now = self._follow_clock()
-            pause = last if now < until else min(last * 2, cap)      # one doubling per pass, however many slots fail
-            self._follow_fail[pid] = (now + pause, pause)
-            if _log_refusal(e, pid, "follow slot"):
+            pause, new = self._follow_pause(pid)
+            if datastore_mode.refusal_from(e) is not None:
+                if new:                     # a refusal is the database's, not the slot's: one line a pass
+                    _log_refusal(e, pid, "follow slot")
                 return False
             log.warning("klipper %s %s: Spoolman could not follow (%s); trying again in %g s at the earliest",
                         pid, label, e, pause)

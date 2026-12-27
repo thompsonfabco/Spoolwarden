@@ -140,3 +140,14 @@ def test_a_database_that_refuses_connections_logs_one_line_and_pauses(caplog):
     records = [r for r in caplog.records if r.name == loads.__name__]
     assert len(records) == 1 and not records[0].exc_info
     assert worker._current.call_count == 1
+
+
+def test_two_slots_refused_in_one_follow_pass_log_one_line(caplog, refused):
+    worker = loads.LoadsMixin()
+    worker._follow_fail = {}
+    worker._follow_clock = lambda: 10.0
+    worker._follow_move = Mock(side_effect=refused)
+    with caplog.at_level(logging.WARNING, logger=loads.__name__):
+        assert worker._follow_slot("p", "T0", 2) is False
+        assert worker._follow_slot("p", "T1", 3) is False
+    assert len([r for r in caplog.records if r.name == loads.__name__]) == 1
