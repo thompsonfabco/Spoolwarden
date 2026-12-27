@@ -49,6 +49,10 @@ export const hubJobs = () => hubJobsMade || (hubJobsMade = SW_JOBS.create({
       if (!current()) return;       // the code was typed after another job had taken the strip
       const sent = SW.lock.generation;
       try { text = await readLog(run, current); } catch (e) {
+        if (e.status === 401 && e.data?.login_required) {       // before the sign-in: say that, not the code of the answer
+          if (current()) SW.result(box, "bad", SW.t("ent_signin_session_expired"));
+          return;
+        }
         if (current()) throw e;
         // a late refusal says nothing beside the newer job and asks for nothing; a refused code still locks
         if (e.locked && SW.lock.generation === sent) SW.setLock("locked");

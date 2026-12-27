@@ -102,3 +102,44 @@ def test_after_a_reload_the_result_can_still_be_opened(hub, tmp_path, code):
 def test_a_tab_that_did_not_follow_the_restore_shows_no_box_after_a_load(hub, tmp_path):
     arm = ARM.replace("__PHASE__", "ended").replace("__EXIT__", "0").replace("__SEED__", "")
     assert drive(hub, tmp_path, "restore_not_followed", RELOADED, arm) == {"chip": False}
+
+
+# signed out in between: the log route answers as the Hub does then
+SIGNED_OUT_LOG = SEEN + """
+await pageUp();
+await unlockWithCode();
+await openBox();
+window.__fake["POST /setup/api/job/log"] = () => ({ status: 401, json: { error: "login_required", login_required: true } });
+(await until(() => btnIn(strip, T("job_show_whole_log")), "the whole-log button")).click();
+const said = await until(() => $(".job__foot .result", strip).textContent.trim(), "what the box says");
+return { said };
+"""
+
+
+def test_the_whole_log_before_sign_in_says_to_sign_in(hub, tmp_path):
+    arm = ARM.replace("__PHASE__", "ended").replace("__EXIT__", "0").replace("__SEED__", 'sessionStorage.setItem("sw.restore", "r1");')
+    out = drive(hub, tmp_path, "restore_log_signed_out", SIGNED_OUT_LOG, arm)
+    assert "login_required" not in out["said"] and T("ent_signin_session_expired") in out["said"], out
+
+
+# an ordinary restart of the Hub after the restore, in the same tab
+RESTARTED = SEEN + """
+await pageUp();
+const tabs = await import("/setup/setup_tabs.js");
+await openBox();
+if (__HIDDEN__) strip.hidden = true;
+tabs.hubJobs().restart(null, false);
+await until(() => strip.dataset.state === "restarting", "the restart");
+await sleep(12000);
+const after = { shown: strip.getClientRects().length > 0, chip: !!$(".chip--job:not([hidden])") };
+if (after.chip) await openBox();
+return { after, end: seen() };
+"""
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["box_open", "box_put_away"])
+def test_an_ordinary_restart_keeps_the_result_of_a_restore(hub, tmp_path, hidden):
+    arm = ARM.replace("__PHASE__", "ended").replace("__EXIT__", "0").replace("__SEED__", 'sessionStorage.setItem("sw.restore", "r1");')
+    out = drive(hub, tmp_path, "restore_restart", RESTARTED.replace("__HIDDEN__", "true" if hidden else "false"), arm)
+    assert out["after"] == {"shown": not hidden, "chip": True}, out
+    assert out["end"]["line"] == ended_line(0) and out["end"]["whole"], out
