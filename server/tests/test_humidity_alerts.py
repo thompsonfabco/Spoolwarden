@@ -232,3 +232,24 @@ def test_loop_tick_runs_check_humidity(sink, store, env, monkeypatch):
     loop = watch.Loop(sink, devices=lambda: [], bambu=FakeBambu())
     loop.tick()
     assert _kinds(store) == ["humidity.high"]
+
+
+@pytest.mark.parametrize("url, devices, air, stays", [
+    ("http://s", [], {"rh": 80}, False),                                       # unpaired
+    ("http://s", [{"id": "new", "type": "station"}], {"rh": 20.0}, False),     # replaced
+    ("http://s", [{"id": "old", "type": "station"}], {"rh": None}, False),     # no value any more
+    (None, [{"id": "old", "type": "station"}], {"rh": 80}, False),             # nothing reads it
+    ("http://s", [{"id": "old", "type": "station"}], {"rh": 80}, True),        # still damp
+    ("http://s", [{"id": "old", "type": "station"}], None, True),              # out of reach: not known
+])
+def test_a_station_humidity_alert_ends_with_its_value(sink, url, devices, air, stays):
+    sink.write("humidity.high", {"type": "device", "id": "old", "name": "Scale"}, "hub",
+               {"rh": 88.0, "threshold": 55, "source": "Scale"}, key="station:old")
+
+    def state(_url):
+        if air is None:
+            raise StationUnreachable("away")
+        return {"air": air}
+
+    watch.check_humidity(sink, url, devices, station_state=state)
+    assert bool(sink.conditions()) is stays

@@ -915,6 +915,78 @@ def _cut_apply_rows() -> Iterator[Row]:
                   group="Hub", key="hub.apply-cut")
 
 
+_STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut")  # rows a run's stops turn red
+_STARTS = re.compile(r"systemctl (re)?start|(features|modules) apply")    # a fix that starts services
+_RESTORE_OWN = re.compile(r"restore --(resume|abandon)")    # an unfinished restore's own commands
+
+
+_AS_FOUND = "SPOOLWARDEN_STATUS_AS_FOUND"    # set by as_found: in the environment, so that a `status` run by the holder sees it too
+
+
+@contextlib.contextmanager
+def as_found() -> Iterator[None]:
+    """`rows` as each part finds them, whatever runs: for the run that has to know whether its own restart worked."""
+    was = os.environ.get(_AS_FOUND)
+    os.environ[_AS_FOUND] = "1"
+    try:
+        yield
+    finally:
+        if was is None:
+            os.environ.pop(_AS_FOUND, None)
+        else:
+            os.environ[_AS_FOUND] = was
+
+
+def _restoring() -> bool:
+    """A restore holds one of its locks."""
+    from .enterprise.store import audit_spool
+
+    return audit_spool.restore_running()
+
+
+def _busy() -> str:
+    """What is stopping and starting the Hub's services just now, as the words to say ("" = nothing is)."""
+    from . import cli, updates
+    from .enterprise.store import audit_spool
+
+    if cli._no_systemd():
+        return ""
+    if audit_spool.restore_running():
+        return catalogue_text("check_busy_restore", "A restore is running on this Hub. Wait for it to end, then look "
+                              "again.")
+    if updates.install_lock_held():
+        return catalogue_text("check_busy_update", "An install, update or setup run is going on. Wait for it to end, "
+                              "then look again.")
+    if datastore_status.is_running():
+        return catalogue_text("check_busy_move", "The Hub's data is being moved. Wait for it to end, then look again.")
+    return ""
+
+
+def _stopped_by_a_run(row: Row) -> bool:
+    """True for a row that a run's stops turn red, or whose fix would start what the run stopped, or that tells of an
+    unfinished restore."""
+    return row.state != OK and bool(row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix)
+                                    or _of_a_restore(row))
+
+
+def _of_a_restore(row: Row) -> bool:
+    """True for a row that says a restore is unfinished, or names one of its commands."""
+    return (datastore_mode.REASONS[datastore_mode.RESTORE_INTERRUPTED] in row.text
+            or bool(_RESTORE_OWN.search(f"{row.text} {row.fix}")))
+
+
+def _while_busy(row: Row) -> Row:
+    """`row` while a run goes on: what the run stops is no fault and no command starts it. Unread, so the watcher
+    neither raises nor clears its alert."""
+    text = row.text
+    if _RESTORE_OWN.search(text):
+        text = datastore_mode.REASONS[datastore_mode.RESTORE_INTERRUPTED]
+    if row.key.startswith("hub.service."):
+        text = catalogue_text("check_busy_service", "service {service} is stopped for now",
+                              service=row.key.removeprefix("hub.service."))
+    return UnreadRow(INFO, text, group=row.group, key=row.key)
+
+
 def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
          station_pairing: str | None = None, device_names: bool = False, waiting: bool = True,
          master_key: str | None = None) -> Iterator[Row]:
@@ -922,6 +994,25 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
     `live_key` False: the Anthropic key is only looked at, not tried.
     `station_pairing`: server_api.pairing_state() as root gave it, for a process that can't read the pairing.
     `waiting` False: the caller adds `waiting_rows` after the rows of its own."""
+    made = _rows(cfg, client_factory, live_key=live_key, station_pairing=station_pairing, device_names=device_names,
+                 waiting=waiting, master_key=master_key)
+    busy = None    # asked only when a row needs it: a healthy Hub starts nothing more for this
+    restoring = False    # whether what runs is a restore, whose own commands no row then offers
+    for row in made:
+        if not os.environ.get(_AS_FOUND) and _stopped_by_a_run(row):
+            own = _of_a_restore(row)
+            if busy is None:
+                busy = _busy()
+                restoring = bool(busy) and _restoring()
+                if busy:
+                    yield Row(INFO, busy, group="Hub", key="hub.busy")
+            if busy and (restoring or not own or row.key.startswith(_STOPPED_BY_A_RUN) or _STARTS.search(row.fix)):
+                row = _while_busy(row)
+        yield row
+
+
+def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiting, master_key) -> Iterator[Row]:
+    """`rows`, as each part finds it."""
     from . import cli
     cfg = cfg if cfg is not None else checks_settings()[0]
     p = config.paths()

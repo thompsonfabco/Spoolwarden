@@ -634,6 +634,20 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
     limit = s["humidity_high_pct"]
     raised = _raised(sink, "humidity-high")
     station_devs = [d for d in (devices or []) if d.get("type") == "station"]
+
+    def ended(suffix: str, reason: str) -> None:
+        sink.write("condition.cleared", raised[suffix]["subject"], HUB,
+                   {"key": f"humidity-high:{suffix}", "reason": reason})
+
+    if devices is not None:    # a station that is gone, or that nothing reads any more, sends no value
+        paired = {f"station:{d['id']}" for d in station_devs}
+        for suffix in raised:
+            if not suffix.startswith("station:"):
+                continue
+            if suffix not in paired:
+                ended(suffix, "subject_removed")
+            elif not station_url or len(station_devs) != 1:
+                ended(suffix, "reconciled")
     if station_url and len(station_devs) == 1:
         from .station_client import StationClient, StationUnreachable
         dev = station_devs[0]
@@ -652,6 +666,8 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                 _humidity_step(sink, raised, f"station:{did}",
                                {"type": "device", "id": did, "name": dev.get("name") or ""},
                                rh, limit, dev.get("name") or "Weigh Station")
+            elif f"station:{did}" in raised:    # it answers, without a humidity
+                ended(f"station:{did}", "reconciled")
     if bambu is not None:
         for pid, pr in registry.load().items():
             if not pr.configured or pr.family != "bambu":

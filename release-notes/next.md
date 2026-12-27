@@ -65,6 +65,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - Make a backup before you update: `sudo spoolwarden backup create`.
 - Going back is refused while a printer that is neither Bambu nor Klipper is registered.
 - Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
+- After a return to 0.8.2 it takes no sensor reading while kept ones are dated ahead of the clock.
 - A Hub moved to PostgreSQL cannot go back to 0.8.2.
 - With Enterprise on: if you move the master key back into a file after going back to 0.8.2, first delete `30-enterprise-master-key.conf` from the preset build unit's drop-in folder under `/etc/systemd/system/` and run `sudo systemctl daemon-reload`, or preset builds no longer start.
 - A Hub that was not moved goes back with `sudo spoolwarden update --rollback`, as long as it still keeps the version it had before; the command says so if not. Spools added by this release then show a hidden mark, `_sw_save`, in the inventory's answers and CSV export.
