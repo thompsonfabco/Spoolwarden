@@ -1266,7 +1266,17 @@ def _close_event_trail(conn: Any) -> None:
     """Shut the database's event writers out, before the carry reads the head. The head's row lock first, so a writer
     in the middle commits and its event is in the head; every insert after that is refused as "not now" (55P03), and
     the writer keeps its event in the audit spool. The next switch on lets them in again (`event_import.open_trail`,
-    in the import's own transaction)."""
+    in the import's own transaction). A writer can deadlock it (40P01); it then runs once more."""
+    try:
+        _shut_event_trail(conn)
+    except Exception as exc:    # noqa: BLE001 - only the deadlock is taken up, and only once
+        if getattr(exc, "sqlstate", None) != "40P01":
+            raise
+        _shut_event_trail(conn)
+
+
+def _shut_event_trail(conn: Any) -> None:
+    """`_close_event_trail`'s one transaction."""
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("SET LOCAL lock_timeout = '60s'")
         cur.execute("SELECT last_id FROM audit.chain_head FOR UPDATE")

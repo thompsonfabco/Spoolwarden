@@ -288,8 +288,9 @@ function restoreAsk(s, opener) {
   const para = (text) => h("p", { class: "dialog__text", textContent: text });
   const same = S.restore_database === "same";
   return SW.ask({ kind: "typed", word: "restore", opener,
-    title: SW.t("settings_restore_title"), text: SW.t("settings_restore_short", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created }),
+    title: SW.t("settings_restore_title"), text: SW.t("settings_restore_short", { host: s.host || SW.t("settings_restore_summary_unrecorded"), created: s.created }),
     body: h("div", {}, para(same ? SW.t("settings_restore_pg_body") : SW.t("settings_restore_body")), !same && s.other_host ? para(SW.t("reader_setup_again")) : null,
+      !same && !s.host ? para(SW.t("settings_restore_summary_maybe_old_hub")) : null,
       s.encrypted ? para(SW.t("settings_restore_encrypted_password")) : null), confirm: SW.t("settings_restore_confirm"),
     run: async (values, { result }) => {
       let r = null;
@@ -375,13 +376,14 @@ function restoreSteps() {
     if (s.needs_password) sum.replaceChildren(h("p", {}, SW.status("note", { small: true, text: bkT("settings_restore_summary_encrypted") })),
       s.sha256 ? h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }) : null);
     else sum.replaceChildren(...[
-      line("settings_restore_summary_backup", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created, version: s.kit }),
+      line("settings_restore_summary_backup", { host: s.host || SW.t("settings_restore_summary_unrecorded"), created: s.created, version: s.kit || SW.t("settings_restore_summary_unrecorded") }),
       line(s.spoolman || s.native_inventory ? "settings_restore_summary_files_db" : "settings_restore_summary_files", { count: s.files }),
       line("settings_restore_summary_features", { list: s.modules.join(", ") || SW.t("common_none") }),
       Array.isArray(s.etc_files) && s.etc_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_etc_files", { list: s.etc_files.join(", ") }) }),
       Array.isArray(s.host_files) && s.host_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_host_files", { list: s.host_files.join(", ") }) }),
       s.replaces_data && h("p", {}, SW.status("needs_look", { small: true, text: SW.t(same ? "settings_restore_pg_replaces" : "settings_restore_summary_replaces") })),
       !same && s.other_host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_other_host") })),
+      !same && !s.host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_maybe_old_hub") })),
       line(same ? "settings_restore_pg_code" : "settings_restore_summary_code"),
       h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }),
       s.encrypted && line("settings_restore_summary_encrypted_line")].filter(Boolean));

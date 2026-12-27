@@ -150,11 +150,11 @@ def test_quarantine_keeps_the_file_and_forgets_the_problem(tmp_path):
     assert statexml.quarantine(p) is False
     (tmp_path / "2026-11.xml").write_bytes(b"<events version=")
     assert statexml.read(p, tag="events") is None
-    assert any("2026-11.xml" in x for x in statexml.problems())
+    assert any(str(tmp_path / "2026-11.xml") in x for x in statexml.problems())
     assert statexml.quarantine(p) is True
     assert (tmp_path / "2026-11.xml.unreadable").read_bytes() == b"<events version="
     assert not (tmp_path / "2026-11.xml").exists()
-    assert not any("2026-11.xml" in x for x in statexml.problems())
+    assert not any(str(tmp_path / "2026-11.xml") in x for x in statexml.problems())
     (tmp_path / "x.xml").write_bytes(b"junk")
     assert statexml.quarantine(tmp_path / "x.xml") is True                  # the XML name works too
 
