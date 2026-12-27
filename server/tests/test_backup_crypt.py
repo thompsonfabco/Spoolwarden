@@ -243,6 +243,6 @@ def test_a_password_the_owner_gives_is_the_only_one_tried(kit, tmp_path, given):
     value = wrong if given == "password_file" else "wrong-password"
     work = tmp_path / "opened"
     work.mkdir()
-    with pytest.raises(backup.backup_crypt.WrongPasswordOrDamaged, match="has a saved backup password"):
+    with pytest.raises(backup_crypt.WrongPasswordOrDamaged, match="has a saved backup password"):
         backup._open_encrypted_for_restore(enc_path, work, yes=True, **{given: value})
     assert backup._open_encrypted_for_restore(enc_path, work, yes=True)[1] == "restore-pw-1234"    # none given
