@@ -38,6 +38,9 @@ READY_KEY_HEX = re.compile(r"[0-9a-f]{64}")     # what the secret looks like: 32
 READY_NONCE_HEX = re.compile(r"[0-9a-f]{1,64}")  # what a challenge looks like: up to 32 random bytes in hex
 NAT_TOOLS = (("nft", "list", "ruleset"), ("iptables", "-t", "nat", "-S"), ("ip6tables", "-t", "nat", "-S"))   # the programs that list the NAT rules
 ROW_LOOKUP_WAIT_S = 1.0                 # how long the Checks row waits for the printers' name look-ups, all together, in seconds
+LOOKUP_KEEP_S = 60.0                    # how long the Checks row keeps a name's last look-up, in seconds
+_looks: dict = {}                       # (name, port) -> the Checks row's last look-up of it (`_row_look`)
+_looks_lock = threading.Lock()          # one request at a time decides whether a name is looked up anew
 NAT_TIMEOUT_S = 5                       # how long each of them may take, in seconds
 NAT_VERBS = ("dnat", "redirect", "tproxy")  # what a NAT rule that sends traffic elsewhere is called (any case)
 READY_PROOF_TIMEOUT_S = 2               # how long the root check waits for the proving answer, in seconds
@@ -1185,22 +1188,34 @@ def _resolved(known: Mapping) -> dict:
     return out
 
 
+def _row_look(printer) -> dict:
+    """The Checks row's look-up of `printer`'s name: the one still running, one that ended less than LOOKUP_KEEP_S ago
+    (also one that found nothing), else a new one. So a name that does not answer holds one request and one thread."""
+    target = _target(printer)
+    with _looks_lock:
+        held = _looks.get(target)
+        now = time.monotonic()
+        if held is None or not held["thread"].is_alive() and now - held["at"] >= LOOKUP_KEEP_S:
+            held = {"ips": set(), "at": now, "end": now + ROW_LOOKUP_WAIT_S}
+            held["thread"] = threading.Thread(     # getaddrinfo has no timeout
+                target=lambda held=held: held.update(ips=_addresses(printer), at=time.monotonic()),
+                name="row-lookup", daemon=True)
+            held["thread"].start()
+            _looks[target] = held
+    return held
+
+
 def admitted_names(printers: Mapping, clients: Sequence[str]) -> list[str]:
     """The names of the registered Klipper printers at the listener's addresses `clients` (their names are looked up, all
-    at once, for ROW_LOOKUP_WAIT_S; one without an answer by then has no address); [] when one of the addresses is no
-    such printer's."""
+    at once, for ROW_LOOKUP_WAIT_S, and an answer is kept for LOOKUP_KEEP_S; one without an answer by then has no
+    address); [] when one of the addresses is no such printer's."""
     known = _klipper_printers(printers)
-    found: dict = {}        # pid -> the addresses its look-up gave in time
-    looks = [threading.Thread(target=lambda pid=pid, printer=printer: found.update({pid: _addresses(printer)}),
-                              name="row-lookup", daemon=True) for pid, printer in known.items()]     # getaddrinfo has no timeout
-    for look in looks:
-        look.start()
-    end = time.monotonic() + ROW_LOOKUP_WAIT_S
-    for look in looks:
-        look.join(max(0.0, end - time.monotonic()))
+    looks = {pid: _row_look(printer) for pid, printer in known.items()}
+    for look in looks.values():
+        look["thread"].join(max(0.0, look["end"] - time.monotonic()))
     seen = {}               # pid -> its one address, None for none or several
     for pid in known:
-        ips = found.get(pid, set())
+        ips = looks[pid]["ips"]
         seen[pid] = str(next(iter(ips))) if len(ips) == 1 else None
     if set(clients) - set(seen.values()):
         return []
