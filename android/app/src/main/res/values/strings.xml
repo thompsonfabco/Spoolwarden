@@ -1308,7 +1308,7 @@
     <string name="devices_pair_command">Command</string>
     <string name="devices_pair_done_button">Done</string>
     <string name="devices_pair_fingerprint_other">Certificate fingerprint: check it matches.</string>
-    <string name="devices_pair_fingerprint_phone">Certificate fingerprint: the phone asks for two groups of it.</string>
+    <string name="devices_pair_fingerprint_phone">Certificate fingerprint: the phone shows all of it. Compare, then tap \"It matches\" or \"It does not match\".</string>
     <string name="devices_pair_instruction_phone">Open the Spoolwarden app or the web app and scan this code, or type the pairing code.</string>
     <string name="devices_pair_instruction_station">On the Weigh Station computer, run `sudo spoolwarden weigh-station pair`, then paste this link.</string>
     <string name="devices_pair_instruction_sync">Paste this link into Slicer Sync when it asks for it.</string>
@@ -3811,6 +3811,7 @@
     <string name="printer_usage_reason_file_not_found">print file not found on the printer</string>
     <string name="printer_usage_reason_no_mapping">the printer didn\'t say which slots it used</string>
     <string name="printer_usage_reason_no_slice_info">the print file has no filament amounts</string>
+    <string name="printer_usage_reason_number_reused">another spool had this number before, and this spool is not placed on this printer</string>
     <string name="printer_usage_reason_plate_not_found">the printed plate was not in the print file</string>
     <string name="printer_usage_reason_print_repeated">the printer reported the same print again, and its first entry counts</string>
     <string name="printer_usage_reason_printer_unreachable">the printer could not be reached</string>
@@ -4486,7 +4487,7 @@
     <string name="cli_pair_code">Pairing code: %1$s</string>
     <!-- 1=time 2=minutes -->
     <string name="cli_pair_expires">Expires at %1$s (in %2$s min).</string>
-    <string name="cli_pair_fingerprint">Certificate fingerprint (the phone asks for two groups of it):</string>
+    <string name="cli_pair_fingerprint">Certificate fingerprint, all on the phone (\"It matches\" / \"It does not match\"):</string>
     <string name="cli_pair_instruction">Open the Spoolwarden app and scan this code, or type the pairing code.</string>
     <string name="cli_pair_slicer_sync">Paste this link into the Slicer Sync when it asks:</string>
     <!-- 1=time -->

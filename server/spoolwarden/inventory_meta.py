@@ -256,6 +256,21 @@ def set_currency(db, value: str) -> dict:
     return get_setting(db, "currency")
 
 
+def put_json(db, key: str, value) -> dict:
+    """Store a setting the Hub or its printer port keeps for itself (`reused_usage`)."""
+    repo = _repo(db)
+    with repo.transaction():
+        repo.put_setting(key, json.dumps(value))
+    return get_setting(db, key)
+
+
+def append_json(db, key: str, item, keep: int) -> None:
+    """Add `item` to a setting that holds a list, keeping its newest `keep`."""
+    repo = _repo(db)
+    with repo.transaction():
+        repo.put_setting(key, json.dumps([*(_decoded(repo.setting(key)) or []), item][-keep:]))
+
+
 def _decoded(raw):
     try:
         return json.loads(raw)
