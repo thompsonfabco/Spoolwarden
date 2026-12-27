@@ -177,9 +177,16 @@ def _port_page_texts(accept_language):
     return "en", {}
 
 
-def _hub_port():
-    """The Hub's port. The listener's user cannot enter the settings folder (root:group 2750), so the network advert,
-    which everyone may read and every port change rewrites, is asked first; without one, the settings."""
+def _hub_port(policy: Path | None = None):
+    """The Hub's port. The listener's user cannot enter the settings folder (root:group 2750), so what everyone may read
+    is asked first: its own policy file, which names the port while the network advert is off, then the advert, which
+    every port change rewrites; without either, the settings."""
+    if policy is not None:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            with policy.open("rb") as file:
+                named = json.loads(file.read(POLICY_READ_CAP + 1)).get("hub_port")
+            if type(named) is int and 0 < named < 65536:
+                return named
     with contextlib.suppress(OSError, ValueError):
         found = re.search(r"<port>([0-9]{1,5})</port>", Path(hostlayout.AVAHI_FILE).read_text(encoding="utf-8"))
         if found:
@@ -193,7 +200,7 @@ def port_page(request):
     """What a browser sees at the printer port ("Manage Spools" in Fluidd, "open Spool Manager" in Mainsail): one
     short page with the way to the Hub. It shows nothing of the inventory."""
     lang, texts = _port_page_texts(request.headers.get("accept-language", ""))
-    port = _hub_port()
+    port = _hub_port(getattr(request.app.state, "legacy_policy", None))
     host = request.url.hostname or ""      # the name the browser used for this computer reaches the Hub too
     if re.fullmatch("[A-Za-z0-9.:-]+", host):
         shown = f"[{host}]" if ":" in host else host
@@ -1461,7 +1468,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                        Route("/", port_page, methods=["GET"]),
                        Route("/api/v1/{operation:path}", endpoint,
                              methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])])
-        return _legacy_app(routes, lifespan=lifespan)
+        app = _legacy_app(routes, lifespan=lifespan)
+        app.state.legacy_policy = legacy_policy    # the port page reads the Hub's port there
+        return app
     if moonraker_only:
         routes.extend([Route("/api/v1/spool/{spool_id:int}", endpoint, methods=["GET"]),
                        Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])

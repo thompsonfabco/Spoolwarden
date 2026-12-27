@@ -8,7 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from spoolwarden import hostlayout
+from spoolwarden import config, hostlayout, moonraker_takeover as takeover
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
 
@@ -419,3 +419,34 @@ def test_the_printer_port_page_needs_no_way_into_the_settings_folder(tmp_path, m
         finally:
             closed.chmod(0o700)
     assert page.status_code == 200 and "https://print-hub.home.arpa:9443/setup" in page.text
+
+
+def test_the_printer_port_page_takes_the_port_from_its_policy_file_while_the_advert_is_off(tmp_path, monkeypatch):
+    # `security.mdns` off removes the advert, and the listener's user cannot enter the settings folder
+    _, app, _ = _listener(tmp_path)
+    policy = tmp_path / "policy.json"
+    monkeypatch.setattr(hostlayout, "AVAHI_FILE", str(tmp_path / "no-advert.service"))
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(closed))
+    info = json.loads(policy.read_text(encoding="utf-8"))
+    policy.write_text(json.dumps({**info, "hub_port": 9443}), encoding="utf-8")
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:
+        closed.chmod(0)
+        try:
+            page = browser.get("/")
+        finally:
+            closed.chmod(0o700)
+    assert page.status_code == 200 and "https://print-hub.home.arpa:9443/setup" in page.text
+
+
+@pytest.mark.parametrize("mdns", [True, False], ids=["advert on", "advert off"])
+def test_the_policy_file_names_the_port_only_while_the_advert_is_off(tmp_path, monkeypatch, mdns):
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path))
+    config.save({**config.load(), "port": 443, "security": {"mdns": mdns}})
+    spec = takeover.Policy.parse({"bind": "0.0.0.0", "clients": ["192.168.50.7"]})
+    for action in (spec.policy_action(armed=True), takeover.clients_policy_action(armed=True)):
+        assert json.loads(action.arg[1]).get("hub_port") == (None if mdns else 443)
+        path = tmp_path / "policy.json"
+        path.write_text(action.arg[1], encoding="utf-8")
+        assert takeover.read_admission(path)[1] is True    # the listener still reads its own file

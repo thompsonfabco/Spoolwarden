@@ -136,7 +136,8 @@ class Policy:
         from .apply import Action
 
         extra = {"printer_edits": True} if printer_edits else {}    # written only when on: off is 0.7.7's bytes
-        payload = json.dumps({"armed": armed, **extra, **(readers or {}), **self.config()}, sort_keys=True) + "\n"
+        payload = json.dumps({"armed": armed, **extra, **(readers or {}), **_port_entry(), **self.config()},
+                             sort_keys=True) + "\n"
         return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
     def install_actions(self, *, printer_edits: bool = False, api_clients=None, readers: Mapping | None = None):
@@ -424,13 +425,35 @@ def listener_pending() -> bool:
     return wanted is not None and reported_generation() != wanted
 
 
+def _port_entry() -> dict:
+    """The Hub's port for the listener's policy file, only while `security.mdns` is off: the listener cannot enter the
+    settings folder, and with the advert on it reads the port there."""
+    from . import config
+    from .apply.systemd_units import mdns_on
+
+    from . import hubport
+
+    cfg = config.load()
+    return {} if mdns_on(cfg) else {"hub_port": cfg.get("port", hubport.FALLBACK_PORT)}
+
+
+def port_in_policy(data: bytes | None) -> bytes | None:
+    """The policy file's bytes `data` with the port entry as the settings have it now; None when there is no file or
+    nothing changes."""
+    if data is None:
+        return None
+    info = json.loads(data)
+    new = {key: value for key, value in info.items() if key != "hub_port"} | _port_entry()
+    return None if new == info else (json.dumps(new, sort_keys=True) + "\n").encode()
+
+
 def clients_policy_action(*, armed: bool):
     """The policy file of a Hub with D12 clients but no Klipper printer: no printer admitted, bind from the client
     file. `Policy.parse` would refuse it (it needs a printer); `read_admission` reads it. 0.7.7 never reads it: with
     no `native_moonraker` in the settings its apply disables the unit (plan 3.3, V9)."""
     from .apply import Action
 
-    payload = json.dumps({"armed": armed, "bind": "0.0.0.0", "clients": []}, sort_keys=True) + "\n"
+    payload = json.dumps({"armed": armed, "bind": "0.0.0.0", "clients": [], **_port_entry()}, sort_keys=True) + "\n"
     return Action("install_file", (str(POLICY), payload, "0644", "root:root"))
 
 
@@ -450,6 +473,7 @@ def _read_policy_file(path: Path) -> tuple[Policy, bool, dict, bool]:
     armed = info.pop("armed", None)
     if type(armed) is not bool:
         raise ValueError("invalid Moonraker admission state")
+    info.pop("hub_port", None)    # the port page's (`_port_entry`)
     if type(info.pop("printer_edits", False)) is not bool:
         raise ValueError("invalid Moonraker printer-edits switch")
     proofs, limit = info.pop("reader_printers", {}), info.pop("reader_only", True)
@@ -474,7 +498,7 @@ def read_admission(path: Path = POLICY) -> tuple[Policy | None, bool]:
     if len(data) > MAX_POLICY_BYTES:
         raise ValueError("Moonraker policy too large")
     info = json.loads(data)
-    if isinstance(info, dict) and info.get("clients") == [] and set(info) == {"armed", "bind", "clients"}:
+    if isinstance(info, dict) and info.get("clients") == [] and set(info) - {"hub_port"} == {"armed", "bind", "clients"}:
         if type(info["armed"]) is not bool or info["bind"] != "0.0.0.0":
             raise ValueError("invalid listener policy")
         return None, info["armed"]

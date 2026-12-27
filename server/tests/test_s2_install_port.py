@@ -1,9 +1,10 @@
 """RTA-X0362: a port change that fails part way puts the config, the drop-in and the advert back."""
+import json
 import subprocess
 
 import pytest
 
-from spoolwarden import apply, config, hubport, modules
+from spoolwarden import apply, config, hostlayout, hubport, modules
 from spoolwarden.apply import executor as apply_executor, systemd_units
 
 OLD_ADVERT = "<port>8710</port> old advert"      # what the advert file held before the change
@@ -99,3 +100,27 @@ def test_x0362_the_command_line_says_it_without_a_traceback(env, monkeypatch, ca
     monkeypatch.setattr(hubport, "check_port", lambda *a, **k: (443, ""))
     assert address_cli.cmd_port("443", yes=True) == 1
     assert "could not be moved" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["changed", "put back"])
+def test_a_port_change_with_the_advert_off_rewrites_the_port_the_printer_port_page_reads(env, fails):
+    config.save({**config.load(), "security": {"mdns": False}})
+    policy = env / "root" / hostlayout.MOONRAKER_POLICY_FILE.lstrip("/")
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    before = b'{"armed": true, "bind": "0.0.0.0", "clients": [], "hub_port": 8710}\n'
+    policy.write_bytes(before)
+
+    def run(cmd):
+        if fails and cmd[:2] == ["systemctl", "restart"] and cmd[2] == hubport.HUB_UNIT:
+            fails_once.append(1)
+            if len(fails_once) == 1:
+                raise subprocess.CalledProcessError(1, cmd)
+
+    fails_once: list[int] = []
+    if fails:
+        with pytest.raises(RuntimeError):
+            hubport.change_port("443", run=run, root=env / "root", state=_states)
+        assert policy.read_bytes() == before
+    else:
+        hubport.change_port("443", run=run, root=env / "root", state=_states)
+        assert json.loads(policy.read_bytes())["hub_port"] == 443

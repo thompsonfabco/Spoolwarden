@@ -272,7 +272,8 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
     the lines to show, ending with what each paired device needs. Raises PortError before anything is changed.
     Run as root. `run` and `root` as in apply.execute (tests)."""
     from pathlib import Path
-    from . import apply, config, modules
+    from . import apply, config, hostlayout, modules, moonraker_takeover
+    from .core.constants import FileMode
     cfg = config.load()
     current = int(cfg.get("port", FALLBACK_PORT))
     n, why = check_port(text, current=current, allow_443=True, state=state)
@@ -284,7 +285,9 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
     base = Path(root) if root else Path("/")
     ex = apply._Exec(run, config.paths().opt / "resources", base)
     on = modules.enabled(cfg)
-    kept = {f: _read_bytes(base / f.lstrip("/")) for f in (HUB_DROPIN, apply.systemd_units.AVAHI_FILE)}      # the files as they were
+    policy = hostlayout.MOONRAKER_POLICY_FILE     # the printer port's page reads the port there while the advert is off
+    kept = {f: _read_bytes(base / f.lstrip("/"))
+            for f in (HUB_DROPIN, apply.systemd_units.AVAHI_FILE, policy)}      # the files as they were
     before = cfg        # nothing to put back until the save below
     try:
         with config.editing():      # read again: only the port is this command's
@@ -295,6 +298,9 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
             config.save(cfg)
         apply.write_hub_dropin(ex, n)
         apply.write_avahi(ex, n)
+        named = moonraker_takeover.port_in_policy(kept[policy])
+        if named is not None:
+            ex.write(policy, named, int(FileMode.PUBLIC_FILE))
         if "station" in on:
             apply.refresh_station(cfg, run=run, root=base)
         ex.cmd(["systemctl", "daemon-reload"])
