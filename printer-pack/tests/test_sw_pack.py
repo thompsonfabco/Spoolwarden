@@ -156,6 +156,11 @@ def test_moonraker_edits(data, moon):
 KIT = "http://kit.example.com:7912"
 
 
+def install_kit(p, parts):
+    """Install `parts` with the Hub at KIT."""
+    return p.install(parts, spoolman=KIT)
+
+
 def test_moonraker_edit_offers_its_own_restart(data, moon):
     p = pack(data, moon)
     p.install(["moonraker"], spoolman=KIT)
@@ -178,7 +183,7 @@ def test_one_question_names_both_restarts_and_no_restarts_nothing(data, moon, pa
     asked, said = [], []
     p = sw_pack.Pack(str(data), moon.url, home=str(data.parent), out=said.append,
                      ask=lambda q: asked.append(q) or not q.startswith("Restart"))
-    p.install(parts, spoolman=KIT)
+    install_kit(p, parts)
     assert moon.actions == [] and sw_pack.RESTART_NOTE in said
     assert [q for q in asked if q.startswith("Restart")] == [
         "Restart Klipper and then Moonraker now to use the new settings? The printer has to home again."]
@@ -194,7 +199,7 @@ def test_nothing_restarts_and_the_sentence_is_said_unless_the_printer_is_idle(da
     else:
         moon.status["print_stats"]["state"] = state
     p = pack(data, moon)
-    p.install(parts, spoolman=KIT)
+    install_kit(p, parts)
     assert moon.actions == [] and sw_pack.RESTART_NOTE in p.said
 
 
@@ -202,7 +207,7 @@ def test_nothing_restarts_and_the_sentence_is_said_unless_the_printer_is_idle(da
 def test_a_failed_restart_says_the_sentence(data, moon, monkeypatch, path):
     _restart_raises(monkeypatch, urllib.error.URLError("connection refused"), path)
     p = pack(data, moon)
-    assert p.install(["moonraker"], spoolman=KIT) == 0
+    assert install_kit(p, ["moonraker"]) == 0
     assert sw_pack.RESTART_NOTE in p.said
     assert moon.actions == (["server_restart"] if path == "/printer/restart" else ["restart"])
 
@@ -260,7 +265,7 @@ def test_a_connection_dropped_while_answering_means_it_is_restarting(data, moon,
     """Sent, and then the server went away, as one about to restart may. Not a failure to tell the person about."""
     _restart_raises(monkeypatch, error, path)
     p = pack(data, moon)
-    assert p.install(parts, spoolman=KIT) == 0
+    assert install_kit(p, parts) == 0
     assert any(f"{what} is restarting" in s for s in p.said)
     assert not any("restart it yourself" in s for s in p.said)
 

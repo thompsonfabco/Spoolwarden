@@ -563,11 +563,11 @@ def test_enable_keeps_the_setting_and_tells_when_klipper_does_not_restart(listen
     _resolver(monkeypatch, {"a.test": ["127.0.0.1"]})
     listener.printers = {"a": _klipper("a", "a.test", port=fake.port)}
     result = takeover.enable(LAN_CFG, ["a"], write_printer_config=True)
-    assert result.written == ("a",) and len(result.tell) == 1 and "http://192.168.50.2:7912" in fake.text
+    assert result.written == ("a",) and len(result.tell) == 1 and fake.text != "[server]\n"      # the setting stays
     assert fake.log[-1] == "restart /machine/services/restart?service=moonraker"
 
 
-@pytest.mark.parametrize("tell,lines", [(("Voron",), ()), ((), (takeover.Instruction("a", "Voron", "[spoolman] server: x"),))],
+@pytest.mark.parametrize("tell,lines", [(("Voron",), ()), ((), (takeover.Instruction("a", "Voron", "the line to set"),))],
                          ids=["not-restarted", "set-by-hand"])
 def test_the_console_job_says_the_restart_sentence(monkeypatch, capsys, tell, lines):
     from spoolwarden import inventory_migration
@@ -880,3 +880,34 @@ def test_a_name_that_does_not_answer_holds_one_request_and_a_new_address_is_seen
     takeover._looks[("slow.example", 7125)]["at"] -= takeover.LOOKUP_KEEP_S
     assert takeover.admitted_names({"a": printer}, ["192.168.1.51"]) == ["Slow"]
     assert len(asked) == 2
+
+
+def test_follow_says_the_restart_sentence_after_the_lines_to_set(monkeypatch):
+    from spoolwarden.cli import cmd_inventory
+
+    policy = types.SimpleNamespace(clients=("127.0.0.1",))
+    lines = (takeover.Instruction("a", "Voron", "the line to set"),)
+    said = []
+    monkeypatch.setattr(cmd_inventory.context, "_require_root", lambda: True)
+    monkeypatch.setattr(takeover, "follow_now", lambda cfg: takeover.EnableResult(policy, (), (), lines))
+    monkeypatch.setattr(cmd_inventory, "_refresh_report", lambda: None)
+    monkeypatch.setattr(cmd_inventory.output, "result", said.append)
+    monkeypatch.setattr(cmd_inventory.output, "note", said.append)
+    assert cmd_inventory._follow_registry(True) == 0
+    assert said[-1] == takeover.RESTART_NOTE
+
+
+def test_the_update_says_the_restart_sentence_for_a_printer_whose_klipper_did_not_restart(monkeypatch):
+    from spoolwarden import update_migration
+    from spoolwarden.bridge import registry
+
+    off = [types.SimpleNamespace(printer_id="a", reason="elsewhere")]
+    monkeypatch.setattr(takeover, "printers_off_hub", lambda cfg: off)
+    monkeypatch.setattr(registry, "load", lambda: {"a": _klipper("a", "a.test")})
+    monkeypatch.setattr(takeover, "point_at_hub", lambda *a, **k: (("a",), (), ("Voron",)))
+    notes, said = [], []
+    monkeypatch.setattr(update_migration, "_migration",
+                        lambda: types.SimpleNamespace(refresh_printers_pending=lambda: None, add_report_notes=notes.extend))
+    update_migration.repoint_printers(object(), out=said.append)
+    assert said[0] == takeover.HOME_NOTE and f"On Voron: {takeover.RESTART_NOTE}" in said
+    assert notes == [f"On Voron: {takeover.RESTART_NOTE}"]

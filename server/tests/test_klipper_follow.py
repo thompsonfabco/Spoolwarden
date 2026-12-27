@@ -99,6 +99,7 @@ def test_a_new_printer_is_admitted_when_the_listener_is_on(hub):
     assert ("enable", takeover.UNIT) in kinds
     notes = takeover.take_notes()
     assert any("admits this printer" in n for n in notes) and any("set: [" in n for n in notes)
+    assert takeover.RESTART_NOTE in notes
 
 
 def test_a_printer_that_does_not_resolve_to_one_private_address_is_named_and_registration_goes_on(hub):
