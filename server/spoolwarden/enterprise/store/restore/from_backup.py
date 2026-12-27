@@ -19,11 +19,11 @@ _DUMP_MEMBER = "enterprise/spoolwarden.dump"     # the database dump inside a ba
 
 def is_backup(path: Path) -> bool:
     """A backup zip and not a database dump: by its name (an encrypted or damaged one) or its first bytes."""
-    if path.name.lower().endswith((".zip", ".zip.enc")):
+    if path.name.lower().endswith((".zip", ".zip.enc", ".tar.gz", ".tar.gz.enc")):     # a nightly file too
         return True
     try:
         with open(path, "rb") as fh:
-            return fh.read(4) == b"PK\x03\x04"
+            return fh.read(4).startswith((b"PK\x03\x04", b"\x1f\x8b"))
     except OSError:
         return False        # the restore of a dump says what is wrong with the file
 
@@ -45,6 +45,7 @@ def dump_of(zip_path: Path, *, password_file: Path | None, yes: bool, ask: Calla
             if bio.is_encrypted(archive):
                 archive, _opened_with = restore_flow._open_encrypted_for_restore(
                     archive, work, password_file=password_file, yes=yes, ask=ask)
+            archive = restore_flow._from_nightly(archive, work)
             found = verifier.verify(archive)
             why = verifier.refusal(found)
             if not why and found.enterprise_db is None:

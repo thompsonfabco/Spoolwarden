@@ -407,6 +407,7 @@ test_w01_restore_ends.py
 test_w01_db_settings_pg.py
 test_w01_t07_faults.py
 test_w01_restore_load_pg.py
+test_w01_restore_real_pg.py
 test_import_once_pg.py
 test_w01_catalog_token.py
 test_w01_retention_policy.py

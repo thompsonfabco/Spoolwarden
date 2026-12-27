@@ -31,6 +31,7 @@ from .policy import (
     native_db,
     BackupError,
     InDemo,
+    PresentData,
     _bad_rel,
     _bootstrap_class,
     _emit_event,
@@ -787,13 +788,19 @@ def create(
 def _capture_inventory_and_state(w, scratch, step, archive_path):
     with bio.inventory_snapshot(archive_path), bio.production_artifact_snapshot(config.paths().state):
         step("Copying the Spoolman database")
-        w.storage_capture = _spoolman_copy(w, scratch)
+        try:
+            w.storage_capture = _spoolman_copy(w, scratch)
+        except (BackupError, bio.SqliteError) as e:
+            raise PresentData(str(e)) from e
         _enterprise_dump(w, scratch)
         w.narrowed = not datastore_mode.windows() and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG
         if w.narrowed:
             _leave_out(w, roots()[1][0], WEBHOOK_DB, "in-database")      # the state root; O20's rules are in the dump
         else:
-            _webhook_copy(w, scratch)
+            try:
+                _webhook_copy(w, scratch)
+            except (BackupError, bio.SqliteError) as e:
+                raise PresentData(str(e)) from e
         step("Collecting the settings and pairings")
         _walk(w)
         if w.narrowed:

@@ -437,6 +437,7 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 if bio.is_encrypted(archive):
                     archive, opened_with = restore_flow._open_encrypted_for_restore(
                         archive, work, password_file=password_file, yes=yes, ask=ask, job_password=job_password)
+                archive = restore_flow._from_nightly(archive, work)
                 found = verifier.verify(archive, with_host_files=with_host_files)
             except OSError as e:
                 raise Refused("archive", f"the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was "

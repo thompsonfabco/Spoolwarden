@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import StoreError
-from .live_state import _capture_live_state, _encode_scalar_attr, _read_live_state
+from .live_state import LiveNotInitialised, _capture_live_state, _encode_scalar_attr, _read_live_state
 from .models import (
     _LIVE_REPLACED_TABLES,
     _LIVE_UNION_TABLES,
@@ -898,6 +898,19 @@ _EMPTY_LIVE_RESUMED = (  # Tell the operator how to end the prior attempt before
 )
 
 
+_MISSING_LIVE_REFUSAL = (  # The same way on for a live database whose tables or policy are gone.
+    "the live Enterprise database is not initialised or has no policy, so who can sign in cannot be read from it; "
+    "choose the recovery mode explicitly: sudo spoolwarden enterprise db restore DUMP --disaster. Nothing was changed."
+)
+
+
+def missing_live_backup_refusal(named: str) -> str:
+    """`_MISSING_LIVE_REFUSAL` for a backup file, `named` as it is typed on the command line."""
+    return ("the live Enterprise database is not initialised or has no policy, so who can sign in cannot be read from "
+            "it; choose the recovery mode explicitly. Verify this is the intended Hub, then run sudo spoolwarden "
+            f"enterprise db restore {named} --disaster and after it sudo spoolwarden restore {named}")
+
+
 def empty_live_backup_refusal(named: str) -> str:
     """`_EMPTY_LIVE_REFUSAL` for a backup zip, `named` as it is typed on the command line."""
     return ("the live Enterprise database has no users or service accounts, while the backup has some; "
@@ -1064,8 +1077,11 @@ def last_admin_refusal(dump_path: Path, *, conninfo_str: str | None = None) -> s
             return _NO_ADMIN_LEFT_ZIP if _takes_admin_sign_in_to_zero(live, left) else ""
         finally:
             _remove_work_dir(scratch)
+    except LiveNotInitialised:
+        _record_refused_restore("the live Enterprise database is not initialised or has no policy; nothing was changed",
+                                _sha256_file(Path(dump_path)))
+        return _MISSING_LIVE_REFUSAL
     except Exception as exc:
-        from .steps import _record_refused_restore
         try:
             sha = _sha256_file(Path(dump_path))
         except OSError:

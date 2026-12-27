@@ -7,6 +7,7 @@ import hmac
 import logging
 import re
 import secrets
+import shlex
 import stat
 import time
 from contextlib import ExitStack, closing
@@ -14,14 +15,15 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from .. import (backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, events, modules, output,
-                safe_fs)
+                moved_store, safe_fs)
 from ..core.hooks import get_providers
-from ..inventory_database import verify_snapshot
+from ..inventory_database import SIDECARS, verify_snapshot
 from ..hub_ready import COMMAND as HUB_READY
 from ..rule_journal import FILE as RULE_JOURNAL
-from .archive import create
+from .archive import create, from_daily
 from .policy import (
     BASE_HOST_FILES,
+    DAMAGED,
     WEBHOOK_DB,
     BREAK_GLASS,
     CONFIRMED,
@@ -47,6 +49,7 @@ from .policy import (
     BackupError,
     InDemo,
     NeedsPassword,
+    PresentData,
     Unfit,
     _audit_restore,
     _audit_state,
@@ -79,6 +82,8 @@ FAULT_POINT = "restore_after_swap"  # the one test-only fault point: fails the r
 FAULT_ENV = "SPOOLWARDEN_TEST_FAULT"  # environment variable that arms it for foreground runs
 FAULT_FILE = "test-fault"  # file in the settings folder that arms it for helper jobs (root-owned, not group/world-writable)
 _FAULT_OWNER = 0  # the user id that must own the arming file (tests change it)
+_PRESENT_WORK = ".present-data-"  # starts the name of the working folder of a copy of the present folders
+_PRESENT_KEPT = "present-data-"  # starts the name of a finished copy of the present folders, in the backups folder
 _copy_in = bio.copy_in
 _sha256 = bio.sha256_file
 
@@ -128,14 +133,19 @@ def _extract(zf, items: list[Item], target: Path, folder=None) -> None:
         _own(target, it, folder)
 
 
+def _kit_units() -> list[str]:
+    """The unit files of every module, templates left out."""
+    from .. import apply
+    return sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
+
+
 def _stop_kit(run: Callable[[list[str]], int]) -> bool:
     """Stop every unit of every module; False when one of them is still running after the stop. A stop that names a
     unit this Hub does not have fails as well, so a failed stop is checked again with `is-active`, which answers 0
     only while one of the units is still active."""
     if _no_systemd():
         return True
-    from .. import apply
-    units = sorted({f for m in modules.MODULES.values() for u in m.units for f in apply._unit_files(u) if "@" not in f})
+    units = _kit_units()
     if run(["systemctl", "stop", *units]) == 0:
         return True
     return run(["systemctl", "is-active", "--quiet", *units]) != 0
@@ -413,6 +423,87 @@ def _open_encrypted_for_restore(
     raise backup_crypt.WrongPasswordOrDamaged()
 
 
+def _from_nightly(path: Path, folder: Path) -> Path:
+    """`path` (opened already) as a backup zip: a nightly file is converted in the root-only folder `folder`, as the
+    Download button converts it; any other file is `path` itself. BackupError when it cannot be converted."""
+    if not bio.starts_gzip(path):
+        return path
+    converted = folder / "nightly.zip"
+    try:
+        with bio.create_excl(converted) as fh:
+            from_daily(path, fh)
+    except OSError as e:
+        raise BackupError(f"the nightly backup cannot be converted ({e.strerror or type(e).__name__})") from None
+    except (bio.TarError, *DAMAGED) as e:
+        raise BackupError(f"the nightly backup cannot be read ({type(e).__name__})") from None
+    return converted
+
+
+def _present_data_damaged(copy: Path, work: Path) -> bool:
+    """Whether a database in `copy` (the present folders as they are) is missing or damaged. Each one is looked at in a
+    further copy in `work`, so what is kept stays as it was."""
+    wanted: list[tuple[Path, bool]] = []    # (the database, whether it is the inventory itself, which must be there)
+    if config.load().get("inventory_backend") == "native" and not moved_store.in_database("I01"):
+        wanted += [(native_db(), True), (meta_db(), False)]
+    wanted.append((config.paths().state / WEBHOOK_DB, False))
+    for number, (db, inventory) in enumerate(wanted):
+        kept = bio.as_is_place(copy, db)
+        st = bio.lstat(kept)
+        if st is None or not stat.S_ISREG(st.st_mode):
+            if inventory or st is not None:
+                return True
+            continue
+        look = work / f"look-{number}.db"
+        for suffix in ("", *SIDECARS):
+            side = bio.lstat(kept.with_name(kept.name + suffix))
+            if side is not None and stat.S_ISREG(side.st_mode):
+                _copy_in(kept.with_name(kept.name + suffix), look.with_name(look.name + suffix))
+        try:
+            with closing(bio.sqlite_scratch(look)) as conn:
+                if inventory:
+                    verify_snapshot(conn)
+                elif conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    return True
+        except (ValueError, bio.SqliteError):
+            return True
+    return False
+
+
+def _keep_as_is(folders: list[Path]) -> Path | None:
+    """When the present data is damaged or missing, so that no backup of it can be made: the present folders copied as
+    they are into a new root-only folder in the backups folder, and that folder. None when the data is sound (the backup
+    failed for another reason). OSError when the copy fails."""
+    parent = backups_dir()
+    bio.make_dirs(parent, 0o700)
+    with bio.owned_scratch_dir(parent, _PRESENT_WORK) as work:
+        copy = work / "copy"
+        bio.copy_as_is(folders, copy, skip=parent)
+        if not _present_data_damaged(copy, work):
+            return None
+        kept = parent / f"{_PRESENT_KEPT}{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        bio.finish_as_is(copy, kept)
+    return kept
+
+
+def _mount_refusal(folders: list[Path]) -> str:
+    """Why a restore cannot start where a folder it replaces is a mount of its own, and the steps that work."""
+    named = " and ".join(str(f) for f in folders)
+    unmount = " && ".join(f"sudo umount {shlex.quote(str(f))}" for f in folders)
+    from ..inventory_backends import NATIVE_UNIT
+    units = " ".join(sorted({*_kit_units(), NATIVE_UNIT}))
+    return (
+        f"{named}: mounted on its own (a separate disk or a bind mount). A restore replaces the whole folder, which a "
+        "mount does not allow. Nothing was changed. Do this:"
+        "\n  1. Stop the Hub: sudo systemctl stop {units}"
+        f"\n  2. Unmount, and comment the line out in /etc/fstab: {unmount}"
+        f"\n  3. See that {named} is a plain folder now (sudo mkdir makes one that is gone)"
+        "\n  4. Run this restore again"
+        "\n  5. Stop the Hub again (step 1). Mount the disk somewhere else, move its old content aside and copy the "
+        "restored folder onto it: sudo cp -a FOLDER/. DISK/"
+        "\n  6. Put the line back in /etc/fstab, mount it, and start the Hub: sudo spoolwarden features apply"
+    )
+
+
 def _take_job_password(zip_path: Path) -> str | None:
     folder = backups_dir()
     if not JOB_UPLOAD.fullmatch(zip_path.name) or not bio.same_folder(zip_path.parent, folder):
@@ -555,6 +646,7 @@ def _prepare_and_verify_restore(
             out(f"Error: {e}")
             return None
     try:
+        work_zip = _from_nightly(work_zip, dec_dir)
         m = verify(work_zip, with_host_files=with_host_files)
     except BackupError as e:
         out(f"error: {e}. Nothing was changed.")
@@ -716,7 +808,7 @@ def _leftover_advice(here) -> str:
 
 def _swap_in_archive(
     work_zip: Path, m: Manifest, dec_dir: Path, here: dict[str, Path], folders: dict,
-    run: Callable[[list[str]], int], out, fault: str | None = None, *, slots,
+    run: Callable[[list[str]], int], out, fault: str | None = None, *, slots, as_is: bool = False,
 ) -> tuple[list[tuple[Path, Path | None]], Path, list[Path], Path | None] | None:
     swapped: list[tuple[Path, Path | None]] = []
     db_target, db_old = (native_db() if m.native_inventory else spoolman_db()), None
@@ -725,6 +817,7 @@ def _swap_in_archive(
     db_replaced = meta_replaced = False
     native_made = False    # the restore made the inventory service's folder: a rollback takes it away
     started = []
+    set_aside: list[tuple[Path, Path]] = []    # (journal file, its name meanwhile) of a damaged store
     held = ExitStack()     # the settings' save locks, from before their folder is swapped until it stands or is back
     try:
         _guard_import_report(m)    # the backup and service stop may have taken some time
@@ -769,6 +862,16 @@ def _swap_in_archive(
                 raise BackupError("the restored inventory settings could not be read") from exc
             if selected_native != bool(m.native_inventory):
                 raise BackupError("the restored inventory settings do not match the database in the archive")
+            if as_is:
+                # The journal files of a damaged or missing store (the copy as it was holds them) never stay beside
+                # the restored one.
+                for store in (db_target, meta_target):
+                    for suffix in SIDECARS:
+                        side = store.with_name(store.name + suffix)
+                        if bio.lstat(side) is not None:
+                            aside = side.with_name(side.name + OLD)
+                            bio.replace(side, aside)
+                            set_aside.append((side, aside))
             if m.native_inventory:
                 if any(bio.lstat(db_target.with_name(db_target.name + suffix)) is not None
                        for suffix in ("-wal", "-shm", "-journal")):
@@ -813,6 +916,8 @@ def _swap_in_archive(
             bio.replace(meta_old, meta_target)
         elif meta_replaced:
             bio.unlink(meta_target)
+        for side, aside in set_aside:
+            bio.replace(aside, side)
         if native_made:
             bio.remove_made_folder(db_target.parent)
         held.close()     # `features apply` below saves settings itself
@@ -829,7 +934,8 @@ def _swap_in_archive(
         return None
     finally:
         held.close()
-    return swapped, db_target, [p for p in (db_old, meta_old) if p is not None], ent_dump
+    olds = [p for p in (db_old, meta_old) if p is not None] + [aside for _side, aside in set_aside]
+    return swapped, db_target, olds, ent_dump
 
 
 def _keep_enterprise_dump(dump: Path) -> Path | None:
@@ -948,6 +1054,7 @@ def restore(
     step("Checking the backup")
     job_password = _take_job_password(zip_path)
     bio.remove_dead_scratch(_scratch_parent(), ".restore-dec-", zip_path)   # the opened backup a killed run left
+    bio.remove_dead_scratch(backups_dir(), _PRESENT_WORK)    # the unfinished copy of the present folders it left
     with ExitStack() as locks, bio.scratch_dir(_scratch_parent(), ".restore-dec-") as dec_dir:
         bio.hold(dec_dir)       # in use until this run ends: what a killed run left is told apart by it
         try:
@@ -966,6 +1073,13 @@ def restore(
         except datastore_mode.DatastoreRefused as e:
             out(f"error: {_refusal_text(e)}. Nothing was changed.")
             return 1
+        # a folder that is a mount of its own cannot be swapped: said before anything is stopped or written
+        here = dict(roots())
+        swapped_names = {i.root for i in m.items} | {name for name, _ in HOST_SPOOLS}
+        mounted = bio.mounted_folders([here[n] for n in sorted(swapped_names) if n in here])
+        if mounted:
+            out(f"error: {_mount_refusal(mounted)}")
+            return 1
         ok, other_host, base_kept = _confirm_restore_prompt(
             m, opened_with, with_host_files=with_host_files, yes=yes, ask=ask, out=out,
         )
@@ -977,7 +1091,6 @@ def restore(
         except OSError as exc:
             out(f"error: cannot exclude an audit drain during restore ({type(exc).__name__}). Retry when idle.")
             return 1
-        here = dict(roots())
         try:
             slots = _restore_slots(here, m, locks)
         except (BackupError, OSError):
@@ -986,6 +1099,7 @@ def restore(
                 "for recovery. Check these locations and their staging and retirement siblings: "
                 + _recovery_locations(here))))
             return 1
+        as_is = None
         if _has_data():
             step("Keeping what is here now as a backup")
             try:
@@ -997,8 +1111,17 @@ def restore(
                 return 1
             except (OSError, bio.SqliteError, BackupError) as e:
                 why = str(e).rstrip(".") if isinstance(e, BackupError) else type(e).__name__
-                out(f"error: could not keep a backup of what is here first ({why}). Nothing was changed.")
-                return 1
+                if isinstance(e, PresentData):
+                    try:
+                        as_is = _keep_as_is([slot.path for slot in slots.values()] + [native_db().parent])
+                    except (OSError, bio.SqliteError, datastore_mode.DatastoreRefused) as failed:
+                        log.warning("restore: the present folders could not be copied (%s)", failed)
+                        why += f"; they could not be copied as they are either: {getattr(failed, 'strerror', None) or type(failed).__name__}"
+                if as_is is None:
+                    out(f"error: could not keep a backup of what is here first ({why}). Nothing was changed.")
+                    return 1
+                out(f"No backup of what is here could be made ({why}). The present folders are copied as they are to "
+                    f"{as_is} (readable by root only), and the restore goes on.")
         audit_before = _audit_state()
         step("Stopping the services")
         # The compatibility listener is PartOf the native unit. Quiesce
@@ -1044,7 +1167,8 @@ def restore(
                 folders[name] = bio.folder_owner_mode(target)
             except OSError:
                 folders[name] = None
-        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out, fault, slots=slots)
+        swapped_res = _swap_in_archive(work_zip, m, dec_dir, here, folders, run, out, fault, slots=slots,
+                                       as_is=as_is is not None)
         if swapped_res is None:
             return 1
         swapped, db_target, db_olds, ent_dump = swapped_res
