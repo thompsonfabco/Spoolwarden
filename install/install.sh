@@ -1333,11 +1333,13 @@ if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json"
 fi
 [ "$MIGRATE" -ne 3 ] || migrate_phase 4                    # the program is replaced from here; the failure rule reads this
 # the installed release, kept outside the venv: a failed run can leave the venv without the program
-for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
+# (two folders can be there after a failed run: the highest number, compared as numbers, is the release)
+newest=$(for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
     [ -d "$info" ] || continue
     info=${info##*/spoolwarden-}
-    printf '%s\n' "${info%.dist-info}" > "$OPT/installed-release"
-done
+    printf '%s\n' "${info%.dist-info}"
+done | sort -V | tail -n 1)
+[ -z "$newest" ] || printf '%s\n' "$newest" > "$OPT/installed-release"
 begin_program_files
 rebuild=0    # 1: no whole program of this Python is here, so the venv is made again
 if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then rebuild=1; fi
