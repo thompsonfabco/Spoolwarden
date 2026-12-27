@@ -11,11 +11,12 @@ import stat
 import time
 from contextlib import ExitStack, closing
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple
 
 from .. import (backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, events, modules, output,
                 moved_store, safe_fs)
 from ..core.hooks import get_providers
+from ..hostlayout import BUILD_UNIT
 from ..inventory_database import SIDECARS, verify_snapshot
 from ..hub_ready import COMMAND as HUB_READY
 from ..rule_journal import FILE as RULE_JOURNAL

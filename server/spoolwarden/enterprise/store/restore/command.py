@@ -6,6 +6,7 @@ import contextlib
 import functools
 import logging
 import os
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -488,11 +489,23 @@ def restore(zip_path: Path, *, yes: bool, ask: Callable[[str], str], out, passwo
                 if with_host_files:
                     call = functools.partial(call, with_host_files=True)
                 return _with_services_stopped(
-                    lambda: [*call(connect, dump_file, manifest, work), *sign_in, *certificate,
-                             *_password_lines(opened_with)], run, out)
+                    lambda: [*_naming_file(functools.partial(call, connect, dump_file, manifest, work), zip_path),
+                             *sign_in, *certificate, *_password_lines(opened_with)], run, out)
 
     rc = _reported(action, out)
     return (None, other[0]) if other and rc == 0 else (rc, None)
+
+
+def _naming_file(call: Callable[[], list[str]], zip_path: Path) -> list[str]:
+    """`call()`; a refusal that names a command with FILE names this backup, unless it is the setup page's upload,
+    which is removed again."""
+    try:
+        return call()
+    except Refused as e:
+        said = str(e)
+        if " restore FILE " not in said or policy.JOB_UPLOAD.fullmatch(Path(zip_path).name):
+            raise
+        raise Refused(e.reason, said.replace(" FILE ", f" {shlex.quote(str(zip_path))} ")) from None
 
 
 def _unfinished_restore() -> None:
