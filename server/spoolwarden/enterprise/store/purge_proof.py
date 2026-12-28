@@ -46,7 +46,8 @@ WAY_ON = ("Make a proof that the purge does not remove, then name it. Set a back
           "  sudo spoolwarden uninstall --purge --backup /root/spoolwarden-export/export-report.json\n"
           "or make a backup, then name the file the command says it wrote (PASSWORD-FILE: a text file with only the password):\n"
           "  sudo spoolwarden backup create --out /root\n"
-          "  sudo spoolwarden uninstall --purge --backup /root/FILE --backup-password-file /root/PASSWORD-FILE")      # how to go on where a proof can be made
+          "  sudo spoolwarden uninstall --purge --backup /root/FILE --backup-password-file /root/PASSWORD-FILE\n"
+          "A purge needs one of these two proofs.")      # how to go on where a proof can be made
 
 
 class Refused(Exception):

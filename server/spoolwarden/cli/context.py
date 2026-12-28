@@ -72,6 +72,12 @@ def _sudo_command(fallback: str = "sudo spoolwarden <command>") -> str:
     return "sudo spoolwarden " + shlex.join(_invoked) if _invoked else fallback
 
 
+def _reads_files_only(cmd: str) -> bool:
+    """The alert list works for an ordinary user while the Hub's data is in files, never once it is in the database."""
+    from .. import datastore_mode
+    return cmd == "alerts" and datastore_mode.read_mode().mode in (datastore_mode.HOME, datastore_mode.LEGACY_SPLIT)
+
+
 def _hub_unreadable() -> bool:
     """Is this a Hub whose settings this user may not read (an ordinary user, without sudo)?"""
     if _no_systemd() or not hasattr(os, "geteuid") or os.geteuid() == 0:

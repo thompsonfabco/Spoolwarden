@@ -433,8 +433,8 @@ def _dispatch_external(args, *, sm_factory=None) -> int | None:
     return None
 
 
-# what an ordinary user may run on a Hub: a station computer's commands, which keep their own settings, and the alert list
-_WITHOUT_HUB_DATA = frozenset({"station", "weigh-station", "alerts"})
+# what an ordinary user may run on a Hub: a station computer's commands, which keep their own settings
+_WITHOUT_HUB_DATA = frozenset({"station", "weigh-station"})
 
 
 def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:
@@ -450,7 +450,7 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
         refused = _json_refusal(args)
         if refused is not None:
             return refused
-    if args.cmd not in _WITHOUT_HUB_DATA and context._hub_unreadable():
+    if args.cmd not in _WITHOUT_HUB_DATA and not context._reads_files_only(args.cmd) and context._hub_unreadable():
         output.error("this reads the Hub's data, which needs administrator rights.", "Put `sudo` before it:",
                      cmd=context._sudo_command())
         return output.NEEDS_SUDO
