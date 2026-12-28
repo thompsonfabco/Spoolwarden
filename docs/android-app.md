@@ -70,7 +70,8 @@ third-party software list, and the full GPL text. It works offline.
 
 ## 2. Set up a printer
 
-You need a Bambu Lab printer on the same network as the Hub, switched on.
+You need a Bambu Lab or Klipper printer on the same network as the Hub, switched on. The steps below are for a Bambu
+Lab printer; for a Klipper printer follow [Klipper printers](klipper.md).
 
 1. Open **Printers**. The Hub finds printers by itself; each shows its name, model and state. If the list is
    empty, check the printer is on and tap **Refresh**.

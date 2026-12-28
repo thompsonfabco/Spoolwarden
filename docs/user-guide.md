@@ -119,7 +119,7 @@ Turning a Feature off **never deletes its data**. The inventory's spools, settin
 are and come back when you turn the Feature on again. Only `sudo spoolwarden uninstall --purge` deletes data. While a
 Feature is off, the app gets the message that it is turned off for anything that needs it.
 
-The older names still work wherever a Setup name is asked for: `server` for `hub`, `station` for `weigh-station` and `all-in-one` for `hub-with-weigh-station` (`install.sh --mode`, `spoolwarden features`). `spoolwarden features setup` and `features on` take `--hub` beside `--server`. Nothing stored changes.
+The older names still work wherever a Setup name is asked for: `server` for `hub`, `station` for `weigh-station` and `all-in-one` for `hub-with-weigh-station` (`install.sh --mode`, `sudo spoolwarden features`). `sudo spoolwarden features setup` and `features on` take `--hub` beside `--server`. Nothing stored changes.
 
 ## Install the app and pair your phone
 
@@ -364,7 +364,7 @@ and what off means: [Security settings](security-settings.md).
 
 ## Everyday commands
 
-Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example `spoolwarden status`). A command's own help (`-h`) says if it needs `sudo`.
+Run these in a Terminal on the Ubuntu computer, with `sudo spoolwarden` in front (for example `sudo spoolwarden status`). Without `sudo` a command is refused.
 
 | Command | What it does | Hub page place |
 | --- | --- | --- |
@@ -551,6 +551,9 @@ where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a 
 Spoolman-compatible API port: a browser that opens it gets one short page with the way to the Hub. It answers only the
 Klipper printers you registered and the clients you list.
 
+**Currency.** A new Hub's currency is EUR. Change it on the Hub page under **Settings**, **Inventory**, or with
+`sudo spoolwarden inventory set currency USD` (any three-letter code).
+
 ## Storage locations
 
 A **location** is a place where spools are kept: a shelf, a rack, a drawer, a row of boxes. Spoolwarden keeps one
@@ -617,8 +620,8 @@ are placed where they were before. Nothing is lost, and spools already stored ke
   Individual containers location that takes any material. The overflow location becomes the default overflow, and
   the sealed-stock location takes the sealed spools.
 - The old settings stay in `/etc/filament-kit/config.json`, untouched, but are no longer read. The list lives in
-  `/var/lib/filament-kit/storage.xml`, which is part of a backup. After `sudo spoolwarden update --rollback` the older
-  release reads its old settings again; changes you made to the list do not go back with it.
+  `/var/lib/filament-kit/storage.xml`, which is part of a backup. A release from before the list reads
+  its old settings again, without the changes made to the list; 0.8.2 has the list and keeps it, changes included.
 - When one name had two jobs, the upgrade keeps the two apart and shows **Storage locations were converted. Check
   them.** under the list on the Hub page and in `sudo spoolwarden locations`. This happens when the box prefix is also
   the name of the PLA rack, the overflow or the sealed location (the boxes are then called `<name> (containers)`),
@@ -626,7 +629,7 @@ are placed where they were before. Nothing is lost, and spools already stored ke
   location is the name of one of the boxes. Look at the list and save it; the notice then goes.
 
 If the Hub cannot save or read `storage.xml`, it keeps running and places spools with the list the old settings give. It
-says so as a **Hub** row (**Needs a look**) in `spoolwarden status` and in the Hub page's Overview, for example
+says so as a **Hub** row (**Needs a look**) in `sudo spoolwarden status` and in the Hub page's Overview, for example
 `Storage locations could not be saved (...)`, with the folder to check or the file to restore.
 
 ### Edit the list on the Hub page
@@ -650,7 +653,7 @@ rename runs as a short job. The inventory has to be running for that.
 
 ### Edit the list on the command line
 
-`spoolwarden locations` prints the list in fill order: position, name, type, how full, what it takes and its marks.
+`sudo spoolwarden locations` prints the list in fill order: position, name, type, how full, what it takes and its marks.
 Anything that changes the list needs `sudo`.
 
 ```bash
@@ -762,13 +765,13 @@ Changing a home cannot be undone.
 
 ### The command line
 
-`spoolwarden spools --checked-out` lists them, one row each (**No**, **Filament**, **Where**, **Home**, **Since**), then
+`sudo spoolwarden spools --checked-out` lists them, one row each (**No**, **Filament**, **Where**, **Home**, **Since**), then
 `3 spools are checked out.` (`1 spool is checked out.`; `No spool is checked out.` when none). **Where** reads `In
 <printer> – <slot>` for a spool the Hub has in a slot. **Since** is the time the Hub recorded, in UTC.
 
 ```bash
-spoolwarden spool return 12
-spoolwarden spool home 12 "Rack 2"
+sudo spoolwarden spool return 12
+sudo spoolwarden spool home 12 "Rack 2"
 ```
 
 `spool return 12` asks nothing. It prints `Returned to Rack 1.` (`Returned.` with no place) and the line to undo it,
@@ -848,7 +851,7 @@ running low: ...**), which is not an alert.
 - **The Terminal.** `sudo spoolwarden events` lists the events and `sudo spoolwarden events --follow` prints them as they
   come; `--kind print` or `--kind spool.low` narrows them. The Hub keeps events for 400 days (the setting
   `events.keep_days`, 30 to 3650), in `/var/lib/filament-kit/events`, which backups include.
-- **`spoolwarden status`** and the Hub page's Overview have a row for the Hub's disk (`Storage: 41 GB free of 117 GB
+- **`sudo spoolwarden status`** and the Hub page's Overview have a row for the Hub's disk (`Storage: 41 GB free of 117 GB
   (65 % used)`, which needs a look past a limit) and, while some spools are running low, a note `Running low: 2 spools`.
   The Overview also has a **Running low** card and a **Storage use** panel; see [Running low](#running-low) and
   [Storage use](#storage-use).
@@ -952,17 +955,17 @@ how many of the twelve are on. The same settings are in `sudo spoolwarden config
 At a Terminal on the Hub:
 
 ```
-spoolwarden alerts
+sudo spoolwarden alerts
 sudo spoolwarden alerts set running_low off
 sudo spoolwarden alerts set finished on
 sudo spoolwarden alerts set running-low 200
 sudo spoolwarden alerts set storage-warning 80
 ```
 
-`spoolwarden alerts` shows each type with its key, the events it covers and whether it is on, then the limits: **Running low
+`sudo spoolwarden alerts` shows each type with its key, the events it covers and whether it is on, then the limits: **Running low
 under** 150 g (10 to 2000) and **Storage warning at** 85 % used (1 to 99). Storage counts as full at 95 % used, or with
 under 1 GB free, whatever the percentages say; that limit is not changed from the Terminal. The settings are in `alerts.xml`
-in `/var/lib/filament-kit`, which backups include. If it cannot be read or saved, `spoolwarden status` says so and the
+in `/var/lib/filament-kit`, which backups include. If it cannot be read or saved, `sudo spoolwarden status` says so and the
 defaults apply meanwhile. The apps show and change none of these; the Hub page and the Terminal do.
 
 ### Running low
@@ -1166,10 +1169,11 @@ earlier Filament Catalog versions. Those come back by themselves.
 **Keep the zip somewhere safe.** It holds every secret Spoolwarden has: the Anthropic key, the printers' Access Codes and
 the certificate's private key. The zip is not encrypted unless a backup password is set (on the Hub page under
 **Settings**, **Backups and restore**, or with `sudo spoolwarden backup password`): then every new backup is encrypted
-with it, and a restore asks for it.
+with it, and a restore asks for it. Where a command takes `--password-file FILE` or `--backup-password-file FILE`, the file
+is a text file that holds only the password, readable by root.
 
-**Make one.** On the Hub page, open **Settings**, then **Backups and restore**, and tap **Back up now**. **Show the backups**
-lists them (the nightly ones too, the newest first) and **Download** saves one as
+**Make one.** On the Hub page, open **Settings**, then **Backups and restore**, and tap **Back up now**. The list below it shows the backups (the
+nightly ones too, the newest first) and **Download** saves one as
 `filament-kit-backup-<computer name>-<date>-v<version>.zip`. Both take the setup code, or a trusted computer. At
 the Hub:
 
@@ -1189,7 +1193,7 @@ sudo spoolwarden backup create
 
 The restore checks every file against the manifest first, and refuses a backup made by a newer version of Spoolwarden
 (it says which version to install first). It keeps a backup of what is on the machine now, puts everything back,
-turns on the Features the backup names (installing what they need), and shows `spoolwarden status`. Afterwards the
+turns on the Features the backup names (installing what they need), and shows `sudo spoolwarden status`. Afterwards the
 setup code, the trusted computers, the printers and the pairings are the ones from the backup: phones and Slicer
 Sync keep working without pairing again.
 
@@ -1343,7 +1347,7 @@ Instead of editing the file you can use the command, which also works when the H
 sudo spoolwarden config set presets_orca on
 sudo spoolwarden config set presets_orca_nozzles '["0.4", "0.6", "0.8"]'
 sudo spoolwarden config set slicer_printers --file printers.json
-spoolwarden config get slicer_printers
+sudo spoolwarden config get slicer_printers
 ```
 
 `printers.json` holds the list alone, from `[` to `]`.
@@ -1710,11 +1714,11 @@ records and their photos go first. **Recently added** shows how much disk the ph
 
 | Command | What it does |
 |---|---|
-| `spoolwarden recent` (or `recent history`) | Lists the records, newest first, with their photo files on the Hub. |
-| `spoolwarden recent show <record>` | One record with its corrections. |
-| `spoolwarden recent revise <record> --note "brand is X" [--item N]` | Shows the values before and after, then asks before applying (`--yes` applies without asking). |
-| `spoolwarden recent edit <record> [--item N] field=value ...` | Edits by hand. |
-| `spoolwarden recent undo <record>` | Undoes the newest correction. |
+| `sudo spoolwarden recent` (or `recent history`) | Lists the records, newest first, with their photo files on the Hub. |
+| `sudo spoolwarden recent show <record>` | One record with its corrections. |
+| `sudo spoolwarden recent revise <record> --note "brand is X" [--item N]` | Shows the values before and after, then asks before applying (`--yes` applies without asking). |
+| `sudo spoolwarden recent edit <record> [--item N] field=value ...` | Edits by hand. |
+| `sudo spoolwarden recent undo <record>` | Undoes the newest correction. |
 
 ## When a save gets no answer
 
@@ -1748,6 +1752,24 @@ What this does not cover:
 - **Late activity entries.** When the activity could not be written at once, the entries for the new spools come later than a change
   you made to them meanwhile, and that change can then no longer be undone.
 - **Large saves.** While the Hub writes the history of several hundred spools, another save waits some seconds for its answer.
+
+## Bringing in another inventory
+
+There are three ways to bring an inventory you already have into the Hub:
+
+- **A whole Hub.** Restore the backup of the other Hub: [Backups and restore](#backups-and-restore-v050). It takes a
+  Spoolwarden backup only.
+- **A spool list.** Import spools or locations from a CSV file on the Hub page, or with
+  `sudo spoolwarden import spools <file>`: [Importing a spool list twice](#importing-a-spool-list-twice). The import
+  window has **Download a sample file** (**Spools** > the **⋯** menu > **Import from CSV**, or the same menu under
+  **Settings**, **Storage locations**). The spool columns are
+  `vendor,name,material,color_hex,count,net,tare,sealed,location,lot`; `vendor`, `name`, `material` and `net` must be
+  there. The location columns are `name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed`.
+- **Two snapshot tools.** `tools/capture-inventory.py` saves an inventory to a file and `tools/import-inventory.py`
+  makes a new inventory database from that file. They are in the program's source, not in an installed release, and
+  they do not put that database into a running Hub:
+  [Offline inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#offline-inventory-migration). From one Hub to
+  another, use a backup.
 
 ## Importing a spool list twice
 
@@ -1988,7 +2010,7 @@ download size, disk space and time for each tier, asks, installs it (the service
 `/opt/spoolwarden-vision`, its own settings in `/var/lib/spoolwarden-vision/`), switches `local_intake` on and points
 the Hub at it. `--tier auto|cpu|gpu` picks the tier (the default is the **Local reader tier** setting),
 `--version X.Y.Z` names a version (the only way back to an older one) and `--yes` skips the question.
-`spoolwarden local-intake plan` only shows what the latest release needs. On the Hub page, **Settings**, **Label Reader**, **On this Hub**: **Check what an install needs**, then **Install <version> (<tier> tier)**; once it is installed the
+`sudo spoolwarden local-intake plan` only shows what the latest release needs. On the Hub page, **Settings**, **Label Reader**, **On this Hub**: **Check what an install needs**, then **Install <version> (<tier> tier)**; once it is installed the
 same place offers **Check for an upgrade** and **Remove**. `sudo spoolwarden local-intake remove` runs the reader's
 own uninstaller and switches `local_intake` off; its settings are kept.
 
@@ -2030,9 +2052,9 @@ certificate from that address: if the reader shows another one, the Hub sends no
 Reader at <address> presents a different certificate than the one the Hub trusts.`
 
 At a terminal, `sudo spoolwarden config`, under **Label Reader**, asks the same three things.
-`spoolwarden label-reader status` shows whether the reader answers, its tiers, why it is degraded if it is, and the
-last read. `spoolwarden label-reader test <photo>... --engine local` sends photos to the local reader only, as a trial: nothing is
-saved and no daily read is used. `spoolwarden status` and the Hub page's Overview show the reader's health and the
+`sudo spoolwarden label-reader status` shows whether the reader answers, its tiers, why it is degraded if it is, and the
+last read. `sudo spoolwarden label-reader test <photo>... --engine local` sends photos to the local reader only, as a trial: nothing is
+saved and no daily read is used. `sudo spoolwarden status` and the Hub page's Overview show the reader's health and the
 order.
 
 **Recognition results.** The web app's result screen says which reader answered, its tier, how sure it is, the colour
@@ -2094,9 +2116,37 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 Spoolwarden was called filament-kit; the old command remains a compatibility alias for `spoolwarden`.
 
 `sudo spoolwarden update` downloads the newest release, checks its signature and hash as get.sh does, stops
-Spoolwarden, installs it (no questions) and starts it again. It keeps your spools, settings, key and paired phones, and the
+Spoolwarden, installs it (from 0.8.2 it asks once first) and starts it again. It keeps your spools, settings, key and paired phones, and the
 version it replaced: `sudo spoolwarden update --rollback` goes back to that one. `sudo spoolwarden update --check`
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
+
+**Before you update from 0.8.2:**
+
+- First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts).
+- Switch your printers on. While a set-up printer is off, both the button on the Hub page and `sudo spoolwarden update` refuse ("A configured printer is active or has unknown job status" or "Active managed work prevents updating") without naming it. For a printer that is gone, run `sudo spoolwarden printer forget <printer>`. A Klipper printer saved while the Klipper Feature is off counts too: switch the Feature on and forget it.
+- If the page says only that the update failed, press **Show the whole log** for the reason.
+- You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` is not possible: make a backup and copy it off the Hub first.
+
+**After an Ubuntu upgrade** (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, with the same line as for the first install. Your data stays. Make a backup before the upgrade. With Enterprise, see also [PostgreSQL major versions](enterprise.md#7-upgrades-and-rollbacks).
+
+**Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
+Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses, changing nothing,
+and most refusals have a cure:
+
+- no checked backup from the last 24 hours: run `sudo spoolwarden backup create`, then roll back again;
+- a printer that is neither Bambu nor Klipper is registered: remove it, and add it again after you update;
+- a rule with `hub.send_alert` is saved: remove such rules;
+- a printer is mapping or loading, or print work is running: wait until it has ended;
+- a printer is switched off or not connected, so the Hub cannot see whether it prints: switch it on, or remove it
+  and add it again afterwards;
+- the disk is too full: free space (`df -h`).
+
+Only when no cure helps (for example, no earlier version is kept), install the older release afresh with the backup made
+before the update (`sudo ./install.sh --restore BACKUP` in its unpacked folder, on another computer or after
+`sudo spoolwarden uninstall --purge`); what was done since the update is lost. A Hub whose PostgreSQL data the older
+release cannot read does not go back. With Enterprise on, the command also refuses when the older release needs a
+PostgreSQL package that is neither installed nor offered by this Ubuntu; its message names the package source of the
+PostgreSQL project. Going back that way has not been tried. The release notes of each version say what else to watch.
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
 a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
 PostgreSQL is in recovery or its database conversion is running, updates are refused.
@@ -2128,7 +2178,8 @@ token in a file only root can read and run `sudo spoolwarden config set updates.
 
 Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing Slicer presets and previewing changes.
 
-To update manually, download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
+To update by hand, make a backup with `sudo spoolwarden backup create` and copy it off the Hub first: after an install by hand `sudo spoolwarden update --rollback`
+is not possible. Then download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 For upgrades or rollbacks involving v0.2.x–v0.4.x, consult the [historical upgrade instructions](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/user-guide.md#update). Those procedures are not instructions for a current installation.
 
@@ -2154,5 +2205,6 @@ all spool data and backups:
 sudo spoolwarden uninstall --purge
 ```
 
-It asks you to type `purge` to confirm. `--purge` also removes the certbot timer drop-in
+It asks you to type `purge` to confirm. On a Hub that keeps its data in PostgreSQL, the purge removes nothing until you
+name a way back: see [Proof before a purge](enterprise.md#proof-before-a-purge). `--purge` also removes the certbot timer drop-in
 `/etc/systemd/system/certbot.timer.d/acme-window.conf` (the `remote.acme_window` setting).

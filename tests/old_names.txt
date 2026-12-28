@@ -149,6 +149,7 @@ BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 131 | S10
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
 KEEP | docs/claims.json | install/systemd/filament-kit\.service | 1 | H1 | the service file's name in the 0.8.2 tag, which a proof reads
 KEEP | docs/claims.json | /spoolman/|guides/spoolman- | 3 | S6 | addresses of website pages that state a claim
+KEEP | docs/claims.json | (going-back-to|update-from)-spoolman.md|Spoolman API|Spoolman-compatible API|7912 | 6 | S6 | the compatible-API row, and two guides listed as making no claim
 KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
 KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 6 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912
 KEEP | server/spoolwarden/setup_console/inventory_state.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer screens: the managed Spoolman's data folder, Import from Spoolman
@@ -329,7 +330,8 @@ COUNT | N6 | android/ | 3
 COUNT | N7 | android/ | 69
 COUNT | N7 | android/app/src/main/ | 36
 COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
-COUNT | N1 | docs/ | 161
+# +3: the dry walk's commands name the program folder and the inventory unit as they are on a Hub
+COUNT | N1 | docs/ | 164
 COUNT | N2 | docs/ | 1
 COUNT | N3 | docs/ | 0
 COUNT | N4 | docs/ | 9

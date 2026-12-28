@@ -257,6 +257,14 @@ interruption, run `sudo spoolwarden features apply` to restore the configured li
 
 ## Offline inventory migration
 
+On a Hub, in the source folder (Ubuntu has no `python`, and the Hub's inventory service answers on port 7913):
+
+```bash
+python3 tools/capture-inventory.py http://127.0.0.1:7913 snapshot.json
+sudo /opt/filament-kit/venv/bin/python tools/import-inventory.py snapshot.json inventory.db
+sudo /opt/filament-kit/venv/bin/python tools/import-inventory.py --verify snapshot.json inventory.db
+```
+
 Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. Before cutover, run `python tools/import-inventory.py --verify snapshot.json inventory.db` against the same offline snapshot. Verification opens the staged database read-only, checks SQLite integrity, and compares every ID, relationship and stored field across all three tables. A difference returns a nonzero exit status. Keep independent writers stopped until verification and cutover are complete.
 
 ## Native inventory HTTP service
@@ -277,7 +285,7 @@ To roll back an existing native database, stop its writers, retain a backup of i
 
 ## Managing the local inventory service
 
-For a managed installation, quiesce inventory writers and stage the verified migrated database at `/var/lib/spoolwarden-inventory/inventory.db`. Give the system account and group `spoolwarden-inventory` ownership of the directory and database, with directory mode 0700 and file mode 0600. Provision the account before staging on a new host.
+For a managed installation, quiesce inventory writers, run `sudo systemctl stop filament-kit-inventory.service` and stage the verified migrated database at `/var/lib/spoolwarden-inventory/inventory.db`. Give the system account and group `spoolwarden-inventory` ownership of the directory and database, with directory mode 0700 and file mode 0600. Provision the account before staging on a new host.
 
 On 0.8.0 and later a new install is already native. Settings of the move from 0.7.x: `inventory_backend` is `native` and `spoolman_url` (written for a rollback to 0.7.x) is `http://127.0.0.1:7913`, with the server feature enabled. Run `sudo spoolwarden features apply`. Apply installs and starts the dedicated systemd unit, checks that the migrated tables answer, and then retires the old local Spoolman service. Selecting another backend on a later apply disables the native service and retains its database. Reconcile writes before changing authorities again.
 

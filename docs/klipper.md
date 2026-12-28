@@ -23,8 +23,8 @@ Moonraker's port is 7125; if yours differs, add `--port <number>`.
 
 The command reports the printer model (from the printer data file), its filament system (one extruder, a
 toolchanger, an AFC unit such as a Box Turtle, a Happy Hare MMU), and its slots. Use the printer's host name when it
-has one; an address works too. A name that doesn't resolve yet is still saved, with a note, and so is an address outside
-your home network (the note says how to allow it).
+has one; an address works too. A name that doesn't resolve is refused. An address outside your home network is saved,
+with a note that says how to allow it.
 
 - **Discover printers:** `sudo spoolwarden printer scan` looks for Moonraker on the Hub's own network (at
   most 256 addresses, only when you run it); `--subnet <network>` scans another range, up to 256 addresses. A scan asked for through the Hub's API keeps to the private networks the Hub may reach (10.x, 172.16-31.x, 192.168.x), one at a time with 30 seconds between them. Printers that announce themselves (Moonraker's `[zeroconf]`) appear by

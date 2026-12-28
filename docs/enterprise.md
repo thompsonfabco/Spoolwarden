@@ -24,10 +24,11 @@ secrets and audit trail live in PostgreSQL (a dedicated local cluster by default
 
 ### Which database holds the current data?
 
-**A Linux Hub that holds no data yet when you first turn Enterprise on starts on PostgreSQL** (`ENTERPRISE_PG`), with
-nothing to convert. **Any other Enterprise Hub uses split storage until you convert it:** Enterprise adds PostgreSQL for
-the domains below, and inventory and other Hub data still use SQLite and files. Back up the whole Hub and keep the keys
-separately. On split storage, a PostgreSQL dump alone cannot recover the whole installation.
+**A Linux Hub installed with Enterprise from the start (`--modules server,enterprise`) starts on PostgreSQL**
+(`ENTERPRISE_PG`), with nothing to convert. **A Hub that has run without it uses split storage until you convert it:**
+Enterprise adds PostgreSQL for the domains below, and inventory and other Hub data still use SQLite and files. Back up
+the whole Hub and keep the keys separately. On split storage, a PostgreSQL dump alone cannot recover the whole
+installation.
 
 Run `sudo spoolwarden status` on the Hub. The database mode row in Checks shows the mode and, when
 available, the record generation. It appears even with Enterprise turned off. Recording the current
@@ -35,10 +36,10 @@ layout leaves your data in place. Moving it is a separate step (see "Moving all 
 
 | Mode in Checks | What the Hub allows |
 |---|---|
-| `HOME` | Read and write local files and SQLite databases. Windows Hubs stay in this mode. |
-| `LEGACY_SPLIT` | Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
+| `HOME` | Checks shows **Files on this Hub**. Read and write local files and SQLite databases. |
+| `LEGACY_SPLIT` | Checks shows **Enterprise: part in PostgreSQL, part in files**. Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
 | `MIGRATING` | Only the migration may open protected stores. Wait for maintenance to finish before retrying ordinary requests. |
-| `ENTERPRISE_PG` | Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
+| `ENTERPRISE_PG` | Checks shows **PostgreSQL**. Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
 | `RECOVERY_REQUIRED` | Check the installation with `sudo spoolwarden datastore verify`. Protected reads and writes are blocked until recovery. |
 
 ### Moving all Hub data to PostgreSQL
@@ -53,7 +54,7 @@ before you start:
 
 Prepare the Hub first:
 
-1. Turn Enterprise on. Windows Hubs stay in `HOME` and cannot be converted.
+1. Turn Enterprise on. The Hub runs on Ubuntu; there is no Hub for Windows.
 2. Only the built-in inventory is converted. Bring an old one in with `sudo spoolwarden inventory import`.
 3. Bring the database layout up to date: `sudo spoolwarden enterprise db migrate`.
 4. Set a backup password with `sudo spoolwarden backup password`, then run `sudo spoolwarden datastore prepare-backup`.
@@ -75,7 +76,8 @@ conversion ends. It works from a snapshot in `/var/lib/spoolwarden-conversion`, 
 activates the database. The old files are moved to `/var/lib/spoolwarden-authority-archive/<cutover id>`, read-only
 and for root only, and are removed after 90 days. On a Hub whose
 Enterprise is switched off, the move also sets up the Hub's database connection before it starts the services.
-Enterprise stays off in the saved settings, and signing in is required as on every Hub on PostgreSQL.
+Enterprise stays off in the saved settings. Turn on sign-in next:
+[Switching Enterprise on](#switching-enterprise-on-in-order), steps 2 and 3.
 
 If it stops before activation, `sudo spoolwarden datastore migrate --resume` goes on and
 `sudo spoolwarden datastore migrate --abandon` returns the Hub to how it was. After activation only `--resume` is
@@ -92,7 +94,7 @@ page, with its command, or with `sudo spoolwarden config set <key> <value>`:
 - A list or an object is given as JSON, or read from a file with `sudo spoolwarden config set <key> --file PATH`.
 - `null` takes an optional setting back to its default.
 - A value that is not accepted is refused, saying what is expected, and nothing is saved.
-- `spoolwarden config get <key>` prints the value in effect.
+- `sudo spoolwarden config get <key>` prints the value in effect.
 - After a change the command says when it takes effect, or which command to run.
 
 Each change is recorded as a `settings.changed` event with who made it and the key, never the value. The keys are in
@@ -190,7 +192,7 @@ is running. For storage readiness, read `X-Spoolwarden-Datastore-Mode` and
 See the [datastore mode contract](architecture/datastore-mode.md#availability-and-errors) for the action
 associated with each code.
 
-**See the state.** `spoolwarden datastore show` and `spoolwarden status` need no `sudo`. Beside the mode and
+**See the state.** Run `sudo spoolwarden datastore show` or `sudo spoolwarden status`. Beside the mode and
 the reason they report the conversion's last checkpoint (phase, progress and when it was seen).
 `datastore show` also gives the age of the last backup the conversion verified and, in `ENTERPRISE_PG`, what
 the local Hub's readiness check says. `status unavailable` means the status file is damaged, belongs to
@@ -335,7 +337,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 
 ### Local cluster configuration
 
-`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18; a newer Ubuntu: the version its `postgresql` package depends on, among 16, 17 and 18). A Hub that already has this cluster keeps its version, also after an Ubuntu upgrade without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
+`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18; a newer Ubuntu: the version its `postgresql` package depends on, among 16, 17 and 18). Releases up to 0.8.2 ask for PostgreSQL 16 by name, so Enterprise cannot be installed with them on Ubuntu 26.04. A Hub that already has this cluster keeps its version, also after an Ubuntu upgrade without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
 
 - **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
   - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).
@@ -550,7 +552,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 
 ### The `enterprise_db` Checks row
 
-`spoolwarden status`, the Hub page Overview, the Enterprise "Database" panel, the phone web app and the Android app (read-only) report the `hub.enterprise-db` check, with the module on or on a converted Hub:
+`sudo spoolwarden status`, the Hub page Overview, the Enterprise "Database" panel, the phone web app and the Android app (read-only) report the `hub.enterprise-db` check, with the module on or on a converted Hub:
 
 | State | Meaning | Action |
 |---|---|---|
@@ -597,7 +599,7 @@ A print job that is assigned to a printer reserves filament on the spools it wil
 
 Print Management keeps every print file until you set `print_files.keep_days`: `sudo spoolwarden config set print_files.keep_days 90`, or **Days since a file was last used** under **Production > Print files** on the Hub page (the right that changes Print Management's settings, `production.settings.manage`). `0`, the default, keeps files for ever; other values are 7 to 3650 days. A file's days count from its upload or from the latest job that used it, whichever is later.
 
-The daily maintenance removes the bytes only. The job, its history, name, hash, sizes, weights and approvals stay, and the job shows when its file was cleaned up. Uploading the same file again brings it back. A file that several uploads share stays until every use of it is old, and a file that a waiting, running, held or unsettled job, a reservation, a recovery or an open upload needs is never removed. Nothing is removed while a recovery hold is set. The days that the clean-up counts move forward by at most two per daily run, so a clock that jumps ahead does not empty the store at once. Each run records the event `extension.print_management.files_cleaned` with the number of files and bytes; `spoolwarden status` shows the setting, the last run and the next one.
+The daily maintenance removes the bytes only. The job, its history, name, hash, sizes, weights and approvals stay, and the job shows when its file was cleaned up. Uploading the same file again brings it back. A file that several uploads share stays until every use of it is old, and a file that a waiting, running, held or unsettled job, a reservation, a recovery or an open upload needs is never removed. Nothing is removed while a recovery hold is set. The days that the clean-up counts move forward by at most two per daily run, so a clock that jumps ahead does not empty the store at once. Each run records the event `extension.print_management.files_cleaned` with the number of files and bytes; `sudo spoolwarden status` shows the setting, the last run and the next one.
 
 A removed file cannot be brought back, except by uploading it again or by restoring a backup made before the run. A new job for a removed file is refused (`file_cleaned`), and a download answers `410 file_cleaned`. PostgreSQL uses the freed space again for new data; the database does not get smaller on the disk. The next backup does.
 
@@ -730,10 +732,10 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 ## 7. Upgrades and rollbacks
 
 - **PostgreSQL minor versions:** arrive through normal Ubuntu `apt` security updates. Sign-in and Enterprise changes pause briefly (returning `503 ent_db_unavailable`) while the cluster restarts, then resume automatically.
-- **PostgreSQL major versions (before upgrading Ubuntu):** run `sudo spoolwarden enterprise db upgrade`. It stops Hub units, the preset build's path unit and the Filament Catalog timer, takes a pre-upgrade dump, runs `pg_upgradecluster` to the target major, re-verifies configuration, grants, policies and start-up self-checks, and restarts the units while keeping the old cluster stopped until you run `sudo spoolwarden enterprise db upgrade --drop-old`. If the upgrade fails, the path unit and the timer are started again. The Checks row warns whenever the local cluster major is below the system default.
+- **PostgreSQL major versions (after upgrading Ubuntu):** Ubuntu 24.04 offers only PostgreSQL 16. After an upgrade to 26.04, run the installer once more (the Hub does not start before that). The database stays on 16 and works, but 26.04 has no package of 16, so it gets no more updates from there. Then run `sudo apt install postgresql-18`, and then `sudo spoolwarden enterprise db upgrade`. It stops Hub units, the preset build's path unit and the Filament Catalog timer, takes a pre-upgrade dump, runs `pg_upgradecluster` to the target major, re-verifies configuration, grants, policies and start-up self-checks, and restarts the units while keeping the old cluster stopped until you run `sudo spoolwarden enterprise db upgrade --drop-old`. If the upgrade fails, the path unit and the timer are started again. The Checks row warns whenever the local cluster major is below the system default.
 - **An update that was cut** (power, a closed session) while or after the database was migrated is finished by one command: `sudo spoolwarden update`. It migrates what is left, sets the Hub up and starts it, without asking the release server and without a reboot.
 - **Schema migrations:** `modules apply` and updates run `sudo spoolwarden enterprise db migrate` as `sw_owner` in a single transaction (taking a pre-migrate dump to `/var/backups/filament-kit/pre-migrate-<from>-<to>-<date>.dump` when migrations are pending). If a migration fails, the entire transaction rolls back and the updater restores the previous release.
-- **Rolling back a Hub release:** schema changes follow an expand-and-contract discipline (`compatible_from` only advances one release after an expansion). When an older release runs `db migrate` over a newer compatible schema (`compatible_from <= required`), it applies nothing, never drops or revokes anything, and renders only its own manifest entries additively. If the target release is older than `compatible_from`, `spoolwarden update --rollback` refuses before installing anything, and the Hub keeps Enterprise closed with a Checks row directing you to update or restore the pre-migrate dump.
+- **Rolling back a Hub release:** schema changes follow an expand-and-contract discipline (`compatible_from` only advances one release after an expansion). When an older release runs `db migrate` over a newer compatible schema (`compatible_from <= required`), it applies nothing, never drops or revokes anything, and renders only its own manifest entries additively. If the target release is older than `compatible_from`, `sudo spoolwarden update --rollback` refuses before installing anything, and the Hub keeps Enterprise closed with a Checks row directing you to update or restore the pre-migrate dump.
 
 ---
 
@@ -1077,7 +1079,7 @@ If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
 - `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
 - The preset build and the Filament Catalog update do not start a database that was stopped by hand: they end with an error, and `status` says what failed, when, and what happens next. A preset build still waiting is started again by the Hub when the database is back (in its 5-minute round) and when the Hub restarts.
 - The daily Filament Catalog update never gets the master key: it is the job that talks to the internet. For a stored GitHub token and for its event log entries it asks the Hub over `jobs.sock` in the Hub unit's runtime directory (`0600`, the service account and root only), which opens that one token and records `catalog.changed` events and nothing else. While the Hub is stopped or restarting, a public catalog still updates, a private one fails and says the token was not used, the next daily run tries again, and the run's event log entries are said to be lost (they are not queued). `sudo spoolwarden catalog update` and the Hub page have the key and do not use the socket.
-- Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running. The Hub page does not open: it answers `503` with "Enterprise database is unavailable. Sign-in and changes are paused until it returns.", so its Checks cannot be read there. `spoolwarden status` and `sudo spoolwarden enterprise db status` show the `enterprise_db` row.
+- Base Hub functions that need no Enterprise user (inventory sync, printer bridges, TLS listener, `/api/hub`) keep running. The Hub page does not open: it answers `503` with "Enterprise database is unavailable. Sign-in and changes are paused until it returns.", so its Checks cannot be read there. `sudo spoolwarden status` and `sudo spoolwarden enterprise db status` show the `enterprise_db` row.
 - Alerts from the Checks wait for whatever cannot be read (all of them while the database does not answer, a restore is unfinished, the schema does not fit or no connection is free; one row or step when only that read fails): none is raised or cleared, `status` has a row that says so, and the Hub's log has one line when the wait begins and one when it ends.
 
 ### Recover access at the root terminal

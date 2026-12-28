@@ -11,13 +11,13 @@ cannot relax HTTP sign-in, even on loopback. See the [recovery commands](../ente
 
 | Recorded mode | Allowed data access |
 |---|---|
-| `HOME` | Existing files and SQLite. Enterprise is absent. Windows Hubs always use this mode and have no root writer. |
+| `HOME` | Existing files and SQLite. Enterprise is absent. The Hub runs on Ubuntu; there is no Hub for Windows. |
 | `LEGACY_SPLIT` | Enterprise tables use PostgreSQL. Inventory and the remaining local domains keep their existing stores. Keep both parts in backups. |
 | `MIGRATING` | Only the migration holding the installation lock may change data. Other callers see maintenance. |
 | `ENTERPRISE_PG` | PostgreSQL is the sole active Hub authority, including when a feature is off. Deny legacy SQLite and authoritative file opens, including reads. Refuse operations without a PostgreSQL implementation. |
 | `RECOVERY_REQUIRED` | Keep data closed. Report the failed invariant. Require explicit root revalidation or migration recovery as appropriate. |
 
-Root may recompute between the first two modes. The only forward cutover is from either through `MIGRATING` to `ENTERPRISE_PG`. Returning to files requires a separately authorized uninstall with a validated reverse export, which this release does not have. Demo follows the installation's sign-in rules, writes only through `demo.where` and remains disabled in unified mode until it has its own isolated schema.
+Root may recompute between the first two modes. The only forward cutover is from either through `MIGRATING` to `ENTERPRISE_PG`. The mode never returns to files: `datastore export-legacy` writes the data out as files for another installation and changes neither the record nor the database. Demo follows the installation's sign-in rules, writes only through `demo.where` and remains disabled in unified mode until it has its own isolated schema.
 
 ### Root record and initial selection
 
@@ -100,7 +100,7 @@ Guard every authoritative file writer and SQLite open before side effects. Inclu
 - Keep settings together initially. At repository migration move ordinary settings into PostgreSQL and retain startup facts such as database configuration presence, inventory selection and port locally. Migrate profile builds and library versions too. Choose binary columns or large objects using measured payload sizes.
 - Guard push keys, webhook secrets, OAuth state and integration credentials until the secret store takes ownership. Setup codes, lockouts, trusted devices and the web passphrase stay local pending their separate recovery design. The backup password remains local.
 - The records of unfinished and recent saves (`<state>/intake-saves`, guard code I30, `inventory/save_records.py`) are read and written by the Hub process only. Each `<key>.xml` ends with its checksum. `<key>.tag` marks a record that reserves a tag, so a tag check reads those records alone. Finished records are removed after 30 days and their keys stay in `finished.txt`. The mark in the spool's own payload, not the record, decides whether a spool exists. A damaged record is set aside and shown in Checks.
-- `ENTERPRISE_PG` has no place for these records yet. There the Hub offers no save ids, refuses a save that carries one before any write, and leaves existing files untouched. `MIGRATING` and `RECOVERY_REQUIRED` refuse, and the unfinished saves go on when the mode is healthy again.
+- In `ENTERPRISE_PG` these records are rows of `intake.save_record`, and existing files are left untouched. `MIGRATING` and `RECOVERY_REQUIRED` refuse, and the unfinished saves go on when the mode is healthy again.
 - In `HOME` without sign-in the web unit asks the Hub for exactly two actions, `POST /api/web/add` and `POST /api/web/open` (`middleware.WEB_SAVE_ROUTES`). The Hub takes them only with the web unit's own pairing, from a loopback address and without a forwarding header, while the `web` feature is on. An unreachable or older Hub is a refusal, never a direct write. In the other modes that unit writes as before, under the same guards.
 - The audit spool may buffer events during a genuine outage. It never authorizes a data mutation or serves reads. Drain only into the verified bound database. Never convert an identity or mode refusal into a buffered success.
 
