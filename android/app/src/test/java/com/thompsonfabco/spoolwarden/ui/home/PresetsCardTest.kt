@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.ui.home
 
+import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.BuildAttempt
 import com.thompsonfabco.spoolwarden.net.BuildInfo
 import com.thompsonfabco.spoolwarden.net.InstalledInfo
@@ -7,6 +8,8 @@ import com.thompsonfabco.spoolwarden.net.PcFailure
 import com.thompsonfabco.spoolwarden.net.PcInfo
 import com.thompsonfabco.spoolwarden.net.ProfileStatus
 import com.thompsonfabco.spoolwarden.net.UpdatesInfo
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,6 +115,38 @@ class PresetsCardTest {
             listOf(PresetLine("No presets built yet"), PresetLine("Slicer Sync is not set up", mark = PresetMark.NotSetUp, row = PresetRow.OnPc)),
             presetLines(ProfileStatus(), res, fmt),
         )
+    }
+
+    /** A status as the Hub sends it, with one build run that did not succeed and [rest] as its other keys. */
+    private fun unbuilt(rest: String): ProfileStatus = Json { ignoreUnknownKeys = true }
+        .decodeFromString("{\"last_attempt\":{\"at\":\"x\",\"ok\":false,$rest}}")
+
+    @Test fun aNewHubSaysNoPcHasSentPresetsAndShowsNoFailure() {
+        val s = unbuilt(""""error":"no Bambu Studio system presets yet: install and pair the PC sync"""")
+        assertEquals(
+            listOf(
+                PresetLine("No presets built yet"),
+                PresetLine(
+                    "No Bambu Studio presets yet. Set up Slicer Sync on your PC; it sends them at its first run",
+                    row = PresetRow.LastBuild,
+                ),
+                PresetLine("Slicer Sync is not set up", mark = PresetMark.NotSetUp, row = PresetRow.OnPc),
+            ),
+            presetLines(s, res, fmt),
+        )
+    }
+
+    @Test fun eachWaitTheHubNamesIsShownInItsWordsAndIsNoFailure() {
+        val texts = mapOf(
+            "presets_wait_orca_off" to R.string.presets_wait_orca_off,
+            "presets_wait_orca" to R.string.presets_wait_orca,
+            "presets_wait_sync" to R.string.presets_wait_sync,
+        )
+        for ((key, text) in texts) {
+            val lines = presetLines(unbuilt(""""error":"words of the Hub","wait":"$key""""), res, fmt)
+            assertEquals(key, PresetLine(res.getString(text), row = PresetRow.LastBuild), lines[1])
+            assertEquals(key, 0, lines.count { it.error })
+        }
     }
 
     @Test fun aFailureWithoutTextStillSaysSo() {
