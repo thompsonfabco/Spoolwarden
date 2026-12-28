@@ -330,7 +330,8 @@ COUNT | N6 | android/ | 3
 COUNT | N7 | android/ | 69
 COUNT | N7 | android/app/src/main/ | 36
 COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
-COUNT | N1 | docs/ | 161
+# +3: the dry walk's commands name the program folder and the inventory unit as they are on a Hub
+COUNT | N1 | docs/ | 164
 COUNT | N2 | docs/ | 1
 COUNT | N3 | docs/ | 0
 COUNT | N4 | docs/ | 9

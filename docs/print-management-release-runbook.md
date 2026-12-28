@@ -24,10 +24,12 @@ sudo spoolwarden print-management status
 
 Check the active profile and any reported refusal. Do not bypass printer qualification, local activation, permissions or maintenance holds. Copying configuration to another machine is not sufficient to activate Print Management.
 
+Switch Print Management on with `sudo spoolwarden features on print_management`; it offers Enterprise too.
+
 ## Stop new work before disabling or narrowing Print Management
 
 1. On the Hub, run `sudo spoolwarden print-management drain`.
-2. Run `sudo spoolwarden print-management status` and review the drain state.
+2. Run `sudo spoolwarden print-management status` and review the drain state. Pending, admitted and uncertain work is shown on the Hub page under **Production**, only after signing in (multi-user sign-in on).
 3. Reconcile all admitted, running or uncertain work. Confirm physical printer state before treating an uncertain command as complete. Do not remove printer integrations that are still required for reconciliation.
 4. Disable Print Management using `sudo spoolwarden features menu`, or apply the intended narrower configuration. The Hub refuses changes while work remains unresolved or the drain is unconfirmed.
 

@@ -620,8 +620,8 @@ are placed where they were before. Nothing is lost, and spools already stored ke
   Individual containers location that takes any material. The overflow location becomes the default overflow, and
   the sealed-stock location takes the sealed spools.
 - The old settings stay in `/etc/filament-kit/config.json`, untouched, but are no longer read. The list lives in
-  `/var/lib/filament-kit/storage.xml`, which is part of a backup. After `sudo spoolwarden update --rollback` the older
-  release reads its old settings again; changes you made to the list do not go back with it.
+  `/var/lib/filament-kit/storage.xml`, which is part of a backup. A release from before the list reads
+  its old settings again, without the changes made to the list; 0.8.2 has the list and keeps it, changes included.
 - When one name had two jobs, the upgrade keeps the two apart and shows **Storage locations were converted. Check
   them.** under the list on the Hub page and in `sudo spoolwarden locations`. This happens when the box prefix is also
   the name of the PLA rack, the overflow or the sealed location (the boxes are then called `<name> (containers)`),
@@ -1767,7 +1767,8 @@ There are three ways to bring an inventory you already have into the Hub:
 - **Two snapshot tools.** `tools/capture-inventory.py` saves an inventory to a file and `tools/import-inventory.py`
   makes a new inventory database from that file. They are in the program's source, not in an installed release, and
   they do not put that database into a running Hub:
-  [Offline inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#offline-inventory-migration).
+  [Offline inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#offline-inventory-migration). From one Hub to
+  another, use a backup.
 
 ## Importing a spool list twice
 
@@ -2114,13 +2115,18 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 Spoolwarden was called filament-kit; the old command remains a compatibility alias for `spoolwarden`.
 
 `sudo spoolwarden update` downloads the newest release, checks its signature and hash as get.sh does, stops
-Spoolwarden, installs it (no questions) and starts it again. It keeps your spools, settings, key and paired phones, and the
+Spoolwarden, installs it (from 0.8.2 it asks once first) and starts it again. It keeps your spools, settings, key and paired phones, and the
 version it replaced: `sudo spoolwarden update --rollback` goes back to that one. `sudo spoolwarden update --check`
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
 
-**The button on the page, from 0.8.2.** It refuses while a set-up printer is off ("Active managed work prevents updating"), without naming it.
-Switch the printers on, or remove the one that is gone, or install by hand as described below. A Klipper printer saved while the
-Klipper Feature is off counts too: switch the Feature on and remove it.
+**Before you update from 0.8.2:**
+
+- First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts).
+- Switch your printers on. While a set-up printer is off, both the button on the Hub page and `sudo spoolwarden update` refuse ("A configured printer is active or has unknown job status" or "Active managed work prevents updating") without naming it. For a printer that is gone, run `sudo spoolwarden printer forget <printer>`. A Klipper printer saved while the Klipper Feature is off counts too: switch the Feature on and forget it.
+- If the page says only that the update failed, press **Show the whole log** for the reason.
+- You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` is not possible: make a backup and copy it off the Hub first.
+
+**After an Ubuntu upgrade** (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, with the same line as for the first install. Your data stays. Make a backup before the upgrade. With Enterprise, see also [PostgreSQL major versions](enterprise.md#7-upgrades-and-rollbacks).
 
 **Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
 Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses, changing nothing,
@@ -2171,7 +2177,8 @@ token in a file only root can read and run `sudo spoolwarden config set updates.
 
 Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing Slicer presets and previewing changes.
 
-To update manually, download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
+To update by hand, make a backup with `sudo spoolwarden backup create` and copy it off the Hub first: after an install by hand `sudo spoolwarden update --rollback`
+is not possible. Then download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 For upgrades or rollbacks involving v0.2.x–v0.4.x, consult the [historical upgrade instructions](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/user-guide.md#update). Those procedures are not instructions for a current installation.
 
