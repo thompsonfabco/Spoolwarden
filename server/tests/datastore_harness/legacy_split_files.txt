@@ -458,3 +458,4 @@ test_enterprise_pg_idle_scope.py
 test_w01_enrol_page_browser.py
 test_w01_clock_skew_signin.py
 test_moved_hub_last.py
+test_w01_empty_hub_start.py
