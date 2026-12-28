@@ -1460,7 +1460,7 @@ done | sort -V | tail -n 1)
 KEPT="$OPT/program-before"
 keep_program() {
     local file
-    rm -rf "$KEPT" "$KEPT.marker" "$KEPT.files" && mkdir "$KEPT.files" || return 1
+    rm -rf "$KEPT" "$KEPT.marker" "$KEPT.files" "$KEPT.files.old" && mkdir "$KEPT.files" || return 1
     for file in uninstall.sh uninstall.sh.sha256 installed-release; do    # this release's own, not the next one's
         [ ! -f "$OPT/$file" ] || cp -p "$OPT/$file" "$KEPT.files/" || return 1
     done
@@ -1472,11 +1472,21 @@ put_program_back() {    # also after a cut between its own two moves
     [ ! -f "$MARKER" ] || { drop_kept_program; return; }    # the new program is whole
     if [ -d "$KEPT" ]; then rm -rf -- "$VENV" && mv "$KEPT" "$VENV" || return 1; fi
     if [ -d "$KEPT.files" ]; then
-        rm -f "$OPT/uninstall.sh" "$OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$OPT/" && rm -rf "$KEPT.files" || return 1
+        rm -f "$OPT/uninstall.sh" "$OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$OPT/" \
+            && rm -rf "$KEPT.files.old" && mv "$KEPT.files" "$KEPT.files.old" && rm -rf "$KEPT.files.old" || return 1
     fi
-    mv -f "$KEPT.marker" "$MARKER" && rm -f "$OPT/installing-release" && sync "$OPT"
+    mv -f "$KEPT.marker" "$MARKER" && rm -f "$OPT/installing-release" && sync "$OPT" || return 1
+    restart_put_back
 }
-drop_kept_program() { rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.marker.tmp" "$KEPT.files"; }
+restart_put_back() {    # a running program goes on with the files it started from; a unit that is off stays off
+    local unit verb
+    for unit in "${OPT##*/}.service" "${OPT##*/}-inventory.service"; do
+        verb=try-restart
+        ! systemctl is-enabled --quiet "$unit" 2>/dev/null || verb=restart
+        systemctl "$verb" "$unit" || echo "warning: $unit did not restart (see journalctl -u $unit)" >&2
+    done
+}
+drop_kept_program() { rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.marker.tmp" "$KEPT.files" "$KEPT.files.old"; }
 # END program kept
 put_program_back || die "the program that was installed before could not be put back from $KEPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 begin_program_files
@@ -1585,6 +1595,53 @@ if [ -f "$HERE/uninstall.sh" ]; then
     printf '%s %s\n' "${release_name%%-*}" "${removal_sum%% *}" > "$OPT/uninstall.sh.sha256"
 fi
 # END removal script
+# A custom list is closed first (what the chosen modules need goes on too), so the checks below see
+# the real set: --modules station,printers has a server and needs no address.
+check_words() {
+if [ "$MODE" = custom ]; then
+    CUSTOM=$(FK_MODULES="$CUSTOM" "$VENV/bin/python" -I -c '
+import os, sys
+from spoolwarden import modules
+try:
+    chosen, notes = modules.close_selection(os.environ["FK_MODULES"].split(","))
+except modules.ModuleError as e:
+    names = ", ".join(modules.MODULES)
+    sys.exit(f"error: {e}\nfix: use feature names from: {names}")
+for note in notes:
+    print(note, file=sys.stderr)
+print("," + ",".join(n for n in modules.MODULES if n in chosen))
+') || exit 1
+fi
+# With the server on this machine the station reads it over loopback; an address would break that link.
+case "$MODE:$CUSTOM,:$SETS" in
+    custom:*,server,*:*"set station.allow="*)
+        die "station.allow is for a station without the server on this machine; with server in the feature list the station is linked locally, so drop --set station.allow" ;;
+esac
+# A station whose server is on another machine needs that server's address (spec section 3):
+# station mode, or custom with station on and server off.
+NEED_ADDR=0
+case "$MODE" in
+    station) NEED_ADDR=1 ;;
+    custom)
+        case "$CUSTOM," in
+            *,station,*)
+                case "$CUSTOM," in
+                    *,server,*) ;;
+                    *) NEED_ADDR=1 ;;
+                esac
+                ;;
+        esac
+        ;;
+esac
+if [ "$NEED_ADDR" -eq 1 ] && [ -z "$SERVER_ADDR" ] && ! [ -t 0 ]; then
+    die "station mode needs the Hub's address: run again with --server <name-or-IP>"
+fi
+}
+# BEGIN words checked early
+# A word of the command line is refused here, while the program that ran before can still be put back whole.
+WORDS_CHECKED=""    # 1: the words are checked; the menu's choices are checked after the menu
+[ -z "${MODE:-}" ] || { check_words; WORDS_CHECKED=1; }
+# END words checked early
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 end_program_files
 # BEGIN database driver
@@ -1806,45 +1863,8 @@ if [ -z "$MODE" ] && [ "$FIRST_INSTALL" -eq 1 ] && [ -t 0 ]; then
         esac
     fi
 fi
-# A custom list is closed first (what the chosen modules need goes on too), so the checks below see
-# the real set: --modules station,printers has a server and needs no address.
-if [ "$MODE" = custom ]; then
-    CUSTOM=$(FK_MODULES="$CUSTOM" "$VENV/bin/python" -I -c '
-import os, sys
-from spoolwarden import modules
-try:
-    chosen, notes = modules.close_selection(os.environ["FK_MODULES"].split(","))
-except modules.ModuleError as e:
-    names = ", ".join(modules.MODULES)
-    sys.exit(f"error: {e}\nfix: use feature names from: {names}")
-for note in notes:
-    print(note, file=sys.stderr)
-print("," + ",".join(n for n in modules.MODULES if n in chosen))
-') || exit 1
-fi
-# With the server on this machine the station reads it over loopback; an address would break that link.
-case "$MODE:$CUSTOM,:$SETS" in
-    custom:*,server,*:*"set station.allow="*)
-        die "station.allow is for a station without the server on this machine; with server in the feature list the station is linked locally, so drop --set station.allow" ;;
-esac
-# A station whose server is on another machine needs that server's address (spec section 3):
-# station mode, or custom with station on and server off.
-NEED_ADDR=0
-case "$MODE" in
-    station) NEED_ADDR=1 ;;
-    custom)
-        case "$CUSTOM," in
-            *,station,*)
-                case "$CUSTOM," in
-                    *,server,*) ;;
-                    *) NEED_ADDR=1 ;;
-                esac
-                ;;
-        esac
-        ;;
-esac
+[ -n "${WORDS_CHECKED:-}" ] || check_words
 if [ "$NEED_ADDR" -eq 1 ] && [ -z "$SERVER_ADDR" ]; then
-    [ -t 0 ] || die "station mode needs the Hub's address: run again with --server <name-or-IP>"
     while :; do
         SERVER_ADDR=""
         read -r -p "Server address (name or IP): " SERVER_ADDR || true
