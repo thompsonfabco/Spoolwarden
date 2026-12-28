@@ -743,6 +743,8 @@ def half_install() -> str | None:
     opt = config.paths().opt
     if (opt / ".fk-installed").exists() or not (opt / "venv").is_dir():
         return None
+    if (opt / "program-before.marker").is_file():    # the program that ran before is kept: put back without a download
+        return "sudo spoolwarden update"
     try:    # the release that is half in place (install.sh writes it down and removes it once whole)
         earlier = (opt / "installing-release").read_text(encoding="ascii").strip()
     except (OSError, UnicodeDecodeError):

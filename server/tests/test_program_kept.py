@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
 
-from spoolwarden import safe_fs
+from spoolwarden import config, safe_fs, updates
 from test_d1111_installer import _TEXT, _block, _function
 
 pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="install.sh runs on a Linux Hub only")
@@ -68,7 +69,9 @@ def test_the_next_run_of_the_installer_puts_back_what_a_cut_one_left(tmp_path, c
     start = _TEXT[_TEXT.index("# END program kept\n"):_TEXT.index("begin_program_files\nrebuild=0")]
     done = _bash(opt, start)
     assert done.returncode == 0, done.stderr
-    assert _program(opt) == "old" and (opt / "installed").read_text(encoding="utf-8") == "old release"
+    new = cut == "new marker written"    # the new program is whole: the copy is removed, not put back
+    assert _program(opt).strip() == ("new" if new else "old")
+    assert (opt / "installed").read_text(encoding="utf-8").strip() == ("new" if new else "old release")
     assert not (opt / "program-before.marker").exists()
 
 
@@ -116,3 +119,91 @@ def test_after_an_ubuntu_upgrade_a_command_says_to_run_the_installer(tmp_path, h
     done = subprocess.run([shutil.which("bash"), "-c", code, "bash", str(tmp_path), command], capture_output=True,
                           text=True, timeout=60, check=False)
     assert ("went-on" not in done.stdout) == says == ("program needs to be set up again" in done.stderr), done.stderr
+
+
+def _wrapper() -> str:
+    return (Path(__file__).resolve().parents[2] / "install" / "spoolwarden-cli.sh").read_text(encoding="utf-8")
+
+
+def _put_back(opt: Path, *words: str, before: str = "") -> subprocess.CompletedProcess:
+    wrapper = _wrapper()
+    part = wrapper[wrapper.index('MARKER="$KIT_OPT/'):wrapper.index('if [ -d "$KIT_OPT" ] && [ ! -f "$MARKER" ]')]
+    code = ('set -euo pipefail\nKIT_OPT="$1"; shift\nid() { echo 0; }\nkit_installing() { return 1; }\n'
+            'systemctl() { :; }\n' + before + part)
+    return subprocess.run([shutil.which("bash"), "-c", code, "bash", str(opt), *words], capture_output=True, text=True,
+                          timeout=60, check=False)
+
+
+@pytest.mark.parametrize("words", [("update",), ("--color", "never", "update"), ("update", "--check"),
+                                   ("catalog", "update")])
+def test_a_whole_new_program_stays_and_only_the_update_command_acts(tmp_path, words):
+    opt = _hub(tmp_path)
+    assert _bash(opt, "keep_program\n" + _HALF_NEW + 'echo new > "$MARKER"\n').returncode == 0
+    (opt / (".fk" + "-installed")).write_text("new release", encoding="utf-8")
+    assert _put_back(opt, *words).returncode == 0
+    acts = words[-1] == "update" and "catalog" not in words
+    assert _program(opt).strip() == "new"
+    assert (opt / "program-before.marker").exists() != acts
+
+
+@pytest.mark.parametrize("words", [("update", "--check"), ("catalog", "update")])
+def test_other_commands_leave_a_cut_program_alone(tmp_path, words):
+    opt = _hub(tmp_path)
+    assert _bash(opt, "keep_program\n" + _HALF_NEW).returncode == 0
+    assert _put_back(opt, *words).returncode == 0
+    assert _program(opt).strip() == "new" and (opt / "program-before.marker").exists()
+
+
+def test_a_stop_during_the_put_back_of_the_command_does_not_end_it(tmp_path):
+    opt = _hub(tmp_path)
+    assert _bash(opt, "keep_program\n" + _HALF_NEW).returncode == 0
+    done = _put_back(opt, "update", before='rm() { command rm "$@"; kill -TERM $$; kill -HUP $$; kill -INT $$; }\n')
+    assert done.returncode == 0 and _program(opt) == "old", done.stderr
+
+
+def test_a_second_stop_during_the_installers_put_back_does_not_end_it(tmp_path):
+    opt = _hub(tmp_path)
+    done = _bash(opt, _keeping() + 'HELD_TIMERS=()\n' + _block("timers on the way out") + _HALF_NEW
+                 + 'rm() { command rm "$@"; kill -TERM $$; }\nexit 1\n')
+    assert _program(opt) == "old" and (opt / "installed").exists(), done.stderr
+
+
+@pytest.mark.parametrize("by", ["installer", "command"])
+def test_a_put_back_brings_the_removal_script_and_the_release_of_that_program(tmp_path, by):
+    opt = _hub(tmp_path)
+    names = ("uninstall.sh", "uninstall.sh.sha256", "installed-release")
+    for name in names:
+        (opt / name).write_text("old", encoding="utf-8")
+    assert _bash(opt, "keep_program\n" + _HALF_NEW).returncode == 0
+    for name in names:
+        (opt / name).write_text("new", encoding="utf-8")
+    done = _bash(opt, "put_program_back\n") if by == "installer" else _put_back(opt, "update")
+    assert done.returncode == 0, done.stderr
+    assert [(opt / name).read_text(encoding="utf-8") for name in names] == ["old"] * 3
+    assert not list(opt.glob("program-before*"))
+
+
+@pytest.mark.parametrize("module, asked", [(True, True), (False, False)])
+def test_a_program_without_the_credentials_module_runs_as_its_release_did(tmp_path, module, asked):
+    wrapper = _wrapper()
+    part = wrapper[wrapper.index("has_credentials() {"):wrapper.index("# The service user is not a member")]
+    package = tmp_path / "venv" / "lib" / "python3.12" / "site-packages" / "spoolwarden"
+    package.mkdir(parents=True)
+    if module:
+        (package / "cli_credentials.py").write_text("", encoding="utf-8")
+    done = subprocess.run([shutil.which("bash"), "-c", 'KIT_OPT="$1"\n' + part + "has_credentials && echo asked\n",
+                           "bash", str(tmp_path)], capture_output=True, text=True, timeout=60, check=False)
+    assert ("asked" in done.stdout) == asked, done.stderr
+    assert "&& has_credentials; then" in wrapper
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_half_finished_hub_with_a_kept_program_is_told_the_update_command(tmp_path, monkeypatch, kept):
+    monkeypatch.setattr(config, "paths", lambda: types.SimpleNamespace(opt=tmp_path))
+    monkeypatch.setattr(updates, "_read_state", lambda: {})
+    (tmp_path / "venv").mkdir()
+    if kept:
+        (tmp_path / "program-before.marker").write_text("x", encoding="utf-8")
+    assert (updates.half_install() == "sudo spoolwarden update") == kept
+    wrapper = _wrapper()
+    assert 'repair="sudo spoolwarden update"' in wrapper
