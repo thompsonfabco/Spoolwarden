@@ -101,3 +101,18 @@ def test_update_puts_back_the_program_a_cut_run_left(tmp_path, command, restores
     assert done.returncode == 0, done.stderr
     assert (_program(opt) == "old") == restores == marker.exists(), done.stderr
     assert ("systemctl start" in done.stdout) == restores
+
+
+@pytest.mark.parametrize("has, command, says", [("python3.12", "status", True), ("python3.14", "status", False),
+                                                ("python3.12", "uninstall", False)])
+def test_after_an_ubuntu_upgrade_a_command_says_to_run_the_installer(tmp_path, has, command, says):
+    wrapper = (Path(__file__).resolve().parents[2] / "install" / "spoolwarden-cli.sh").read_text(encoding="utf-8")
+    part = wrapper[wrapper.index("now=$(readlink"):wrapper.index("# The switches every command takes")]
+    (tmp_path / "venv" / "bin").mkdir(parents=True)
+    (tmp_path / "venv" / "lib" / has).mkdir(parents=True)
+    (tmp_path / "python3.14").write_text("", encoding="utf-8")    # the system's Python now
+    (tmp_path / "venv" / "bin" / "python").symlink_to(tmp_path / "python3.14")
+    code = 'set -euo pipefail\nKIT_OPT="$1"; set -- "$2"\n' + part + "echo went-on\n"
+    done = subprocess.run([shutil.which("bash"), "-c", code, "bash", str(tmp_path), command], capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert ("went-on" not in done.stdout) == says == ("program needs to be set up again" in done.stderr), done.stderr

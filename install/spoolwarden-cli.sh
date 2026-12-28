@@ -76,6 +76,19 @@ print(p if isinstance(p, str) else "")
     fi
 fi
 
+# An Ubuntu upgrade changes the system Python's number: the program lies under the old one and no command can start.
+# `uninstall` is a script of its own and still runs.
+now=$(readlink -f "$KIT_OPT/venv/bin/python" 2>/dev/null) || now=""
+now=${now##*/}
+case "$now:$*" in
+    *uninstall*) ;;
+    python3.[0-9]*)
+        if [ -d "$KIT_OPT/venv/lib" ] && [ ! -d "$KIT_OPT/venv/lib/$now" ]; then
+            echo "Ubuntu was upgraded and the program needs to be set up again. Run the installer once more; your data stays." >&2
+            exit 1
+        fi ;;
+esac
+
 # The switches every command takes (`--plain`, `--no-progress`, `--json`, `--quiet`, `-q`, `--color <when>`) may stand
 # before the command, as in `sudo spoolwarden --plain backup create`: they are set aside here, so the route below is
 # chosen on the command itself, and they go on to the program in front of it.
