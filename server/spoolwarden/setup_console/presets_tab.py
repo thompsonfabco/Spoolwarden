@@ -50,7 +50,7 @@ def _view() -> dict:
     attempt = st.get("last_attempt")
     if isinstance(attempt, dict) and attempt.get("error"):      # holds whatever the exception held, a path usually
         attempt = {**attempt, "error": redact.text(str(attempt["error"]), known)}
-    if isinstance(attempt, dict) and attempt.get("error") == builds.NO_SYSTEM:    # no PC has sent anything: a wait, not a failure
+    if isinstance(attempt, dict) and attempt.get("error") == builds.NO_SYSTEM and not attempt.get("wait"):    # no PC has sent anything: a wait, not a failure
         attempt = {**attempt, "wait": "presets_wait_pc"}
     from ..profiles.generate import ORCA_NO_BAMBU
     no_bambu = {"orca_no_bambu": ORCA_NO_BAMBU} if ORCA_NO_BAMBU in (st.get("problems") or []) else {}

@@ -77,6 +77,8 @@ def status(sm) -> dict:
             "presets": st.get("presets"), "problems": st.get("problems", []),
             "pc_waiting": builds.pc_waiting_text(st.get("pc")), **pc_failure,
             **({"build_wait": wait} if (wait := (st.get("last_attempt") or {}).get("wait")) else {}),
+            **({"build_wait_pc": pc, "build_wait_since": st["last_attempt"]["wait_since"]}
+               if (pc := (st.get("last_attempt") or {}).get("wait_pc")) else {}),
             "note": "an uncovered filament joins a line by its name at the next build; add it to a line here "
                     "only when that would be the wrong line"}
 

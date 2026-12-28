@@ -329,9 +329,12 @@ def cmd_profiles_status() -> int:
     la = v["last_attempt"]
     if la and not la.get("ok") and la.get("error") and not builds.is_waiting(la) and la["error"] != builds.WAIT_LIVE:
         output.out(f"The last build attempt failed ({_when(la.get('at'))}): {str(la['error']).rstrip('.')}.")
-    if la and la.get("wait") in builds.WAIT_KEYS:
-        output.out(la["error"] + ".")
-    if la and la.get("error") == builds.WAIT_LIVE:
+    stale = builds.stale_wait_text(la)
+    if stale:
+        output.out(stale + ".")
+    elif la and la.get("wait") in (*builds.WAIT_KEYS, "presets_wait_pc"):
+        output.out((builds._words(la["wait"]) if la["wait"] == "presets_wait_pc" else la["error"]) + ".")
+    elif la and la.get("error") == builds.WAIT_LIVE:
         output.out("Waiting for the PC's next sync: the Slicer Sync runs every 10 minutes while Bambu Studio is closed, and the build follows its upload.")
     if v["waiting_text"]:
         output.out(v["waiting_text"].rstrip(".") + ".")
