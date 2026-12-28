@@ -668,6 +668,8 @@ def test_db_upgrade_refuses_remote_mode(tmp_path):
 @pytest.mark.parametrize("default, named", [(18, True), (16, False), (None, False)])
 def test_db_upgrade_with_nothing_newer_installed_names_the_package_of_the_systems_default(tmp_path, monkeypatch,
                                                                                         default, named):
+    from spoolwarden.enterprise.store import cluster
+    from spoolwarden.enterprise.store.cluster import ClusterInfo
     monkeypatch.setattr(cluster, "cluster_info", lambda: ClusterInfo(
         16, "spoolwarden", Path("/run/spoolwarden-db"), 5433, Path("/var/lib/postgresql/16/spoolwarden"), True, True))
     monkeypatch.setattr(cluster, "distro_default_major", lambda **kw: default)
