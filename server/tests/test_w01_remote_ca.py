@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sw_leftovers
 
 from fakes import serving
 from spoolwarden import apply, backup, config, perms
@@ -31,7 +32,7 @@ EVERY = {"hub": "ok", "web": "ok", "inventory": "ok", "root": "ok"}    # each ac
 @pytest.fixture(scope="module")
 def pki():
     """Two issuers: the server's CA and another one."""
-    base = Path(tempfile.mkdtemp(prefix="rca-pki-"))
+    base = sw_leftovers.own(tempfile.mkdtemp(prefix="rca-pki-"))
     base.chmod(0o755)
     yield SimpleNamespace(server=_generate_tls_pki(base / "one", "pg.remote.test", []),
                           other=_generate_tls_pki(base / "two", "pg.remote.test", []))
@@ -41,7 +42,7 @@ def pki():
 @pytest.fixture(scope="module")
 def server(pki, pg_cluster):
     """A real PostgreSQL that speaks TLS on ADDRESS; its port."""
-    base = Path(tempfile.mkdtemp(prefix="rca-pg-"))
+    base = sw_leftovers.own(tempfile.mkdtemp(prefix="rca-pg-"))
     data, port, bin_dir = base / "data", serving.free_port(), Path(pg_cluster.bin_dir)
     started = False
     try:

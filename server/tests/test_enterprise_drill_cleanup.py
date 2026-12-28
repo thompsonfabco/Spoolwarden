@@ -16,6 +16,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import sw_leftovers
 import sw_pg
 import pytest
 
@@ -131,7 +132,7 @@ def drill_env(tmp_path, monkeypatch):
     if sys.platform.startswith("win"):
         base = sw_pg.pg_data_root("drill", tmp_path)
     else:
-        base = Path(tempfile.mkdtemp(prefix="fkdrill-"))
+        base = sw_leftovers.own(tempfile.mkdtemp(prefix="fkdrill-"))
         os.chmod(base, 0o711)
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir(exist_ok=True)
@@ -264,7 +265,7 @@ def test_a_too_long_socket_path_with_no_short_root_fails_with_a_clear_reason(tmp
 def _harness_cluster(tmp_path: Path, *, bad_conf: bool = False) -> tuple[sw_pg.PgCluster, Path]:
     bin_dir = _pg_bin()
     is_windows = sys.platform.startswith("win")
-    root = sw_pg.pg_data_root("leak", tmp_path) if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-leak-"))
+    root = sw_pg.pg_data_root("leak", tmp_path) if is_windows else sw_leftovers.own(tempfile.mkdtemp(prefix="fkpg-leak-"))
     run_as = "postgres" if (not is_windows and hasattr(os, "geteuid") and os.geteuid() == 0) else None
     if run_as:
         sw_pg._chown_postgres(root)

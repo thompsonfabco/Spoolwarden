@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import enterprise_seal
 import pytest
+import sw_leftovers
 
 from fakes import serving
 from spoolwarden import apply, backup, config, datastore_mode as dm
@@ -41,7 +42,7 @@ _names = iter(range(1, 1000))            # one database name per test
 @pytest.fixture(scope="module")
 def pki():
     """Two issuers: the server's CA and another one."""
-    base = Path(tempfile.mkdtemp(prefix="rc2-pki-"))
+    base = sw_leftovers.own(tempfile.mkdtemp(prefix="rc2-pki-"))
     yield SimpleNamespace(server=_generate_tls_pki(base / "one", HOST, []),
                           other=_generate_tls_pki(base / "two", HOST, []))
     shutil.rmtree(base)
@@ -52,7 +53,7 @@ def tls(pki, pg_cluster):
     """A real PostgreSQL that speaks TLS, with the product's roles and schema in the database `sw`."""
     import psycopg
 
-    base = Path(tempfile.mkdtemp(prefix="rc2-pg-"))
+    base = sw_leftovers.own(tempfile.mkdtemp(prefix="rc2-pg-"))
     data, port, bin_dir = base / "data", serving.free_port(), Path(pg_cluster.bin_dir)
     started = False
 

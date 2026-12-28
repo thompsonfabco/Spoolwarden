@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 
+import sw_leftovers
 import sw_pg
 from spoolwarden import datastore_mode as dm, hostlayout
 from spoolwarden.apply.systemd_units import INVENTORY_DB_UNITS
@@ -247,7 +248,7 @@ def _remote_layout(pg_cluster, tmp_path, monkeypatch, script, roles=_REMOTE_ROLE
     bins = Path(pg_cluster.bin_dir)
     root = sw_pg.pg_data_root("inv", tmp_path)
     data = root / "pgdata"
-    sock = Path(tempfile.mkdtemp(prefix="swinv-"))          # short: a socket path has 108 bytes at most
+    sock = sw_leftovers.own(tempfile.mkdtemp(prefix="swinv-"))  # short: a socket path has 108 bytes at most
     host = "pg.remote.test"
     pki = _generate_tls_pki(tmp_path / "pki", host, [roles[key] for key in remote.LOGIN_ROLE_KEYS])
     creds = tmp_path / "creds"

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import psycopg
 import pytest
+import sw_leftovers
 
 from spoolwarden import config, datastore_mode as dm
 from spoolwarden.enterprise import store
@@ -43,7 +44,7 @@ def _start_server(pg_cluster, tmp_path: Path, request, auth: str, roles: dict[st
     bin_dir = Path(pg_cluster.bin_dir)
     data_dir = tmp_path / "pg-remote"
     # short and beside tmp_path: <sock_dir>/.s.PGSQL.<port> must stay under the 108-byte Unix socket path limit
-    sock_dir = Path(tempfile.mkdtemp(prefix="fkrem-"))
+    sock_dir = sw_leftovers.own(tempfile.mkdtemp(prefix="fkrem-"))
     request.addfinalizer(lambda: shutil.rmtree(sock_dir, ignore_errors=True))
     port = _free_tcp_port()
     logins = [roles[key] for key in remote.LOGIN_ROLE_KEYS]

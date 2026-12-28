@@ -43,11 +43,17 @@ from sw_pg import (  # noqa: E402, F401
 from sw_epg import epg, epg_hub, epg_root, epg_web  # noqa: E402, F401 - the filled ENTERPRISE_PG database
 from sw_sources import home_turned_enterprise, split_enterprise  # noqa: E402, F401 - conversion sources
 from sw_lanes import is_browser_file  # noqa: E402
+import sw_leftovers  # noqa: E402
 
 collect_ignore = ["at02"]  # Acceptance cases run separately by explicit file path.
 
 
 @pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session):
+    if not hasattr(session.config, "workerinput"):  # once per run, not once per worker
+        sw_leftovers.sweep()                        # servers and folders a killed run left
+
+
 def pytest_collection_modifyitems(config, items):
     """Every test of a browser lane file (tools/testenv_plugin/sw_lanes.py) gets the browser_audit mark before `-m`
     selects: the recipes run it on the browser workers, never in the big non-browser run."""

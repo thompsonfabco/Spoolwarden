@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import sw_leftovers
 
 from test_uninstall_pg_leftovers import default_signals
 
@@ -134,7 +135,7 @@ PLAIN = {       # stand-ins for what needs root or would reach the machine
 @pytest.fixture(scope="module")
 def template():
     """A cluster's data folder, made once and copied for every Hub."""
-    top = Path(tempfile.mkdtemp(prefix="swt-", dir="/tmp"))
+    top = sw_leftovers.own(tempfile.mkdtemp(prefix="swt-", dir="/tmp"))
     try:
         subprocess.run([str(PG_BIN / "initdb"), "-D", str(top / "data"), "-U", "postgres", "-A", "trust", "-N",
                         "--no-locale", "-E", "UTF8"], check=True, capture_output=True, timeout=120)
@@ -273,7 +274,7 @@ def make(template):
     made: list[Hub] = []
 
     def build(kind: str = "local") -> Hub:
-        hub = Hub(Path(tempfile.mkdtemp(prefix="swp-", dir="/tmp")), kind, template)
+        hub = Hub(sw_leftovers.own(tempfile.mkdtemp(prefix="swp-", dir="/tmp")), kind, template)
         made.append(hub)
         return hub
 

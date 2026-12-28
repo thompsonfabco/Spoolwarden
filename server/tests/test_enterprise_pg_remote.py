@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import sw_pg
+import sw_leftovers
 from fakes import serving
 from spoolwarden.enterprise.store import remote
 from spoolwarden.enterprise.store.errors import RoleCheckError
@@ -709,7 +710,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
         sock_dir.mkdir(mode=0o700)
     else:
         # not below tmp_path: <sock_dir>/.s.PGSQL.<port> must stay under the 108-byte Unix socket path limit
-        sock_dir = Path(tempfile.mkdtemp(prefix="fktls-"))
+        sock_dir = sw_leftovers.own(tempfile.mkdtemp(prefix="fktls-"))
         request.addfinalizer(lambda: shutil.rmtree(sock_dir, ignore_errors=True))
     os.chmod(sock_dir, 0o700)
     # Windows has no Unix socket directory: the superuser connects over loopback TCP there

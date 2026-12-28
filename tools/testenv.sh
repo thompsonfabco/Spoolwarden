@@ -152,6 +152,9 @@ while IFS= read -r -d '' stale; do
     fi
 done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -print0)
 
+# A killed run's PostgreSQL servers keep running: stop them and remove their folders, before the folders around them go.
+if [ -f "$ROOT/tools/testenv_plugin/sw_leftovers.py" ]; then python3 "$ROOT/tools/testenv_plugin/sw_leftovers.py" || true; fi
+
 # A run killed outright (SIGKILL, a lost runner) skips its trap and leaves its sw-run.* TMPDIR behind. Remove those that
 # are a day old or more and whose lease no live run holds; a run holds its own from start to end. The age alone proves
 # nothing (a run with a moved clock sees every folder as old): one without a lease stays, and is named once below.
