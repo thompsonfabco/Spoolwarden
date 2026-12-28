@@ -212,7 +212,7 @@ def plain_reason(error: object) -> str:
     """Why a backup failed, for the event and the Checks row: it never shows a password, an address or a path."""
     text = " ".join((str(error) or type(error).__name__).split())
     for found, words in _KNOWN_FAILURES:
-        if match := found.search(text):
+        if match := re.search(found, text):
             return match.expand(words)
     text = _LEADING_PATH.sub("", text)
     if private := _PRIVATE.search(text):

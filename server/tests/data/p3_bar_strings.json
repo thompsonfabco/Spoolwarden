@@ -56,7 +56,11 @@
   "values": [
    "(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\\d{8}-\\d{4}(-\\d+)?-v\\d+\\.\\d+\\.\\d+\\.zip(\\.enc)?",
    "enterprise/(master\\.key|key_mode)(\\..*)?|enterprise/(master|key_mode)\\.lock",
-   "enterprise/(master\\.key|key_mode|restore-pending\\.xml)(\\..*)?|enterprise/(master|key_mode)\\.lock"
+   "enterprise/(master\\.key|key_mode|restore-pending\\.xml)(\\..*)?|enterprise/(master|key_mode)\\.lock",
+   "(?i)(?<![\\w.])/(?=[\\w.~])|\\\\|://|['\"\u00ab\u00bb\u201c\u201d\u201e]|@|\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b|(?:[0-9a-f]{0,4}:){3}|\\b[\\w-]+(?:\\.[\\w-]+)*\\.[a-z]{2,}\\b|(?:\\bpass(?:word|wd|wort)?|token|\\b\u043f\u0430\u0440\u043e\u043b\u044c)\\s*[=:]",
+   "no space left|errno 28\\b|disk quota|no room for the copy|free are needed",
+   "permission denied|read-only file system|operation not permitted|errno (?:1|13|30)\\b",
+   "connection to server|could not connect|authentication failed|could not translate host"
   ]
  },
  "backup/verifier.py::_who": {
