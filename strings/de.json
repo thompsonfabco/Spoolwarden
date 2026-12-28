@@ -6620,7 +6620,7 @@
   "ent_db_check_drill_failed": "Enterprise-Wiederherstellungsübung fehlgeschlagen ({failures} in Folge; zuletzt: {reason})",
   "ent_db_check_drill_failed_fix": "Übung ausführen, um den Fehler zu prüfen: sudo {command} enterprise db drill",
   "ent_db_check_major_old": "PostgreSQL {major} liegt unter der Systemvorgabe ({default_major})",
-  "ent_db_check_major_old_fix": "Aktualisieren Sie den Cluster vor dem Ubuntu-Upgrade: sudo {command} enterprise db upgrade",
+  "ent_db_check_major_old_fix": "PostgreSQL {default_major} installieren: sudo apt install postgresql-{default_major}, dann: sudo {command} enterprise db upgrade",
   "ent_db_check_disk_high": "Der Datenordner der Enterprise-Datenbank ist zu {percent} % voll",
   "ent_db_check_disk_high_fix": "Speicherplatz freigeben oder Audit-Aufbewahrung unter Enterprise > SIEM-Weiterleitung prüfen",
   "ent_db_check_bloat": "Die Enterprise-Datenbank enthält {percent} % veraltete Tupel",

@@ -958,8 +958,14 @@ def db_upgrade(
                 dropped_old=True,
                 details=f"Dropped old PostgreSQL {', '.join(str(m) for m in dropped_majors)} cluster(s).",
             )
+        default = cluster.distro_default_major()
+        order = ""    # how to get this system's newer default, when there is one and no version was asked for
+        if target_major is None and default in SUPPORTED_MAJORS and default > old_major:
+            order = (f" Install PostgreSQL {default} first: `sudo apt install postgresql-{default}`, "
+                     "then `sudo spoolwarden enterprise db upgrade`.")
         raise AdminOpError(
             f"Cluster {cluster_name} is already on PostgreSQL {old_major}; no newer supported PostgreSQL major is installed."
+            + order
         )
 
     # Step 1: Stop the Hub units.

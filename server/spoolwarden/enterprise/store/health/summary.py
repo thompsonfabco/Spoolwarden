@@ -296,7 +296,9 @@ def _build_major_old(snap: dict[str, Any]) -> dict[str, Any]:
         ),
         catalogue_text(
             "ent_db_check_major_old_fix",
-            "Upgrade the cluster before upgrading Ubuntu: sudo {command} enterprise db upgrade",
+            "Install PostgreSQL {default_major}: sudo apt install postgresql-{default_major}, then: "
+            "sudo {command} enterprise db upgrade",
+            default_major=str(snap["default_major"]),
         ),
     )
 

@@ -6918,7 +6918,7 @@
   "ent_db_check_drill_failed": "Проверка восстановления Enterprise не удалась ({failures} подряд; последняя: {reason})",
   "ent_db_check_drill_failed_fix": "Запустите проверку, чтобы изучить ошибку: sudo {command} enterprise db drill",
   "ent_db_check_major_old": "PostgreSQL {major} ниже версии по умолчанию в этой системе ({default_major})",
-  "ent_db_check_major_old_fix": "Обновите кластер перед обновлением Ubuntu: sudo {command} enterprise db upgrade",
+  "ent_db_check_major_old_fix": "Установите PostgreSQL {default_major}: sudo apt install postgresql-{default_major}, затем: sudo {command} enterprise db upgrade",
   "ent_db_check_disk_high": "Каталог данных базы Enterprise заполнен на {percent} %",
   "ent_db_check_disk_high_fix": "Освободите место на диске или проверьте срок хранения аудита в разделе «Enterprise > Пересылка в SIEM»",
   "ent_db_check_bloat": "В базе данных Enterprise {percent} % устаревших кортежей",

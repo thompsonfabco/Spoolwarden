@@ -6174,7 +6174,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_drill_failed": "Enterprise restore drill failed ({failures} in a row; last: {reason})",
   "ent_db_check_drill_failed_fix": "Run a drill to inspect the failure: sudo spoolwarden enterprise db drill",
   "ent_db_check_major_old": "PostgreSQL {major} is below this system's default ({default_major})",
-  "ent_db_check_major_old_fix": "Upgrade the cluster before upgrading Ubuntu: sudo spoolwarden enterprise db upgrade",
+  "ent_db_check_major_old_fix": "Install PostgreSQL {default_major}: sudo apt install postgresql-{default_major}, then: sudo spoolwarden enterprise db upgrade",
   "ent_db_check_disk_high": "Enterprise database data folder is {percent}% full",
   "ent_db_check_disk_high_fix": "Free disk space or check audit retention in Enterprise > SIEM Forwarding",
   "ent_db_check_bloat": "Enterprise database has {percent}% dead tuples",

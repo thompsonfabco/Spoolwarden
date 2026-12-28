@@ -665,6 +665,21 @@ def test_db_upgrade_refuses_remote_mode(tmp_path):
         admin_ops.db_upgrade(database_xml=db_xml)
 
 
+@pytest.mark.parametrize("default, named", [(18, True), (16, False), (None, False)])
+def test_db_upgrade_with_nothing_newer_installed_names_the_package_of_the_systems_default(tmp_path, monkeypatch,
+                                                                                        default, named):
+    monkeypatch.setattr(cluster, "cluster_info", lambda: ClusterInfo(
+        16, "spoolwarden", Path("/run/spoolwarden-db"), 5433, Path("/var/lib/postgresql/16/spoolwarden"), True, True))
+    monkeypatch.setattr(cluster, "distro_default_major", lambda **kw: default)
+    with pytest.raises(admin_ops.AdminOpError) as refused:
+        admin_ops.db_upgrade(database_xml=tmp_path / "database.xml", installed_majors_fn=lambda: [16],
+                             list_clusters_fn=lambda: [])
+    said = str(refused.value)
+    assert "already on PostgreSQL 16" in said
+    order = "`sudo apt install postgresql-18`, then `sudo spoolwarden enterprise db upgrade`"
+    assert (order in said) is named
+
+
 # ---------------------------------------------------------------- 5. Context key rotation (§5.2)
 
 def test_make_context_key_pads_matches_rfc2104_hmac_sha256():
