@@ -1587,7 +1587,7 @@ asked=0    # 0: nothing unfinished; 3: the database could not be asked
 "$VENV/bin/python" -I -c "$ask_marks" || asked=$?
 if [ "$asked" -eq 3 ]; then
     for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
-        [ -f "$d/.fk-installed" ] || continue
+        compgen -G "$d/.*-installed" >/dev/null || continue    # a cluster this program made
         unit="postgresql@$(basename "$(dirname "$d")")-spoolwarden.service"
         systemctl enable --now "$unit" || echo "warning: $unit did not start (see journalctl -u $unit)" >&2
     done

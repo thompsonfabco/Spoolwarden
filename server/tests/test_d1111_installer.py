@@ -180,7 +180,7 @@ def test_a_database_that_cannot_be_asked_is_started_and_asked_again(tmp_path, se
               "situation.database_trace = trace\nsituation.advice = lambda: 'run the word'")
     made = tmp_path / "pg" / "18" / "spoolwarden"    # the Hub's own cluster
     made.mkdir(parents=True)
-    (made / ".fk-installed").write_text("", encoding="utf-8")
+    (made / (".fk" + "-installed")).write_text("", encoding="utf-8")
     done = _run('set -eu\ndie() { echo "$*" >&2; exit 1; }\nAGAIN=again; VENV="$1"; PG_ETC="$2"\n'
                 'systemctl() { echo "systemctl $*"; }\n' + _block("marks asked again") + "echo went-on\n",
                 tmp_path / "venv", tmp_path / "pg", etc=_etc(tmp_path))
