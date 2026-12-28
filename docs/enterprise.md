@@ -36,10 +36,10 @@ layout leaves your data in place. Moving it is a separate step (see "Moving all 
 
 | Mode in Checks | What the Hub allows |
 |---|---|
-| `HOME` (Checks: **Files on this Hub**) | Read and write local files and SQLite databases. |
-| `LEGACY_SPLIT` (Checks: **Enterprise: part in PostgreSQL, part in files**) | Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
+| `HOME` | Checks shows **Files on this Hub**. Read and write local files and SQLite databases. |
+| `LEGACY_SPLIT` | Checks shows **Enterprise: part in PostgreSQL, part in files**. Use local stores alongside PostgreSQL for Enterprise features. Keep both parts of the backup even if you turn Enterprise off. |
 | `MIGRATING` | Only the migration may open protected stores. Wait for maintenance to finish before retrying ordinary requests. |
-| `ENTERPRISE_PG` (Checks: **PostgreSQL**) | Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
+| `ENTERPRISE_PG` | Checks shows **PostgreSQL**. Use the verified PostgreSQL destination. Services without a PostgreSQL store return HTTP 503. The old local stores stay closed even if a feature is disabled. |
 | `RECOVERY_REQUIRED` | Check the installation with `sudo spoolwarden datastore verify`. Protected reads and writes are blocked until recovery. |
 
 ### Moving all Hub data to PostgreSQL
