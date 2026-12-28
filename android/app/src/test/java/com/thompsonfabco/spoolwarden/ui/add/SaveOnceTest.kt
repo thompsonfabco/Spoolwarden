@@ -216,6 +216,42 @@ class SaveOnceTest {
         assertEquals(1, hub.saves.distinct().size)
     }
 
+    @Test fun anOlderHubsRefusalIsToldAndAddingAgainIsAsked() = flowTest {
+        for (status in listOf(400, 404)) {
+            val hub = Hub(null, refused(status, null, "bad_request"))
+            val vm = flow(hub)
+            vm.pick()
+            vm.send()
+            hub.keyed = null // the Hub is the older one from here on
+            vm.send()
+            assertEquals(R.string.add_save_older_hub, vm.state.value.error!!.message.res)
+            assertTrue(vm.state.value.error!!.olderHub && !vm.state.value.error!!.canRetry)
+            assertTrue(vm.state.value.waiting && kept().size == 1) // nothing happens until the person chooses
+            assertEquals(2, hub.saves.size)
+            vm.addAgainOnOlderHub()
+            vm.state.first { it.stage == Stage.Preview }
+            assertTrue(kept().isEmpty())
+            assertFalse(vm.state.value.waiting)
+            assertEquals(2, hub.saves.size) // the check is not an Add
+            vm.confirm()
+            assertTrue(vm.state.value.askAddAgain)
+            vm.addAgain()
+            vm.state.first { it.stage == Stage.Done }
+            assertEquals(setOf("items", "dry_run"), Json.parseToJsonElement(hub.saves.last()).jsonObject.keys)
+        }
+    }
+
+    @Test fun aBusyHubKeepsTryAgain() = flowTest {
+        val hub = Hub(refused(503, null, "maintenance"))
+        val vm = flow(hub)
+        vm.pick()
+        vm.send()
+        assertEquals(R.string.add_open_save, vm.state.value.error!!.message.res)
+        assertTrue(vm.state.value.error!!.canRetry && !vm.state.value.error!!.olderHub)
+        vm.addAgainOnOlderHub()
+        assertTrue(vm.state.value.waiting && kept().size == 1)
+    }
+
     @Test fun aHubWithoutIdsGetsThePlainAdd() = flowTest {
         for (flag in listOf(null, false)) {
             val hub = Hub().apply { keyed = flag }

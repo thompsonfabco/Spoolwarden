@@ -87,6 +87,12 @@ class AddFlows(
         gone.job.cancel()
     }
 
+    /** Drops the flow and deletes its draft, with its photos. */
+    fun discard(id: String) {
+        release(id)
+        store.delete(id)
+    }
+
     /** The person left the add: a draft with nothing in it goes away; anything else stays on the phone. */
     fun leave(id: String) {
         val s = synchronized(open) { open[id]?.vm }?.state?.value ?: return
