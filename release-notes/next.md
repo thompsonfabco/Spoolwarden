@@ -42,7 +42,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ## Fixed
 
-- **Enterprise.** Ubuntu 26.04 gets PostgreSQL 18. A remote server with your own role names and SCRAM passwords works. A local audit retention set longer than `events.keep_days` is now honoured, so those records are kept longer.
+- **Enterprise.** It can be turned on with Ubuntu 26.04, which gets PostgreSQL 18; 0.8.2 cannot install it there. A remote server with your own role names and SCRAM passwords works. A local audit retention set longer than `events.keep_days` is now honoured, so those records are kept longer.
 - **Updates and settings.** A cut-off install can be run again, a release older than the database allows is refused, and one saved setting no longer overwrites another. A refused or failed apply starts the web app again.
 - **Hub page and web app.** Pages no longer scroll sideways, navigation labels are shown in full, a language choice stays, and you return to your page after signing in. Job logs belong to the run on screen, and voice edits stay with their station.
 - **Printers and printing.** Printer readings stay correctly aged when the Hub's clock is changed, sensor reports are accepted again after a clock correction, Orca progress starts at 0, current heater targets are shown, large print files get more time to be checked, and a forgotten printer's address no longer gets spools.
@@ -97,7 +97,7 @@ Use this when the command refuses. What you did after the update is lost. A back
 2. Use another computer, or remove the Hub from this one with `sudo spoolwarden uninstall --purge`, which also deletes its data and its backups.
 3. Download `spoolwarden-0.8.2.tar.gz` from the [0.8.2 release](https://github.com/thompsonfabco/Spoolwarden/releases/tag/v0.8.2), unpack it with `tar xzf`, and in that folder run `sudo ./install.sh --restore BACKUP` (add `--password-file FILE` for an encrypted backup).
 
-On a computer with another name, pair phones and Slicer Sync again. With Enterprise on, these steps are not enough: the database and the master key are brought back by hand, as in the [0.8.2 Enterprise guide](https://github.com/thompsonfabco/Spoolwarden/blob/v0.8.2/docs/enterprise.md#8-backup-restore-and-disaster-recovery).
+On a computer with another name, pair phones and Slicer Sync again. With Enterprise on, these steps are not enough: the database and the master key are brought back by hand (not possible on Ubuntu 26.04), as in the [0.8.2 Enterprise guide](https://github.com/thompsonfabco/Spoolwarden/blob/v0.8.2/docs/enterprise.md#8-backup-restore-and-disaster-recovery).
 
 ### What you will notice on 0.8.2
 

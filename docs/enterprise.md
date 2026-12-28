@@ -335,7 +335,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 
 ### Local cluster configuration
 
-`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18; a newer Ubuntu: the version its `postgresql` package depends on, among 16, 17 and 18). A Hub that already has this cluster keeps its version, also after an Ubuntu upgrade without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
+`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18; a newer Ubuntu: the version its `postgresql` package depends on, among 16, 17 and 18). Releases up to 0.8.2 ask for PostgreSQL 16 by name, so Enterprise cannot be installed with them on Ubuntu 26.04. A Hub that already has this cluster keeps its version, also after an Ubuntu upgrade without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
 
 - **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
   - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).

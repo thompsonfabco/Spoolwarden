@@ -120,7 +120,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 
 On Android, install `spoolwarden.apk` from the Releases page (Android 10 or newer), run `sudo spoolwarden pair`
 on the Hub and scan the QR code it prints: [Install the app](docs/install-android-app.md), then [Using the app](docs/android-app.md) for printers and spools. On an iPhone
-or in any phone browser, the `web` Feature (Web access) gives the same tasks as a web app you can put on the home screen:
+or in any phone browser, the Hub serves the same tasks as a web app you can put on the home screen (on your home network):
 [Use the web app on an iPhone](docs/install-iphone-web-app.md). `sudo spoolwarden devices` lists paired phones, and `sudo spoolwarden devices forget <device>` removes one.
 Both apps and the Hub page show **alerts** (filament ran out, print paused, failed or finished, printer error, storage almost full, spool running low, device
 stopped answering), and the app (Android) can notify you with the app closed: [Alerts](docs/user-guide.md#alerts).
