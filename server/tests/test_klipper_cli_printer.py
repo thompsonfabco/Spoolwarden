@@ -207,6 +207,13 @@ def test_usage_table(capsys):
     assert out.count("in no total") == 1   # the entry of 2026-11-14 waits for the owner's answer
 
 
+def test_usage_says_a_reused_number_in_the_pages_words(capsys):
+    entry = {**ENTRIES["entries"][0], "error": "number_reused"}
+    assert klipper_cli.cmd_printer_usage(FakeApi({"GET /api/printers/S1/usage": {"entries": [entry]}}), P) == 0
+    out = " ".join(capsys.readouterr().out.split())      # a narrow table wraps the note
+    assert "number_reused" not in out and "not taken off a spool: another spool had" in out
+
+
 def test_usage_days_and_json(capsys):
     api = FakeApi({"GET /api/printers/S1/usage?days=2": ENTRIES, "GET /api/printers/S1/usage?days=0.5": {"entries": []}})
     rc, doc = run_json(lambda: klipper_cli.cmd_printer_usage(api, P, 2.0))

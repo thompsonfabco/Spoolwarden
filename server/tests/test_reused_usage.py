@@ -167,6 +167,33 @@ def test_the_refused_job_is_marked_not_the_print_started_after_it(hub):
     assert {r["id"]: r.get("error") for r in rows(hub)} == {"k-2": "number_reused", "k-3": None}
 
 
+def test_the_job_without_a_spool_number_is_marked_not_the_booked_print_before_it(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    booked = {"id": "k-3", "job": "3", "file": "old.gcode", "status": "completed", "source": "moonraker",
+              "started": at - 400, "ended": at - 300, "spool_id": 1, "grams": 3.0}
+    klipper_usage._write(hub.pid, [booked])
+    listed = rows(hub)      # the running job is not recorded yet
+    assert [(r["job"], r.get("error")) for r in listed] == [("", "number_reused"), ("3", None)]
+    # Moonraker's record of a job whose number it cleared at the start names no spool
+    klipper_usage.record(hub.pid, {"job_id": "000004", "filename": "new.gcode", "status": "completed",
+                                   "start_time": at - 2, "end_time": at + 130, "filament_used": 27.0, "metadata": {},
+                                   "auxiliary_data": [{"name": "spool_ids", "value": []}]}, None)
+    assert [(r["job"], r["spool_id"], r.get("error")) for r in rows(hub)] == [
+        ("000004", 1, "number_reused"), ("3", 1, None)]
+
+
+def test_reports_that_no_job_holds_mark_none_and_make_one_row(hub):
+    tell_port()
+    use(hub.own)
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    klipper_usage._write(hub.pid, [{"id": "k-3", "job": "3", "file": "old.gcode", "status": "completed",
+                                    "source": "moonraker", "started": at - 400, "ended": at - 300, "spool_id": 1}])
+    assert [(r["job"], r.get("error")) for r in rows(hub)] == [("", "number_reused"), ("3", None)]
+
+
 def _silent_names(monkeypatch, seconds):
     """A look-up of a name ending in .local takes `seconds` and finds nothing."""
     real = reused_usage.socket.getaddrinfo

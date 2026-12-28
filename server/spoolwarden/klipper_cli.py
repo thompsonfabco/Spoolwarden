@@ -26,7 +26,7 @@ import socket
 import sys
 import urllib.parse
 
-from . import config, moonraker_takeover, output, pairing, release, spools_cli, updates
+from . import config, moonraker_takeover, output, pairing, release, reused_usage, spools_cli, updates
 from .bridge import registry
 from .bridge.klipper import detect as kdetect
 from .bridge.klipper import hardware as kh
@@ -511,9 +511,15 @@ def cmd_printer_usage(api, printer: dict, days=None) -> int:
         output.out(CLI_PRINTER_USAGE_EMPTY.format(days=f"{float(days):g}") if days is not None else CLI_USAGE_EMPTY_DEFAULT)
         return 0
 
+    def said(e: dict) -> str:
+        if e.get("error") != reused_usage.ERROR:
+            return e.get("error") or ""
+        from .station.page import say      # the Hub page's own sentence
+        return say("printer_usage_note_not_taken", reason=say("printer_usage_reason_number_reused"))
+
     def note(e: dict) -> str:
         return ", ".join(x for x in (CLI_USAGE_UNDONE if e.get("undone") else "",
-                                     CLI_USAGE_OBSERVED if e.get("observe") else "", e.get("error") or "",
+                                     CLI_USAGE_OBSERVED if e.get("observe") else "", said(e),
                                      CLI_USAGE_NOT_COUNTED if _not_counted(e) else "") if x)
 
     def spool_cell(e: dict) -> str:
