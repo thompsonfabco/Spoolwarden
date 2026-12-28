@@ -410,7 +410,7 @@ def test_non_moonraker_401_403_is_not_unauthorized_or_discovered(code, body, exp
         srv.server_close()
 
 
-def test_config_file_api_reads_uploads_as_multipart_and_restarts_a_service():
+def test_config_file_api_reads_uploads_as_multipart_and_restarts_moonraker():
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -439,7 +439,7 @@ def test_config_file_api_reads_uploads_as_multipart_and_restarts_a_service():
         client = mr.Moonraker("127.0.0.1", server.server_address[1])
         assert client.read_config_file("moonraker.conf") == "[server]\nhost: caf\u00e9\n"
         client.write_config_file("moonraker.conf", "[a]\nb: 1\n")
-        client.restart_service("moonraker")
+        client.restart_server()
     finally:
         server.shutdown()
         server.server_close()
@@ -453,4 +453,4 @@ def test_config_file_api_reads_uploads_as_multipart_and_restarts_a_service():
                  b'name="file"; filename="moonraker.conf"' + crlf + b"Content-Type: application/octet-stream" + crlf + crlf
                  + b"[a]\nb: 1\n"):
         assert want in body
-    assert seen[2][:2] == ("POST", "/machine/services/restart?service=moonraker")
+    assert seen[2][:2] == ("POST", "/server/restart")
