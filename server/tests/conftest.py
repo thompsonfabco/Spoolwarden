@@ -56,6 +56,7 @@ def pytest_sessionstart(session):
         sw_leftovers.sweep()                        # servers and folders a killed run left
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     """Every test of a browser lane file (tools/testenv_plugin/sw_lanes.py) gets the browser_audit mark before `-m`
     selects: the recipes run it on the browser workers, never in the big non-browser run."""
