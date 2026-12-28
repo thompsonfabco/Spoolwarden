@@ -193,7 +193,7 @@ with tempfile.TemporaryDirectory() as new:    # this release, not yet installed;
 sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" "$OPT/installing-release" 2>/dev/null
 }
 
-# The installed program's Python is gone (a newer Ubuntu), so it cannot start: this release is set up in a folder of its
+# The installed program's Python is gone or changed (a newer Ubuntu), so it cannot start: this release is set up in a folder of its
 # own, with the database driver, to be asked instead. Nothing of the installed program or the Hub is touched.
 ask_with_this_release() {
     (    # $1: the empty folder to set it up in; a subshell, so that `set -e` holds inside it
@@ -213,12 +213,17 @@ refuse_held_restore() {
     local unsure='It cannot be told whether a database restore is unfinished, so nothing is installed: run `sudo spoolwarden datastore verify`'
     [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] || traces=1
     grep -qs '<reason>restore_interrupted</reason>' "$record" && traces=1
-    if [ -x "$VENV/bin/python" ]; then    # the installed program knows which word goes on, and asks the databases
+    # the installed program knows which word goes on, and asks the databases
+    if [ -x "$VENV/bin/python" ] || compgen -G "$VENV/lib/python*/site-packages/spoolwarden/datastore_mode.py" >/dev/null; then
         local asks="$VENV/bin/python" made="" python_now="" answered=1 past=1
         local folder="${asks%/bin/python}"
-        # its Python now; the program lies under the number it was installed with
+        # its Python now, "gone" when none is left; the program lies under the number it was installed with
         if compgen -G "$folder/lib/python*/site-packages/spoolwarden/datastore_mode.py" >/dev/null; then
-            python_now=$("$asks" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || python_now=""
+            if [ ! -x "$asks" ]; then
+                python_now=gone
+            else
+                python_now=$("$asks" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || python_now=""
+            fi
         fi
         if [ -n "$python_now" ] && [ ! -f "$folder/lib/python$python_now/site-packages/spoolwarden/datastore_mode.py" ]; then
             made=$(mktemp -d "$OPT/.asking.XXXXXX") || die "no scratch folder could be made; nothing was changed"
@@ -237,7 +242,9 @@ refuse_held_restore() {
         [ "$answered" -ne 0 ] || [ -z "$words" ] || { VENV="${asks%/bin/python}" held_for_an_unasked_database && past=0; }
         [ -z "$made" ] || rm -rf "$made"
         if [ "$answered" -eq 0 ]; then
-            [ -z "$words" ] || [ "$past" -eq 0 ] || die "$words${made:+ The installed program no longer starts with this Python, so that command cannot run here: put this computer back as it was before Ubuntu was upgraded, finish the restore there, then upgrade again.}"
+            # where the installed program cannot start, the words name none of its commands: only the first sentence stays
+            [ -z "$words" ] || [ "$past" -eq 0 ] || [ -z "$made" ] || words="${words%%.*}. The installed program no longer starts with this Python, so no spoolwarden command runs here. Put this computer back as it was before Ubuntu was upgraded (its snapshot or full backup), finish the restore there, then upgrade again. Nothing was installed or changed."
+            [ -z "$words" ] || [ "$past" -eq 0 ] || die "$words"
             return 0
         fi
         [ -z "$made" ] || die "It cannot be told whether a database restore is unfinished, so nothing is installed or changed: the program of this release could not answer. Put right what stops it (df -h, journalctl -p err), then run the install command again: $AGAIN"
