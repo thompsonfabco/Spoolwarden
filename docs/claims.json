@@ -1946,9 +1946,9 @@
       ],
       "result": "All four events are raised in the code.",
       "test_result": "not run",
-      "limit": "Addresses on the private network only.",
+      "limit": "Addresses on your private network only, unless you turn off the home-network-only setting (not possible with Enterprise).",
       "wording": [
-        "Hub webhooks Limited The Hub's own webhooks send four events only: Hub started, Hub updated, backup finished and backup failed. They reach addresses on your private network only."
+        "Hub webhooks Limited The Hub's own webhooks send four events only: Hub started, Hub updated, backup finished and backup failed. They reach addresses on your private network only, unless you turn off the home-network-only setting (not possible with Enterprise)."
       ],
       "places": [
         {
@@ -2159,7 +2159,7 @@
       ],
       "result": "The function is in the code.",
       "test_result": "not run for this row",
-      "limit": "A current encrypted backup or export.",
+      "limit": "A current encrypted backup or export. If the database no longer answers and none can be made, you can give it up by name.",
       "wording": [],
       "places": [
         {
