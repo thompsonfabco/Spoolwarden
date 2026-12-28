@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import address_cli, cli, config, getting_started, pairing
+from spoolwarden import address_cli, cli, config, datastore_mode as dm, getting_started, pairing
 from spoolwarden.cli import context
 from spoolwarden.enterprise.store import purge_proof
 from spoolwarden.setup_console import inventory_state
@@ -37,7 +37,8 @@ def _function(script: str, pattern: str) -> str:
     return re.search(pattern, (ROOT / script).read_text(encoding="utf-8"), re.S | re.M).group(0)
 
 
-def _kept_by_uninstall(top: Path, *, mode="ENTERPRISE_PG", answer="1.2.0", purge=0, whole=True) -> Path:
+def _kept_by_uninstall(top: Path, *, mode="ENTERPRISE_PG", answer="1.2.0", purge=0, whole=True,
+                       before="", said: list | None = None) -> Path:
     """Run uninstall.sh's own block over a stand-in program; the record kept beside the mode record."""
     authority, program = top / "authority", top / "program"
     (program / "venv" / "bin").mkdir(parents=True, exist_ok=True)
@@ -51,8 +52,10 @@ def _kept_by_uninstall(top: Path, *, mode="ENTERPRISE_PG", answer="1.2.0", purge
         (program / ".fk-installed").write_text("")
     block = _function("install/uninstall.sh", r"^# BEGIN oldest release\n.*?^# END oldest release\n")
     script = (f'set -euo pipefail\nPURGE={purge}\nFK_OPT="{program}"\nFK_VENV="{program}/venv"\n'
-              f'MODE_RECORD="{authority}/datastore-mode.xml"\n{block}')
-    subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
+              f'MODE_RECORD="{authority}/datastore-mode.xml"\n{before}{block}')
+    done = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
+    if said is not None:
+        said.append(done.stderr)
     return authority / "oldest-release"
 
 
@@ -129,9 +132,24 @@ def test_a_command_that_reads_the_hubs_data_says_to_put_sudo_before_it(monkeypat
     assert "not running" not in said and "restore" not in said
 
 
-def test_the_alert_list_still_works_without_sudo(monkeypatch, capsys):
+@pytest.mark.parametrize("mode", [dm.HOME, dm.LEGACY_SPLIT, dm.ENTERPRISE_PG, dm.MIGRATING, dm.RECOVERY_REQUIRED])
+def test_the_alert_list_works_without_sudo_only_while_the_data_is_in_files(monkeypatch, capsys, mode):
     _unreadable_hub(monkeypatch)
-    assert cli.main(["alerts"]) == 0
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(mode, record=None))
+    if mode in (dm.HOME, dm.LEGACY_SPLIT):
+        assert cli.main(["alerts"]) == 0
+    else:
+        assert cli.main(["alerts"]) == 3
+        said = "".join(capsys.readouterr())
+        assert "sudo spoolwarden alerts" in said and "restore" not in said
+
+
+@POSIX
+def test_a_full_disk_at_the_kept_answer_does_not_end_the_uninstall(tmp_path):
+    said: list = []
+    full = 'printf() { echo "No space left on device" >&2; return 1; }\n'
+    assert not _kept_by_uninstall(tmp_path, before=full, said=said).exists()      # the block ran to its end: rc 0
+    assert "could not be noted" in said[0]
 
 
 def test_a_user_who_reads_the_settings_is_not_stopped(monkeypatch):
@@ -152,7 +170,8 @@ def test_the_first_run_command_names_sudo(monkeypatch):
 
 def test_the_purge_refusal_names_the_command_a_get_sh_user_has():
     assert "uninstall.sh" not in purge_proof.WAY_ON and "\\" not in purge_proof.WAY_ON
-    assert purge_proof.WAY_ON.splitlines()[-1].startswith("  sudo spoolwarden ")       # the wrapper repeats this line
+    last = purge_proof.WAY_ON.splitlines()[-1]        # the wrapper repeats it: "The removal stopped: <last>."
+    assert not last.strip().startswith("sudo ") and last == "A purge needs one of these two proofs."
     assert "sudo spoolwarden uninstall --purge --backup /root/FILE --backup-password-file " in purge_proof.WAY_ON
     assert "./uninstall.sh --purge " not in Path(purge_proof.__file__).read_text(encoding="utf-8")
 

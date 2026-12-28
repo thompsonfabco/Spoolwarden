@@ -484,7 +484,10 @@ print(migrate.read_minimum_release() or "")' 2>/dev/null) || oldest=""
         oldest=$(cat "$FK_OPT/oldest-release" 2>/dev/null) || oldest=""
     fi
     rm -f "${MODE_RECORD%/*}/oldest-release"
-    [ -z "$oldest" ] || (umask 0022; printf '%s\n' "$oldest" > "${MODE_RECORD%/*}/oldest-release")
+    [ -z "$oldest" ] || (umask 0022; printf '%s\n' "$oldest" > "${MODE_RECORD%/*}/oldest-release") || {
+        rm -f "${MODE_RECORD%/*}/oldest-release"    # a full disk: half an answer is none
+        echo "warning: the oldest release this Hub's database allows could not be noted" >&2
+    }
 fi
 # END oldest release
 # BEGIN enterprise-db check

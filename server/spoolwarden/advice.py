@@ -26,6 +26,7 @@ ADVICE = frozenset({      # the advice sentences as printed after `Fix: `
     'Make one overflow location the default overflow.',
     'Press Test in Settings > Label Reader to trust the new certificate.',
     'Put right what the reason names on that machine, then restart the Weigh Station.',
+    'Put `sudo` before it:',
     'Reload the page',
     'Save the storage locations again; the Hub finishes the rename first. If that fails, use Discard rename in Checks: the spools stay where they are.',
     'Save the tag source again to trust the new certificate.',
