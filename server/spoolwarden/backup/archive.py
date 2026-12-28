@@ -35,6 +35,7 @@ from .policy import (
     _bad_rel,
     _bootstrap_class,
     _emit_event,
+    plain_reason,
     _excluded,
     _id_name,
     _kept_class,
@@ -718,6 +719,23 @@ def create(
     database whatever the saved modules are, and then a password is required."""
     if demo.is_on():
         raise InDemo()
+    try:
+        out = _create(dest, prefix=prefix, now=now, step=step, password=password, database=database)
+    except Exception as e:
+        _emit_event("backup.failed", actor, {"reason": plain_reason(e), "nightly": "false"})
+        raise
+    _emit_event("backup.finished", actor, {
+        "file": out.name,
+        "bytes": str(bio.lstat(out).st_size),
+        "encrypted": "true" if out.name.endswith(".enc") else "false",
+        "nightly": "false",
+    })
+    return out
+
+
+def _create(dest: Path | None, *, prefix: str, now: float | None, step: Callable[[str], None] | None,
+            password: str | None, database: bool) -> Path:
+    """`create`'s work."""
     step = step or (lambda _text: None)
     dest = Path(dest) if dest is not None else backups_dir()
     bio.make_dirs(dest, 0o700)
@@ -734,54 +752,44 @@ def create(
     suffix = f"-v{__version__}.zip.enc" if encrypted else f"-v{__version__}.zip"
     bio.remove_dead_scratch(dest, _SCRATCH)      # may hold an unencrypted copy from before a power cut
     bio.remove_dead_dumps(dest)
-    try:
-        with bio.owned_scratch_dir(dest, _SCRATCH) as scratch_dir:
-            out, part, held = _reserve(dest, name, suffix)
-            written = bio.WrittenFile()
-            try:
-                with held:      # closed before the `except` below takes the name away
-                    bio.note_reserved(scratch_dir, part.name)
-                    zip_target = scratch_dir / "plain.zip" if encrypted else part
-                    if encrypted:
-                        held.close()      # encrypt_file puts its own file under this name
-                    with bio.create_excl(zip_target) if encrypted else held as fh:
-                        with ExitStack() as stack:
-                            w = _Writer(fh)
-                            w.with_database = database
-                            stack.callback(w.zf.close)
-                            _capture_inventory_and_state(w, scratch_dir, step, out)
-                            step("Writing the zip")
-                            w.finish(
-                                kit=__version__,
-                                created=time.time() if now is None else now,
-                                mods=mods,
-                                units=_units(mods),
-                                source="made",
-                            )
-                        if not encrypted:
-                            bio.sync_handle(fh)      # on the disk before its name says it is a finished backup
-                            written.hold(fh.fileno())
-                    if encrypted:
-                        assert pwd is not None
-                        bio.encrypt_file(zip_target, part, pwd, written.hold)
-                if not written.still_at(part):
-                    raise _PartReplaced(bio.file_replaced_text())
-                bio.replace(part, out)
-            except BaseException as exc:
-                if not isinstance(exc, _PartReplaced):
-                    bio.unlink(part)
-                raise
-            finally:
-                written.close()
-    except Exception as e:
-        _emit_event("backup.failed", actor, {"reason": str(e) or type(e).__name__, "nightly": "false"})
-        raise
-    _emit_event("backup.finished", actor, {
-        "file": out.name,
-        "bytes": str(bio.lstat(out).st_size),
-        "encrypted": "true" if encrypted else "false",
-        "nightly": "false",
-    })
+    with bio.owned_scratch_dir(dest, _SCRATCH) as scratch_dir:
+        out, part, held = _reserve(dest, name, suffix)
+        written = bio.WrittenFile()
+        try:
+            with held:      # closed before the `except` below takes the name away
+                bio.note_reserved(scratch_dir, part.name)
+                zip_target = scratch_dir / "plain.zip" if encrypted else part
+                if encrypted:
+                    held.close()      # encrypt_file puts its own file under this name
+                with bio.create_excl(zip_target) if encrypted else held as fh:
+                    with ExitStack() as stack:
+                        w = _Writer(fh)
+                        w.with_database = database
+                        stack.callback(w.zf.close)
+                        _capture_inventory_and_state(w, scratch_dir, step, out)
+                        step("Writing the zip")
+                        w.finish(
+                            kit=__version__,
+                            created=time.time() if now is None else now,
+                            mods=mods,
+                            units=_units(mods),
+                            source="made",
+                        )
+                    if not encrypted:
+                        bio.sync_handle(fh)      # on the disk before its name says it is a finished backup
+                        written.hold(fh.fileno())
+                if encrypted:
+                    assert pwd is not None
+                    bio.encrypt_file(zip_target, part, pwd, written.hold)
+            if not written.still_at(part):
+                raise _PartReplaced(bio.file_replaced_text())
+            bio.replace(part, out)
+        except BaseException as exc:
+            if not isinstance(exc, _PartReplaced):
+                bio.unlink(part)
+            raise
+        finally:
+            written.close()
     return out
 
 
@@ -1008,22 +1016,27 @@ def listing(folder: Path | None = None) -> list[Entry]:
     return sorted(out, key=lambda e: e.at, reverse=True)
 
 
-def nightly_encrypt(src: Path, dst: Path) -> int:
+def nightly_encrypt(src: Path, dst: Path, why: list[str] | None = None) -> int:
     from .policy import password_path
     enterprise_on = "enterprise" in _modules_here()
+    why = [] if why is None else why      # gets the reason of a refusal, for the failure record
+    needed = "a backup password is required while the Enterprise module is enabled"
     try:
         text = bio.read_bytes(password_path(), 64 * 1024).decode("utf-8").rstrip("\r\n")
     except FileNotFoundError:
         if enterprise_on:
             log.error("nightly backup: a backup password is required while the Enterprise module is enabled; no backup was written")
+            why.append(needed)
             return 1
         return 2
     except (OSError, UnicodeDecodeError) as e:
         log.error("nightly backup: the backup password file cannot be read (%s); no backup was written", type(e).__name__)
+        why.append("the backup password file cannot be read")
         return 1
     if not text:
         if enterprise_on:
             log.error("nightly backup: a backup password is required while the Enterprise module is enabled; no backup was written")
+            why.append(needed)
             return 1
         return 2
     bio.encrypt_file(src, dst, text)

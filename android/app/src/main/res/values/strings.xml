@@ -8705,6 +8705,23 @@
     <string name="check_rename_discard_ask">Discard the unfinished rename? The spools stay where they are and it cannot be resumed.</string>
     <string name="check_rename_discarded">Discarded. The spools stayed where they are.</string>
     <string name="check_rename_none">No rename is unfinished.</string>
+    <!-- 1=reason -->
+    <string name="check_backup_failed">the last backup failed: %1$s</string>
+    <!-- 1=client 2=server -->
+    <string name="check_backup_why_pg_dump">pg_dump %1$s is older than the database server %2$s</string>
+    <string name="check_backup_why_password">no backup password is set</string>
+    <string name="check_backup_why_folder">the backup folder cannot be written</string>
+    <string name="check_backup_why_denied">permission denied or the disk is read-only</string>
+    <string name="check_backup_why_space">no space left on the disk</string>
+    <string name="check_backup_why_database">the database did not answer or refused the sign-in</string>
+    <string name="check_backup_why_missing">the backup folder is missing</string>
+    <string name="check_backup_why_stopped">the backup run was stopped before it was done</string>
+    <string name="check_backup_why_job">the backup job ended with an error</string>
+    <!-- 1=server -->
+    <string name="check_backup_fix_pg_dump">sudo apt install postgresql-client-%1$s, then: sudo spoolwarden backup create</string>
+    <!-- 1=folder -->
+    <string name="check_backup_fix_folder">look at its rights: sudo ls -ld %1$s, then: sudo spoolwarden backup create</string>
+    <string name="check_backup_fix_space">free space on the disk, then: sudo spoolwarden backup create</string>
     <!-- 1=count -->
     <string name="check_damaged_records">%1$d damaged records would stop a conversion to PostgreSQL</string>
     <string name="check_damaged_records_fix">run: sudo spoolwarden datastore discard-damaged. It lists them, keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves for a restore from a backup</string>

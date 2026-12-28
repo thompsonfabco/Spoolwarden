@@ -154,8 +154,8 @@ def test_a_converted_hub_shows_a_failed_backup_in_checks(hub, monkeypatch, last,
     monkeypatch.setattr(events, "read", lambda **_kw: found)
     rows = list(status.backup_rows())
     assert [(r.state, "dump failed" in r.text) for r in rows] == ([(status.FAIL, True)] if shown else [])
-    hub(dm.LEGACY_SPLIT, False)
-    assert not list(status.backup_rows())
+    hub(dm.LEGACY_SPLIT, False)       # D1132: a failure shows on a Hub that is not moved too
+    assert [r.state for r in status.backup_rows()] == ([status.FAIL] if shown else [])
 
 
 def test_a_nightly_that_stopped_writing_shows(hub, monkeypatch):
