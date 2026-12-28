@@ -138,6 +138,7 @@ class PresetsCardTest {
 
     @Test fun eachWaitTheHubNamesIsShownInItsWordsAndIsNoFailure() {
         val texts = mapOf(
+            "presets_wait_next_sync" to R.string.presets_wait_next_sync,
             "presets_wait_orca_off" to R.string.presets_wait_orca_off,
             "presets_wait_orca" to R.string.presets_wait_orca,
             "presets_wait_sync" to R.string.presets_wait_sync,

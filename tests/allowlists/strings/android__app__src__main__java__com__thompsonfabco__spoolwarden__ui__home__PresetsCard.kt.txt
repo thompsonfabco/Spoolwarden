@@ -1,1 +1,6 @@
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | T | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | no Bambu Studio system presets yet: install and pair the PC sync | the Hub's error text, compared and never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_next_sync | the Hub's wait key, not shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_orca | the Hub's wait key, not shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_orca_off | the Hub's wait key, not shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_sync | the Hub's wait key, not shown

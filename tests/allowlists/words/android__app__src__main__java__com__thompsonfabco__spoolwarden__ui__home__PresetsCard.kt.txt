@@ -1,0 +1,2 @@
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | pc sync | 1 | the Hub's error text, compared and never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets | 1 | the Hub's error text, compared and never shown
