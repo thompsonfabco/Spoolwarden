@@ -154,9 +154,13 @@ class Updater(
         checkJob = viewModelScope.launch { if (autoCheck()) runCheck() }
     }
 
-    /** "Check for updates": like [check], and the screen shows "Checking…" and a failure of the check itself. */
+    /**
+     * "Check for updates": like [check], and the screen shows "Checking…" and a failure of the check itself. A check the
+     * app started by itself that is still running is dropped for this one, so the tap is always answered.
+     */
     fun checkNow() {
-        if (checkJob?.isActive == true) return
+        if (_state.value.checking) return
+        checkJob?.cancel()
         _state.update {
             val keep = it.failure != null && it.failure !in CHECK_FAILURES
             it.copy(checking = true, error = if (keep) it.error else null, failure = it.failure.takeIf { keep })

@@ -7,6 +7,7 @@ import com.thompsonfabco.spoolwarden.session.PairNotice
 import com.thompsonfabco.spoolwarden.session.PairRouter
 import com.thompsonfabco.spoolwarden.session.UNPAIRED_MESSAGE
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -190,6 +191,27 @@ class UpdaterTest {
         assertEquals(1, installer.installed.size)
         assertTrue(u.state.value.installing)
         assertFalse(u.state.value.busy)
+    }
+
+    @Test fun checkForUpdatesDuringTheAppsOwnCheckIsAnswered() {
+        val answer = CompletableDeferred<ServerInfo>() // holds every check until the test lets the Hub answer
+        var asked = 0 // checks that reached the Hub
+        val source = object : UpdateSource {
+            override suspend fun info(): ServerInfo { asked++; return answer.await() }
+            override suspend fun downloadApk(to: File, onProgress: (Long, Long) -> Unit) = Unit
+        }
+        val u = updater(source)
+        scheduler.runCurrent() // the check at start is under way
+        u.checkNow()
+        scheduler.runCurrent()
+        assertTrue(u.state.value.checking)
+        u.checkNow() // a second tap starts nothing
+        scheduler.runCurrent()
+        assertEquals(2, asked)
+        answer.completeExceptionally(IOException("no route"))
+        scheduler.runCurrent()
+        assertFalse(u.state.value.checking)
+        assertEquals(UpdateFailure.CheckFailed, u.state.value.failure)
     }
 
     @Test fun decidesOnNullEqualLowerHigherAndJunkVersions() {
