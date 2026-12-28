@@ -270,11 +270,21 @@ def _blocked_by(url, wait: float = hostaddr.LOOKUP_WAIT) -> str | None:
     return hostlayout.HUB_UNIT.removesuffix(".service")
 
 
+def _held() -> bool:
+    """Whether Enterprise keeps the unit closed, so that no switch opens it; False when the settings cannot be read."""
+    try:
+        return hostaddr.enterprise_holds(config.load())
+    except Exception:  # noqa: BLE001 - it only picks the words of a warning
+        return False
+
+
 def configure(data, *, ent=False, issuer=None):
     """Save or disable a rule. A saved address the Hub's unit refuses is named in `blocked`."""
     result = _configure(data, ent=ent, issuer=issuer)
     if "signing_key" in result and (unit := _blocked_by(data.get("url"))):
         result["blocked"] = unit
+        if _held():
+            result["held"] = True
     return result
 
 
@@ -350,6 +360,8 @@ def view():
         thread.join(max(0.0, end - time.monotonic()))
     if blocked := {r["id"]: units[r["url"]] for r in result["rules"] if r["enabled"] and units.get(r["url"])}:
         result["blocked"] = blocked
+        if _held():
+            result["held"] = True
     return result
 
 

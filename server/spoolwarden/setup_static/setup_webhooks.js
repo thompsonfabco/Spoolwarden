@@ -57,14 +57,14 @@ function webhookPanel(host) {
         } catch (e) { return refusal(e, token); }
         if (!active(token)) return;
         saved.textContent = response.signing_key ? t("hook_key", { key: response.signing_key }) : t("hook_disabled");
-        if (response.blocked) saved.append(h("p", {}, t("hook_blocked", { unit: response.blocked })));
+        if (response.blocked) saved.append(h("p", {}, t(response.held ? "hook_blocked_enterprise" : "hook_blocked")));
         url._control.value = ""; editing = null; // a form left by a failed read must not add the same rule again
         // load handles its own refusal and may invalidate this token before throwing to the guard.
         await load(token);
       };
       body.replaceChildren(h("p", {}, t("hook_help")), h("ul", {}, ...data.rules.map(r => h("li", {},
         h("p", {}, r.url, " · ", r.kinds.join(", ")),
-        data.blocked?.[r.id] ? h("p", {}, t("hook_blocked", { unit: data.blocked[r.id] })) : null,
+        data.blocked?.[r.id] ? h("p", {}, t(data.held ? "hook_blocked_enterprise" : "hook_blocked")) : null,
         btn(t("common_edit"), { run: () => {
           editing = r; url._control.value = r.url; privateIp._control.value = r.private_ip || "";
           events.forEach(([kind, c]) => { c._control.checked = r.kinds.includes(kind); }); url._control.focus();

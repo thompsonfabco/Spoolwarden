@@ -2374,7 +2374,7 @@
     <string name="settings_security_new_code_warn">Write it down. The old code works until you press Use this code.</string>
     <string name="settings_security_mdns_explain">On, the apps find the Hub by themselves. Off, they no longer do: scan the QR code or type the Hub\'s address. The Hub\'s .local name goes on working.</string>
     <string name="settings_security_mdns_label">Announce the Hub on the home network</string>
-    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. Needed there unless the passphrase is switched off above.</string>
+    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. Needed there unless \"Ask for the passphrase to allow a connector\" is switched off.</string>
     <string name="settings_security_passphrase_label">Web passphrase</string>
     <string name="settings_security_private_only_confirm_title">Allow public addresses?</string>
     <string name="settings_security_private_only_enterprise">Enterprise is on and keeps this on.</string>
@@ -7522,8 +7522,8 @@
     <string name="hook_help">Each delivery includes its ID, event kind, event ID and timestamp. Verify the HMAC-SHA256 signature over the exact request body. Use the idempotency key to recognize retries.</string>
     <!-- 1=key -->
     <string name="hook_key">Save this signing key now: %1$s</string>
-    <!-- 1=unit -->
-    <string name="hook_blocked">This Hub\'s network block refuses this address, so nothing reaches it. To open it, on the Hub run sudo systemctl edit %1$s, add the lines [Service] and IPAddressAllow=any, save, and run sudo systemctl restart %1$s.</string>
+    <string name="hook_blocked">This Hub\'s network block refuses this address, so nothing reaches it. To open it, turn off Private addresses only under Settings > Security.</string>
+    <string name="hook_blocked_enterprise">This Hub\'s network block refuses this address, so nothing reaches it. This address cannot be used while Enterprise is on.</string>
     <string name="hook_disable">Disable subscription</string>
     <string name="hook_disabled">Subscription disabled</string>
     <string name="hook_save">Save subscription and generate signing key</string>
