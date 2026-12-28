@@ -43,8 +43,13 @@ from sw_pg import (  # noqa: E402, F401
 from sw_epg import epg, epg_hub, epg_root, epg_web  # noqa: E402, F401 - the filled ENTERPRISE_PG database
 from sw_sources import home_turned_enterprise, split_enterprise  # noqa: E402, F401 - conversion sources
 from sw_lanes import is_browser_file  # noqa: E402
+import outside_ids  # noqa: E402
 
 collect_ignore = ["at02"]  # Acceptance cases run separately by explicit file path.
+
+
+def pytest_sessionstart(session):
+    session.config.pluginmanager.register(outside_ids)   # for the whole run, not only the files under this folder
 
 
 @pytest.hookimpl(tryfirst=True)

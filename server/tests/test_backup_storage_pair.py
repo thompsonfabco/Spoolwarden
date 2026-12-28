@@ -128,9 +128,10 @@ def test_intervening_storage_change(kit, native, monkeypatch, nightly, when):
         if when in ("csv", "partial"):
             # A different process exercises the writer without inheriting the capture locks.
             subprocess.run([sys.executable, "-c",
-                            "import runpy,sys;sys.path.insert(0,'tests');"
+                            "import runpy,sys;sys.path.insert(0,sys.argv[4]);"
                             "runpy.run_path(sys.argv[1])['_change'](sys.argv[2],int(sys.argv[3]))",
-                            str(Path(__file__).resolve()), str(native), str(int(when == "partial"))],
+                            str(Path(__file__).resolve()), str(native), str(int(when == "partial")),
+                            str(Path(__file__).resolve().parent)],   # not the folder pytest started in
                            check=True, timeout=20)
         elif when == "created":
             _create_list()

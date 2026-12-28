@@ -15,7 +15,7 @@ OLD, NEW = "Box ", "Annex  "                            # the set's container pr
 CSV = ("name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed\n"
        'Box,containers,,110,"Annex  ",any,,no,no,no\n')  # the locations file that changes only the prefix
 
-RENAME = ("import runpy,sys;sys.path.insert(0,'tests');"
+RENAME = ("import runpy,sys;sys.path.insert(0,sys.argv[3]);"   # argv[3]: the tests' folder, wherever pytest started
           "runpy.run_path(sys.argv[1])['rename'](sys.argv[2])")       # the rename, done by another process
 
 
@@ -65,7 +65,8 @@ def test_no_saved_archive_is_split(kit, monkeypatch):  # noqa: F811
     def step(label):
         if label == "Collecting the settings and pairings" and not renamed:
             renamed.append(label)
-            subprocess.run([sys.executable, "-c", RENAME, str(Path(__file__)), str(db)], check=True, timeout=20)
+            subprocess.run([sys.executable, "-c", RENAME, str(Path(__file__)), str(db),
+                            str(Path(__file__).resolve().parent)], check=True, timeout=20)
 
     said = None
     try:
