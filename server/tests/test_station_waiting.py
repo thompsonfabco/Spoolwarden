@@ -282,3 +282,21 @@ def test_a_stations_save_at_the_real_hub(hub, rig, station):  # noqa: F811
         press_save()
     spool, = rig.spools()
     assert panel_side.step() == "done" and len(rig.events()) == 1 and spool["extra"]["nfc_id"] == json.dumps(TAG)
+
+
+def test_a_hub_that_was_updated_is_no_longer_called_older(station, monkeypatch):
+    rig = station(LOST)
+    recognised_and_weighed(rig)
+    press_save()
+    restart()
+    rig.api.keyed, rig.api.answers = False, [SAVED]
+    nfc.on_tag(TAG)                             # the older Hub: the waiting save is not sent again
+    panel.on_line(b"L D")
+    recognised_and_weighed(rig)
+    press_save()
+    rig.api.keyed, rig.api.answers = True, [LOST]  # the Hub is updated; the station runs on
+    recognised_and_weighed(rig)
+    press_save()
+    assert rig.row(3) != "Older Hub"
+    panel.on_line(b"P H")
+    assert (rig.row(3), rig.row(4)) == ("Hold yellow: save", "Retry last save")
