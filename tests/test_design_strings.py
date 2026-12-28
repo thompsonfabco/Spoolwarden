@@ -397,3 +397,9 @@ def test_plants_are_found():
     found = {("a.kt", "Save"): 3}
     assert literal_verdict(found, {}) == (["a.kt:3: Save"], [])
     assert literal_verdict(found, {("a.kt", "Save"): "r", ("a.kt", "Gone"): "r"}) == ([], ["a.kt | Gone"])
+
+
+def test_the_older_hub_notice_asks_for_the_button_by_its_word():
+    russian = json.loads((ROOT / "strings" / "ru.json").read_text(encoding="utf-8"))
+    assert russian["common_discard"] == "Отбросить"  # the button under the notice
+    assert "отбросьте" in russian["add_save_older_hub"]

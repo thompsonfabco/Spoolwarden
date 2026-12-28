@@ -85,10 +85,13 @@ class DraftStore(private val dir: File) {
         draft.copy(pendingSave = save).also { write(it, sync = true) }
     }
 
-    /** The Hub said how the save [saveId] ended; a newer one stays. */
-    fun endSave(id: String, saveId: String): Unit = synchronized(lock) {
+    /**
+     * Drops the save [saveId]: the Hub said how it ended, or the person gave it up; a newer one stays. A [warning] (the
+     * draft's `addedBefore`) goes to the disk in the same write, so a kill cannot leave the draft with neither.
+     */
+    fun endSave(id: String, saveId: String, warning: List<Long>? = null): Unit = synchronized(lock) {
         val d = get(id) ?: return
-        if (d.pendingSave?.saveId == saveId) write(d.copy(pendingSave = null))
+        if (d.pendingSave?.saveId == saveId) write(d.copy(pendingSave = null, addedBefore = warning ?: d.addedBefore))
     }
 
     fun list(): List<Draft> = synchronized(lock) {

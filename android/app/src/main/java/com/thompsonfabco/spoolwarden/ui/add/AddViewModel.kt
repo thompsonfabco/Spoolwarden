@@ -479,10 +479,13 @@ class AddViewModel(
         val sent = draft?.pendingSave ?: return
         val id = draft?.id ?: return
         draft = draft?.copy(pendingSave = null)
-        _state.update { it.copy(stage = Stage.Review, error = null, previewLines = emptyList(), saveReplayV1 = false) }
+        val warning = _state.value.addedBefore?.spoolIds.orEmpty()
+        _state.update {
+            it.copy(stage = Stage.Review, error = null, previewLines = emptyList(), saveReplayV1 = false, addedBefore = AddedBefore(warning))
+        }
         scope.launch {
-            withContext(io) { runCatching { store.endSave(id, sent.saveId) } }
-            _state.update { it.copy(waiting = false, addedBefore = AddedBefore(it.addedBefore?.spoolIds.orEmpty())) }
+            withContext(io) { runCatching { store.endSave(id, sent.saveId, warning) } }
+            _state.update { it.copy(waiting = false) }
             save()
             preview()
         }

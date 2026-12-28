@@ -155,6 +155,21 @@ def test_at_an_older_hub_the_way_out_of_an_offered_save_is_a_plain_one(station, 
     assert "save_replay_v1" not in rig.api.sent[-1] and rig.step() == "done" and files(tmp_path) == []
 
 
+def test_at_an_older_hub_the_scan_does_not_offer_to_send_again(station, monkeypatch):
+    said = []  # what the station speaks
+    monkeypatch.setattr(flow.speech, "say", lambda text, opts=None: said.append(text))
+    rig = station(LOST)
+    recognised_and_weighed(rig)
+    press_save()
+    restart()
+    rig.api.keyed = False
+    nfc.on_tag(TAG)
+    for _ in range(2):                  # the scan, then a short yellow press
+        assert (rig.step(), rig.row(3), rig.row(4)) == ("ready", "Older Hub", "Hold red, scan again")
+        assert "spool list" in said[-1] and "yellow" not in said[-1]
+        panel.on_line(b"P H")
+
+
 def test_a_hub_that_fell_back_after_the_tap_is_left_by_red_and_a_new_scan(station, tmp_path, monkeypatch):
     said = []
     monkeypatch.setattr(flow.speech, "say", lambda text, opts=None: said.append(text))
