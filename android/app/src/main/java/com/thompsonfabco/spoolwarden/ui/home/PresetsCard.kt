@@ -31,6 +31,7 @@ private const val NO_SYSTEM = "no Bambu Studio system presets yet: install and p
 
 /** The Hub page's text for a run that only waits for the PC, null for a real failure. */
 private fun waitText(attempt: BuildAttempt): Int? = when (attempt.wait) {
+    "presets_wait_next_sync" -> R.string.presets_wait_next_sync
     "presets_wait_orca_off" -> R.string.presets_wait_orca_off
     "presets_wait_orca" -> R.string.presets_wait_orca
     "presets_wait_sync" -> R.string.presets_wait_sync

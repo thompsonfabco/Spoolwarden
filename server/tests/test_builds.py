@@ -17,6 +17,7 @@ from spoolwarden import config, library, pairing, profiles
 from spoolwarden.profiles import inapp as inapp_mod
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
+from spoolwarden.cli.common import _attempt_failed
 from spoolwarden.profiles import builds, errors, generate as G
 
 import test_generate as TG
@@ -742,6 +743,10 @@ def test_build_waits_for_live_after_an_install_then_runs_without_false_edits(env
     assert r["error"] == builds.WAIT_LIVE == "waiting for the PC's next sync"
     assert builds.current()["stamp"] == b2                                   # nothing new, nothing failed
     assert builds.status()["last_attempt"]["error"] == builds.WAIT_LIVE
+    # marked as a wait for the Hub page and the app; `error` keeps its words for the readers that know no `wait`
+    for view in (builds.status(), builds.state_view("a")):
+        assert view["last_attempt"]["wait"] == "presets_wait_next_sync" and view["last_attempt"]["error"] == builds.WAIT_LIVE
+    assert _attempt_failed(builds.status()) is None
     assert builds.state_view("a")["rebuild_requested"] is not None          # the request stays pending
     before = (profiles_dir() / "rebuild-request").read_bytes()
     # the PC's next sync uploads the post-install live folder: the request is renewed, the build runs
@@ -793,6 +798,12 @@ def test_status_says_the_pc_must_sync_while_waiting_on_live(env, capsys):
     assert cli.main(["presets", "status"]) == 0
     out = capsys.readouterr().out
     assert "Waiting for the PC's next sync" in out and "the Slicer Sync runs every 10 minutes" in out
+
+
+def test_a_real_build_failure_is_not_marked_as_a_wait(env):
+    builds._set_state(last_attempt={"at": TG.NOW, "ok": False, "error": "disk full"})
+    assert "wait" not in builds.status()["last_attempt"]
+    assert _attempt_failed(builds.status()) == "disk full"
 
 
 def test_live_upload_without_a_waiting_build_requests_nothing(env):

@@ -149,6 +149,7 @@ def _words(key: str) -> str:
 WAIT_KEYS = ("presets_wait_orca_off", "presets_wait_orca", "presets_wait_sync")
 SLOT_NEEDS_STUDIO = _words("presets_slot_needs_studio")    # why a Bambu AMS slot has no preset on such a PC
 WAIT_LIVE = "waiting for the PC's next sync"
+WAIT_LIVE_KEY = "presets_wait_next_sync"   # the `wait` the views give a WAIT_LIVE attempt
 OWNER_EDITS = "owner-edits.json"
 # upload kind -> (folder under live/, size cap, every .json must parse, meta.json key prefix)
 KINDS = {"live": ("user", MAX_LIVE, True, ""), "system": ("system", MAX_SYSTEM, False, ""),
@@ -2014,6 +2015,8 @@ def _build_view() -> dict | None:
 
 def _current_wait(row: dict | None) -> dict | None:
     """`row` with a waiting answer worded for the upload and configuration of now."""
+    if isinstance(row, dict) and row.get("error") == WAIT_LIVE:
+        return {**row, "wait": WAIT_LIVE_KEY}
     if isinstance(row, dict) and is_waiting(row):
         return {**{k: v for k, v in row.items() if k != "wait"}, **_waiting(_meta())}
     return row
