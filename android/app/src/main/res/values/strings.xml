@@ -8712,6 +8712,9 @@
     <string name="check_backup_why_denied">permission denied or the disk is read-only</string>
     <string name="check_backup_why_space">no space left on the disk</string>
     <string name="check_backup_why_database">the database did not answer or refused the sign-in</string>
+    <string name="check_backup_why_missing">the backup folder is missing</string>
+    <string name="check_backup_why_stopped">the backup run was stopped before it was done</string>
+    <string name="check_backup_why_job">the backup job ended with an error</string>
     <!-- 1=server -->
     <string name="check_backup_fix_pg_dump">sudo apt install postgresql-client-%1$s, then: sudo spoolwarden backup create</string>
     <!-- 1=folder -->

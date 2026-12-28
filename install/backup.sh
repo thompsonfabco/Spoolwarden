@@ -23,6 +23,12 @@ why="the backup folder cannot be written"
 mkdir -p "$DEST"
 # root only: a backup holds the setup code and the TLS key; the setup page gets one through the root helper
 chmod 700 "$DEST"
+# a killed run leaves its unencrypted temporary: removed when no other run is there, each of which holds the folder
+exec 9< "$DEST"
+if flock -n -x 9; then
+    rm -f -- "$DEST"/.nightly-????????.tar.gz.tmp "$DEST"/.nightly-????????.tar.gz.tmp.enc || true
+fi
+flock -s 9 || true
 # empty: the setting could not be read, and no old backup is removed
 KEEP=$("$PYTHON" -I -m spoolwarden.backup keep-days 2>/dev/null) || KEEP=
 case "$KEEP" in *[!0-9]*) KEEP= ;; esac

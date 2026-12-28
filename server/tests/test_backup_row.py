@@ -5,13 +5,14 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from spoolwarden import backup, backup_io as bio, cli, datastore_mode as dm, events, status
-from spoolwarden.backup import __main__ as nightly, archive
+from spoolwarden.backup import __main__ as nightly, archive, policy
 
 SCRIPT = Path(__file__).resolve().parents[2] / "install" / "backup.sh"  # the nightly service's script
 NOT_MOVED = [dm.HOME, dm.LEGACY_SPLIT]  # the modes of a Hub whose authority is not PostgreSQL
@@ -143,3 +144,119 @@ def test_the_script_records_a_failure_once_and_says_where(tmp_path, fails, recor
                           env=dict(os.environ))
     assert done.returncode == 1
     assert (calls.read_text().splitlines() if calls.exists() else []) == recorded
+
+
+def _ago(seconds: float) -> str:
+    """The time an event would carry that was recorded `seconds` ago."""
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _history(monkeypatch, *events_):
+    """The event store holds these (kind, seconds ago, data), in the order of their numbers."""
+    found = {"events": [{"kind": kind, "at": _ago(ago), "data": data} for kind, ago, data in events_]}
+    monkeypatch.setattr(events, "read", lambda **_kw: found)
+
+
+def _unit(monkeypatch, result="exit-code", code="1", ago=60):
+    """systemd holds the backup service's last run, which ended `ago` seconds ago, with this result."""
+    micro = str(int((time.monotonic() - ago) * 1e6))
+    values = {"ActiveState": "failed", "Result": result, "ExecMainStatus": code,
+              "ExecMainStartTimestampMonotonic": micro, "InactiveEnterTimestampMonotonic": micro}
+    monkeypatch.setattr(status, "_unit_values", lambda unit, *names: values)
+
+
+@pytest.mark.parametrize("name", [*NOT_MOVED, dm.ENTERPRISE_PG])
+@pytest.mark.parametrize("result, code, why", [
+    ("exit-code", "226", "the backup folder is missing"),
+    ("signal", "9", "the backup run was stopped before it was done"),
+    ("oom-kill", "9", "the backup run was stopped before it was done"),
+    ("exit-code", "1", "the backup job ended with an error"),
+])
+def test_a_failed_run_that_recorded_nothing_is_shown(mode, monkeypatch, name, result, code, why):
+    mode(name)
+    _history(monkeypatch, ("backup.finished", 3600, {"nightly": "true"}))
+    _unit(monkeypatch, result, code)
+    row, = status.backup_rows()
+    assert (row.state, row.text) == (status.FAIL, f"the last backup failed: {why}")
+
+
+@pytest.mark.parametrize("later", ["backup.finished", "hub.restored"])
+def test_a_later_backup_or_restore_clears_what_systemd_holds_and_what_was_recorded(mode, monkeypatch, later):
+    _history(monkeypatch, ("backup.failed", 600, {"reason": "x"}), (later, 30, {}))
+    _unit(monkeypatch, ago=600)
+    assert not list(status.backup_rows())
+
+
+def test_the_reason_the_failed_run_recorded_is_shown_and_an_older_one_is_not(mode, monkeypatch):
+    _history(monkeypatch, ("backup.failed", 58, {"reason": "no space left on the disk", "nightly": "true"}))
+    _unit(monkeypatch, ago=57)
+    row, = status.backup_rows()
+    assert row.text == "the last backup failed: no space left on the disk"
+    _history(monkeypatch, ("backup.failed", 90000, {"reason": "no space left on the disk"}))
+    row, = status.backup_rows()
+    assert row.text == "the last backup failed: the backup job ended with an error"
+
+
+def test_a_failed_run_is_shown_when_the_events_cannot_be_read(mode, monkeypatch):
+    def refuse(**_kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(events, "read", refuse)
+    _unit(monkeypatch)
+    row, = status.backup_rows()
+    assert row.text == "the last backup failed: the backup job ended with an error"
+
+
+@pytest.mark.parametrize("name", NOT_MOVED)
+def test_two_days_without_a_backup_show_on_a_hub_that_made_a_nightly(mode, monkeypatch, name):
+    mode(name)
+    _history(monkeypatch, ("backup.finished", 3 * 86400, {"nightly": "true"}))
+    row, = status.backup_rows()
+    assert row.text.startswith("no backup was finished since ")
+    _history(monkeypatch, ("backup.finished", 3 * 86400, {"nightly": "false"}))      # never a nightly
+    assert not list(status.backup_rows())
+    _history(monkeypatch, ("backup.finished", 3600, {"nightly": "true"}))
+    assert not list(status.backup_rows())
+
+
+def test_the_newest_result_is_the_one_of_the_latest_time(mode, monkeypatch):
+    _history(monkeypatch, ("backup.finished", 60, {}), ("backup.failed", 600, {"reason": "x"}))  # handed in later
+    assert not list(status.backup_rows())
+
+
+@pytest.mark.parametrize("raw, kept", [
+    ("/var/lib/x/inventory.db: cannot be copied, no room for the copy: 17 MB free are needed",
+     "no space left on the disk"),
+    ("/var/lib/x/inventory.db: the copy is not a database", "the copy is not a database"),
+    ("pg_dump: Fehler bei Datenbank »Jane Doe«", "pg_dump: Fehler bei Datenbank"),
+    ("table « Jane » broke", "table"),
+    ("table „Jane“ broke", "table"),
+    ("refused, api_token=abc123", "refused, api_"),
+    ("refused, Passwort: abc123", "refused"),
+    ("refused, пароль: abc123", "refused"),
+])
+def test_a_reason_keeps_what_follows_a_path_and_cuts_at_other_private_words(raw, kept):
+    assert policy.plain_reason(raw) == kept
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs backup.sh with a stand-in program")
+@pytest.mark.parametrize("running", [False, True], ids=["dead", "another run lives"])
+def test_a_nightly_removes_the_temporaries_of_a_dead_run_only(tmp_path, running):
+    import fcntl
+    dest, python = tmp_path / "dest", tmp_path / "python"
+    dest.mkdir()
+    left = [dest / ".nightly-AAAAAAAA.tar.gz.tmp", dest / ".nightly-AAAAAAAA.tar.gz.tmp.enc"]
+    other = dest / ".nightly-notes.tmp"                                # not a name the nightly makes
+    for path in (*left, other):
+        path.write_text("x")
+    python.write_text('#!/bin/sh\nshift 3\ncmd=$1; shift\ncase $cmd in\nkeep-days) echo 14;;\nnightly-tar) exit 3;;\nesac\n')
+    python.chmod(0o700)
+    text = re.sub(r"(?m)^DEST=.*$", f"DEST={dest}", SCRIPT.read_text(encoding="utf-8"))
+    (tmp_path / "backup.sh").write_text(re.sub(r"(?m)^PYTHON=.*$", f"PYTHON={python}", text))
+    held = os.open(dest, os.O_RDONLY)
+    try:
+        if running:
+            fcntl.flock(held, fcntl.LOCK_SH)
+        subprocess.run(["bash", str(tmp_path / "backup.sh")], capture_output=True, timeout=60, env=dict(os.environ))
+    finally:
+        os.close(held)
+    assert [path.exists() for path in left] == [running, running] and other.exists()

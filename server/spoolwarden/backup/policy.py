@@ -193,13 +193,14 @@ def remove_password() -> bool:
 
 
 # where a failure's text starts to name something of the user's: a path, a quoted name, an address or a password
-_PRIVATE = re.compile(r"""(?i)(?<![\w.])/(?=[\w.~])|\\|://|['"]|@|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[0-9a-f]{0,4}:){3}"""
-                      r"""|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b|\bpass(?:word|wd)?\s*[=:]""")
+_PRIVATE = re.compile(r"""(?i)(?<![\w.])/(?=[\w.~])|\\|://|['"«»“”„]|@|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:[0-9a-f]{0,4}:){3}"""
+                      r"""|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b|(?:\bpass(?:word|wd|wort)?|token|\bпароль)\s*[=:]""")
+_LEADING_PATH = re.compile(r"^(?:/\S*:\s+)+")    # "/path/to/file: what went wrong": only the path is private
 # the failures with words of their own, in the order they are looked for: (what the text holds, the words kept for it)
 _KNOWN_FAILURES = tuple((re.compile("(?i)" + found), words) for found, words in (
     (r"pg_dump major version (\d+) is older than server major version (\d+)",
      r"pg_dump major version \1 is older than server major version \2"),
-    (r"no space left|errno 28\b|disk quota", "no space left on the disk"),
+    (r"no space left|errno 28\b|disk quota|no room for the copy|free are needed", "no space left on the disk"),
     (r"permission denied|read-only file system|operation not permitted|errno (?:1|13|30)\b",
      "permission denied or the disk is read-only"),
     (r"connection to server|could not connect|authentication failed|could not translate host",
@@ -213,6 +214,7 @@ def plain_reason(error: object) -> str:
     for found, words in _KNOWN_FAILURES:
         if match := found.search(text):
             return match.expand(words)
+    text = _LEADING_PATH.sub("", text)
     if private := _PRIVATE.search(text):
         text = text[:private.start()]
     return text[:200].rstrip(" :,;-([") or "no plain reason was recorded"
