@@ -124,7 +124,8 @@ def read(client, key: str, default):
 
 def _job(rows: list[dict], spool: int, at: float) -> dict | None:
     """The row of the job a refused report is about. Moonraker clears the number on the refusal, so the job's record may
-    name no spool; a job that names the number beats one that names none."""
+    name no spool; a job that names the number beats one that names none. A job another report marked gives way to one
+    not yet marked, as a clock ahead puts the next print's report into the job before it."""
     near = [row for row in rows if row.get("spool_id") in (None, spool) and row.get("started") is not None
             and row.get("ended") is not None]
     holding = [row for row in near if row["started"] <= at <= row["ended"]]
@@ -132,8 +133,8 @@ def _job(rows: list[dict], spool: int, at: float) -> dict | None:
     late = [row for row in near if row["spool_id"] == spool and row.get("error") != ERROR
             and 0 < at - row["ended"] <= REPORT_SLACK_S]
     soon = sorted((row for row in near if 0 < row["started"] - at <= REPORT_SLACK_S), key=lambda row: row["started"])
-    found = holding + late if holding else soon or late
-    return min(found, key=lambda row: row["spool_id"] is None, default=None)
+    found = ([row for row in holding if row.get("error") != ERROR] or soon) + late
+    return min(found or holding, key=lambda row: row["spool_id"] is None, default=None)
 
 
 def merge(rows: list[dict], refused: list[dict], host: str, local: set[str], name: str, since: float) -> list[dict]:

@@ -218,6 +218,26 @@ def test_a_late_report_marks_the_job_that_names_the_number(hub):
     assert [(r["job"], r.get("error")) for r in rows(hub)] == [("4", None), ("3", "number_reused")]
 
 
+def test_between_two_prints_the_job_that_names_the_number_is_marked(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    for later, marked in ((None, "3"), (1, "4")):      # named alike, the job starting soon wins
+        klipper_usage._write(hub.pid, [_job_row("3", at - 12, at - 2, 1), _job_row("4", at + 3, at + 40, later)])
+        assert [r["job"] for r in rows(hub) if r.get("error")] == [marked]
+
+
+def test_two_refused_prints_in_a_row_are_both_marked_with_the_printers_clock_ahead(hub, monkeypatch):
+    tell_port()
+    at = time.time()
+    for when in (at, at + 16):
+        monkeypatch.setattr(reused_usage, "time", SimpleNamespace(time=lambda: when, monotonic=time.monotonic))
+        use(hub.own)
+    # the second report falls into the first job's span, as the second job "starts" after it
+    klipper_usage._write(hub.pid, [_job_row("3", at + 3, at + 18, None), _job_row("4", at + 19, at + 40, None)])
+    assert [(r["job"], r.get("error")) for r in rows(hub)] == [("4", "number_reused"), ("3", "number_reused")]
+
+
 def test_two_refused_prints_in_a_row_are_both_marked(hub, monkeypatch):
     tell_port()
     at = time.time()
