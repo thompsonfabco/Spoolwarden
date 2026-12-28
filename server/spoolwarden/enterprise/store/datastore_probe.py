@@ -24,6 +24,15 @@ from ...datastore_mode import (
 _declared: dict[tuple, tuple] = {}      # (schema version, owner) -> (declared rights, declared tables that are missing)
 
 
+def driver_missing() -> bool:
+    """Whether this Python has no PostgreSQL client, so that no database can be asked at all (D1106)."""
+    try:
+        import psycopg  # noqa: F401
+    except ImportError:
+        return True
+    return False
+
+
 def probe_cutover(database_xml: Path) -> tuple[str, str]:
     """datastore_mode.probe_database's work: (DB_ROW | DB_NO_ROW | DB_NO_ANSWER | DB_UNREADABLE, note); see there."""
     try:

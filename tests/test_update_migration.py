@@ -1154,7 +1154,7 @@ def test_the_probe_with_the_index_away_asks_the_installed_venv(box, tmp_path, mi
     mark = box.root / "marker"
     mark.write_text("spoolwarden-0.7.7.whl" + chr(10) + "Python 3.12.3" + chr(10))
     shell = (f"MIGRATE={migrate}; VENV={venv}; " + "FK" + f"_MARKER={mark}; PYVER='{python}'" + chr(10)
-             + _function("venv_stays", "# With `--migrate`"))
+             + _function("venv_stays", "prepare_install() {"))
     proc, _ = _probe_run(box, tmp_path, index=_closed_index(tmp_path), shell=shell)
     out, err = proc.communicate(timeout=180)
     assert (proc.returncode == 0) is passes, (out, err)

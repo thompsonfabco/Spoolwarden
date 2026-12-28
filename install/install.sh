@@ -171,17 +171,25 @@ INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR H
 # and that it can be ended: the databases are asked now, while the installed venv still has the driver.
 held_for_an_unasked_database() {
     [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -e "$AUTHORITY_DIR/restore-files" ] || return 1
+    # D1106: with Enterprise on and no driver nothing can be asked and nothing is ended. The hold of a first start, or no
+    # record, lets this release in: it installs the driver, and its boot check then asks the database.
     "$VENV/bin/python" -I -c 'import sys, tempfile, zipfile
 from pathlib import Path
 with tempfile.TemporaryDirectory() as new:    # this release, not yet installed; parts of it read files beside them
     zipfile.ZipFile(sys.argv[1]).extractall(new)
     sys.path.insert(0, new)
     from spoolwarden import config, datastore_mode as dm
-    if not Path(sys.argv[3]).is_file():    # but a cut run that got past here asks again once it has the driver back
-        import psycopg    # without the driver a database reads as not asked, which would end a hold over a mark
+    try:
+        import psycopg
+    except ImportError:
+        psycopg = None
     dm.AUTHORITY_DIR = Path(sys.argv[2])
     record = dm.read_mode().record
-    goes = config.files_say_enterprise_off() and dm._unasked_end(dm.record_path(), record, None, None) is not None
+    if psycopg is None and not config.files_say_enterprise_off():
+        goes = dm._enterprise_installed() and (dm.unasked_hold(record) or dm.read_mode().reason == "record_missing")
+    else:    # without the driver a database reads as not asked, which would end a hold over a mark; but a cut run that
+        goes = ((psycopg is not None or Path(sys.argv[3]).is_file()) and config.files_say_enterprise_off()    # got
+                and dm._unasked_end(dm.record_path(), record, None, None) is not None)    # past here asks again
 sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" "$OPT/installing-release" 2>/dev/null
 }
 
@@ -307,6 +315,12 @@ if wanted < number(minimum):
 SW_MINIMUM_PY
 }
 
+# Out here, not in prepare_install: the worker calls it too, and a late worker never runs that function (D1106).
+# The installed marker names this system Python: the venv is kept, not made again.
+venv_stays() {
+    [ -f "$FK_MARKER" ] && grep -qxF "$PYVER" "$FK_MARKER"
+}
+
 prepare_install() {
 # ---- the update-time migration (plan 2.7): the refusal comes first, then the pieces of `--migrate` ----
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -377,11 +391,6 @@ program_space_check() {
     esac
     need=$((used + 65536))
     [ "$free" -ge "$need" ] || die "not enough free space for the new program on the disk of $VENV: $((free / 1024)) MB free, $(((need + 1023) / 1024)) MB needed; nothing was changed"
-}
-
-# The installed marker names this system Python: the venv is kept, not made again.
-venv_stays() {
-    [ -f "$FK_MARKER" ] && grep -qxF "$PYVER" "$FK_MARKER"
 }
 
 # With `--migrate`, and over a whole program unless the updater asked already, before anything of it is touched: download the program wheel and
@@ -1423,7 +1432,14 @@ HELD_UNASKED=0
 if [ "$DB_MODE" = RECOVERY_REQUIRED ] && "$VENV/bin/python" -I -c 'import sys
 from spoolwarden import datastore_mode as dm
 sys.exit(not (dm.unasked_hold(dm.read_mode().record) and dm._enterprise_installed()))'; then HELD_UNASKED=1; fi
-if [ "$DB_MODE" = ENTERPRISE_PG ] || [ "$HELD_UNASKED" = 1 ]; then
+# D1106: with Enterprise on, a venv without the driver gets it before anything asks the database, whatever the mode
+# record says or if there is none. Its cluster is not started.
+NO_DRIVER=0
+if "$VENV/bin/python" -I -c 'import sys
+from spoolwarden import config, datastore_mode as dm
+from spoolwarden.enterprise.store import datastore_probe
+sys.exit(not (dm._enterprise_installed() and not config.files_say_enterprise_off() and datastore_probe.driver_missing()))'; then NO_DRIVER=1; fi
+if [ "$DB_MODE" = ENTERPRISE_PG ] || [ "$HELD_UNASKED" = 1 ] || [ "$NO_DRIVER" = 1 ]; then
     "$VENV/bin/python" -I -c 'import subprocess, sys
 from spoolwarden.apply import egress
 down = egress.enterprise_downgrades()           # pins older than what the base install has: pip would downgrade

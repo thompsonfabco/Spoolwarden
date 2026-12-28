@@ -173,7 +173,7 @@ def test_a_held_hub_gets_its_driver_before_check_start_and_no_cluster(tmp_path, 
     program = tmp_path / "venv" / "bin" / "python"    # answers the mode and the hold, then stands in for pip
     program.parent.mkdir(parents=True)
     program.write_text(f'#!/bin/sh\ncase "$3" in *unasked_hold*) exit {int(not unasked)};; '
-                       f'*read_mode*) echo {dm.RECOVERY_REQUIRED};; *) echo driver >> "{tmp_path}/did";; esac\n',
+                       f'*driver_missing*) exit 1;; *read_mode*) echo {dm.RECOVERY_REQUIRED};; *) echo driver >> "{tmp_path}/did";; esac\n',
                        encoding="utf-8")
     program.chmod(0o755)
     cluster_folder = tmp_path / "pgetc" / "16" / "spoolwarden"

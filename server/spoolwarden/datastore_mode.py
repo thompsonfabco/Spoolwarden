@@ -1492,6 +1492,14 @@ def _release_unasked(p: Path, probe: Callable[[Path], tuple[str, str]] | None, r
     return f"{why}: that hold is ended; "
 
 
+def _cannot_ask(p: Path) -> bool:
+    """A missing driver is not an unfinished restore (D1106): with Enterprise on and no journal, nothing is written
+    until the database can be asked."""
+    from . import config
+    from .enterprise.store import datastore_probe
+    return datastore_probe.driver_missing() and not config.files_say_enterprise_off() and not _restore_journal_there(p)
+
+
 def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_leftover: bool) -> Outcome:
     from . import config
     if cur.reason == "record_unreadable":
@@ -1509,6 +1517,8 @@ def _establish_locked(p: Path, cur: ModeState, facts: Facts | None, refuse_lefto
         return Outcome(cur, message=f"the mode was not worked out, nothing was written: {facts.unreadable}")
     if rec is not None and rec.mode == mode:
         return Outcome(cur, message=f"mode {mode} is unchanged")
+    if rec is None and mode in FILE_MODES and facts.enterprise_installed and _cannot_ask(p):
+        return Outcome(cur, message="the database cannot be asked (the PostgreSQL client is missing): nothing was written")
     mode, reason = _restore_holds(p, facts, mode, reason, rec is not None)    # a boot never writes a file mode over a restore (D667)
     new = transition(rec, mode, reason=reason)
     write_record(new, p)

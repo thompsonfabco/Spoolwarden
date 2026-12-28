@@ -379,7 +379,7 @@ def test_a_hub_on_postgresql_gets_its_driver_and_cluster_back_before_its_setting
     venv = hub.path / "venv"
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").write_text(                           # answers the mode, then stands in for pip
-        f'#!/bin/sh\ncase "$3" in *read_mode*) echo {mode} ;; *) echo driver >> "$STUBS/systemctl"; exit {pip} ;; esac\n',
+        f'#!/bin/sh\ncase "$3" in *driver_missing*) exit 1 ;; *read_mode*) echo {mode} ;; *) echo driver >> "$STUBS/systemctl"; exit {pip} ;; esac\n',
         encoding="utf-8")
     (venv / "bin" / "python").chmod(0o755)
     hub.cluster()
