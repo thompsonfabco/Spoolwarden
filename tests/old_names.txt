@@ -338,6 +338,7 @@ COUNT | N3 | docs/ | 0
 COUNT | N4 | docs/ | 9
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
+# +1: the Klipper guide quotes Fluidd's own notice, which names Spoolman (the user sees those words and searches for them)
 COUNT | N7 | docs/ | 92
 COUNT | N1 | get.sh | 6
 # +1: the installed marker's name, asked before a half-written program is run

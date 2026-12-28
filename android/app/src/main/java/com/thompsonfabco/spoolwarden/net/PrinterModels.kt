@@ -176,7 +176,7 @@ data class AmsSlot(
     @Serializable(with = SayWords::class) val say: List<String> = emptyList(),
     @Serializable(with = LenientNullableBool::class) val present: Boolean? = null,
     @Serializable(with = LenientNullableBool::class) val reading: Boolean? = null,
-    @SerialName("sensor_empty") @Serializable(with = LenientBool::class) val sensorEmpty: Boolean = false,
+    @SerialName("sensor_empty") @Serializable(with = LenientBool::class) val sensorEmpty: Boolean = false, // the slot's filament sensor reads empty
     @Serializable(with = LenientPending::class) val pending: SlotPending? = null,
     /** The Hub can see a spool go into this slot, so Auto may choose it; older servers send none (false). */
     @Serializable(with = LenientBool::class) val watchable: Boolean = false,

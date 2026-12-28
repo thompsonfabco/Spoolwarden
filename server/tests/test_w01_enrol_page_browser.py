@@ -16,7 +16,7 @@ from test_hub_presets_ui import AsHttps, _drive
 from spoolwarden import helper as setup_helper, setup_page
 from starlette.applications import Starlette
 
-pytestmark = pytest.mark.browser_audit
+pytestmark = pytest.mark.browser_audit  # every test here drives a real browser
 
 # What a picture shows, module by module ("1" is dark); it throws when the browser cannot draw the file.
 READ_PICTURE = """

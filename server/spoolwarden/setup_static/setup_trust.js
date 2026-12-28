@@ -5,7 +5,7 @@ import { asking, destroy, entryField } from "./setup_form_kit.js";
 import { devRow, devCell, devStamp, devTable, devHead, devActionsHead, devRetry, devWhenOpen, devMeta, setDevTrusted } from "./setup_devices_ui.js";
 
 const SW = globalThis.SW;
-let T = { enabled: false, trusted: false, id: null, name: null, expires: null, days: 90 };
+let T = { enabled: false, trusted: false, id: null, name: null, expires: null, days: 90 }; // this browser's trust as the Hub last reported it
 let trustKnown = false;
 let renderHook = () => {};
 let refreshHook = async () => {};

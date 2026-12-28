@@ -63,7 +63,7 @@ internal fun problemOf(e: ApiError): Problem = when (e.code) {
  */
 data class SlotLook(
     val hex: String, // the swatch colour as the Hub gives it; blank or unreadable when not known
-    val empty: Boolean, val waiting: Boolean = false,
+    val empty: Boolean, val waiting: Boolean = false, // shown as empty; an assignment is still on its way
     val unknown: Boolean = false, // the printer does not say whether anything is there
     val unidentified: Boolean = false, // filament is there, and nothing says which
     val reading: Boolean = false, // the printer is still reading what is in it

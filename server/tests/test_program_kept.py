@@ -12,7 +12,7 @@ import pytest
 from spoolwarden import config, safe_fs, updates
 from test_d1111_installer import _TEXT, _block, _function
 
-pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="install.sh runs on a Linux Hub only")
+pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="install.sh runs on a Linux Hub only")  # the whole file needs a Linux Hub
 
 
 def _hub(tmp_path: Path) -> Path:

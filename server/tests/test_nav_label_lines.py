@@ -407,6 +407,7 @@ def test_web_top_bar_covers_no_navigation(web, tmp_path):
     check_covered(web, tmp_path)
 
 
+# page steps that measure the printer page's head at one width and language
 PRINTER_HEAD_STEPS = r"""
 export default async function run(page) {
   const { lang, looks, width } = JSON.parse(page.arg), sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));

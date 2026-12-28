@@ -256,7 +256,7 @@ class AppViewModel @JvmOverloads constructor(
     /** True while Forget server runs (it may wait for the Hub); a second Forget meanwhile does nothing. */
     val forgetting: StateFlow<Boolean> = forgetGate.busy
 
-    private val _forgets = MutableStateFlow(0)
+    private val _forgets = MutableStateFlow(0) // count behind [forgets]
 
     /** Increases by one per Forget that ended with the Hub forgotten; the navigation host then opens pairing, once. */
     val forgets: StateFlow<Int> = _forgets.asStateFlow() // Forgets done in this process
@@ -264,7 +264,7 @@ class AppViewModel @JvmOverloads constructor(
     /** The last [forgets] value the navigation host acted on (survives rotation). */
     var handledForgets = 0 // the last [forgets] value acted on
 
-    private val _forgetFailed = MutableStateFlow(false)
+    private val _forgetFailed = MutableStateFlow(false) // state behind [forgetFailed]
 
     /** The last Forget could not clear the stored pairing, which stays; Settings > Hub connection says so. */
     val forgetFailed: StateFlow<Boolean> = _forgetFailed.asStateFlow()

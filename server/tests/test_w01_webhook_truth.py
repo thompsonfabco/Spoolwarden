@@ -86,7 +86,7 @@ def _unit(monkeypatch, allowed):
 
 
 CLOSED = "127.0.0.0/8 ::1/128 10.0.0.0/8 192.168.0.0/16"  # as systemd shows the packaged unit's list
-ADD = {"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]}
+ADD = {"url": "https://hooks.example.test/delivery", "kinds": ["backup.finished"]}  # the webhook the tests save
 
 
 def test_a_public_address_is_named_when_saved_and_in_the_list(monkeypatch):

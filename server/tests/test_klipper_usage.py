@@ -520,7 +520,7 @@ def test_a_new_entry_with_a_weight_writes_usage_recorded_once(tmp_path):
 
 LISTENER_OFF, LISTENER_ON = "http://127.0.0.1:7913", "http://127.0.0.1:7912"   # what stock Moonraker reaches
 OTHER = "usage goes to another Spoolman: 192.0.2.10:7912"    # the warning for a Spoolman on the Hub's own machine
-OWN_LOOPBACK = "usage goes to the printer's own 127.0.0.1:7912, not this kit's Spoolman"
+OWN_LOOPBACK = "usage goes to the printer's own 127.0.0.1:7912, not this kit's Spoolman"  # the warning for usage kept on the printer itself
 
 
 @pytest.mark.parametrize("server, off, on", [

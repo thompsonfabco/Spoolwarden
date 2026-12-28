@@ -7,6 +7,7 @@ from test_hub_device_tab import DEVICES_PRELUDE, _drive
 from test_hub_page_audit import UPDATES, hub_app, hub_change  # noqa: F401
 from test_setup_page import env, helper, manager  # noqa: F401
 
+# page steps: stacked failure toasts over the Update button
 SCRIPT = DEVICES_PRELUDE + """
 location.hash = "#updates";
 await until(() => $(".page-head__actions .btn--primary"), "the Update button");

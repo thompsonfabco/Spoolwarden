@@ -55,6 +55,7 @@ def test_sensor_form_prefers_current_station_firmware_and_keeps_calibration(hub,
         }
 
 
+# page steps: the sensor panel with a binding that was never checked
 UNCHECKED = """
 await pageUp();
 await unlockWithCode();

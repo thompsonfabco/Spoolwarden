@@ -21,7 +21,7 @@ _USER = "filament" + "-kit"    # the service user, whose name the units carry
 # the venv's Python after Ubuntu changed it: it says its new number and finds no program
 _GONE = '#!/bin/sh\ncase "$*" in *version_info*) echo 3.99 ;; *) exit 1 ;; esac\n'
 
-pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="install.sh runs on a Linux Hub only")
+pytestmark = pytest.mark.skipif(not safe_fs.supported(), reason="install.sh runs on a Linux Hub only")  # the whole file needs a Linux Hub
 
 
 def _block(name: str) -> str:
