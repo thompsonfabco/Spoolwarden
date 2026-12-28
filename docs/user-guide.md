@@ -2118,14 +2118,16 @@ and most refusals have a cure:
 - a printer that is neither Bambu nor Klipper is registered: remove it, and add it again after you update;
 - a rule with `hub.send_alert` is saved: remove such rules;
 - a printer is mapping or loading, or print work is running: wait until it has ended;
+- a printer is switched off or not connected, so the Hub cannot see whether it prints: switch it on, or remove it
+  and add it again afterwards;
 - the disk is too full: free space (`df -h`).
 
 Only when no cure helps (for example, no earlier version is kept), install the older release afresh with the backup made
 before the update (`sudo ./install.sh --restore BACKUP` in its unpacked folder, on another computer or after
 `sudo spoolwarden uninstall --purge`); what was done since the update is lost. A Hub whose PostgreSQL data the older
-release cannot read does not go back. Neither does a Hub with Enterprise on whose older release needs a PostgreSQL
-package that is neither installed nor offered by this Ubuntu: the command refuses, and a fresh install cannot set
-Enterprise up there. The release notes of each version say what else to watch.
+release cannot read does not go back. With Enterprise on, the command also refuses when the older release needs a
+PostgreSQL package that is neither installed nor offered by this Ubuntu; its message names the package source of the
+PostgreSQL project. Going back that way has not been tried. The release notes of each version say what else to watch.
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
 a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
 PostgreSQL is in recovery or its database conversion is running, updates are refused.
