@@ -657,7 +657,8 @@ class _PooledConnector:
                 except Exception as exc:
                     # a server that does not answer also ends here, and then an earlier refusal is no longer told
                     words = str(exc)  # what the server or the driver said
-                    connector._refusal = (refused.connect_off(words, connector._cfg.roles[connector._role_key],
+                    database_ask.note_starting(exc, conninfo_str)
+                    connector._refusal = (StoreBusy() if _no_free_place(exc) else None) or (refused.connect_off(words, connector._cfg.roles[connector._role_key],
                                                               connector._cfg.dbname)
                                           or refused.login_off(words)
                                           # any other refusal of a server that is there: no start is named for it
@@ -686,6 +687,7 @@ class _PooledConnector:
             first = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
             _let_go(exc)
+            database_ask.note_starting(exc, dsn)
             refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
             if refusal is not None:
                 raise refusal from exc
@@ -795,7 +797,7 @@ class _PooledConnector:
             if not held and (raised == "TooManyRequests"
                              or raised == "PoolTimeout" and (self._taken >= self._spec.max_size
                                                              or self._served != served
-                                                             and (self._refusal is None or isinstance(self._refusal, StoreUnavailable)))):
+                                                             and self._refusal is None)):
                 busy = StoreBusy()
                 database_ask.missed(busy)
                 raise busy from exc

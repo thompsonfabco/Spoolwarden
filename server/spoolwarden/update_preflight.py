@@ -393,10 +393,20 @@ def admission(cfg, version, *, older=False):
             raise release.ReleaseError("Could not verify the site's update prerequisites") from exc
 
         def still_held():
+            # D1108: a print may have started since the holds were taken, so the printers are asked again
             try:
+                printers = registry.peek()
+                work_admission.refresh(printers)
+                work_admission.check_idle(printers)
                 if check is not None:
                     check()
             except (StoreError, moved_store.Unreachable) as exc:
-                raise release.ReleaseError(_IN_MAINTENANCE) from exc
+                raise Unready(_IN_MAINTENANCE) from exc
+            except datastore_mode.DatastoreRefused as exc:
+                raise Unready(refusal_text(exc)) from exc
+            except work_admission.WorkBusy as exc:
+                raise Unready(str(exc)) from exc
+            except (OSError, ValueError, registry.RegistryError) as exc:
+                raise Unready("Could not verify that no printer is at work; nothing was changed") from exc
 
         yield still_held

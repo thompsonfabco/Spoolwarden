@@ -282,6 +282,8 @@ def _complete(record, pending):
     if pending.get("lineage"):
         lineage[name] = {**pending["lineage"], "state": pending.get("state", "installed")}
     record["owned"][name] = after
+    if name in record.get("released", []):
+        record["released"] = [other for other in record["released"] if other != name]
     if before is not None:
         record["previous"][name] = before
     record["pending"] = None
@@ -382,6 +384,9 @@ def reconcile(adapter, state_dir, *, apply=False, say=lambda text: None):
             pending["state"] = "recovered"
             _finish_update(adapter, ledger, record, pending)
         else:
+            if outcome == "conflict" and actual is not None:
+                # a write was cut off: the file stays the user's while it is there; once deleted it is written again
+                record["released"] = sorted({*record.get("released", []), pending["name"]})
             record["pending"] = None
             _save(ledger, record)
     if outcome == "completed":
@@ -499,6 +504,9 @@ def install(adapter, files, state_dir, *, apply=False):
     _refuse_pending(adapter, record)
     files = _completed(files, adapter.complete)
     owned = record["owned"]
+    for name in record.get("released", []):    # a cut-off write whose file is gone now: written as a new preset
+        if not os.path.lexists(store.win_long_path(dest / name)):
+            owned.pop(name, None)
     existing = {}
     for path in store.win_long_path(dest, tree=True).iterdir():
         existing.setdefault(path.name.casefold(), []).append(path.name)

@@ -223,6 +223,8 @@ def printers_idle():
 # ---------------------------------------------------------------- install
 
 UNIT_DIR = "/etc/systemd/system"       # where the unit files live (the host layout)
+PG_BY_SYSTEM_SINCE = (0, 8, 90)     # releases before this one install postgresql-16 whatever the system offers
+OLD_PG_PACKAGE = "postgresql-16"    # the package they install
 PROGRAM_CHECKED = "SPOOLWARDEN_PROGRAM_CHECKED"   # set for the installer the updater runs: it does not ask again
 
 
@@ -333,17 +335,45 @@ def _start_again(run, services: list[str], timers: list[str]) -> None:
             print(f"error: could not start {', '.join(group)}: {e}", file=sys.stderr)
 
 
+@contextmanager
+def _unpacked(version: str, refused: Callable[[], None] | None = None):
+    """The kept release `version`, verified, unpacked and checked for its room and packages, before anything is held or
+    stopped: the check downloads, and the printers and the inventory stay usable meanwhile. Gives the folder.
+    `refused` is called when the release itself is refused."""
+    event_sink.load_writer()        # before the files are swapped: the event of this install is written after it
+    work = store() / ".work"
+    try:
+        try:
+            tarball = release.verify_dir(store() / version, version)
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir(mode=0o700, parents=True)
+            with _sigterm_exits():
+                root = release.extract(tarball, version, work)
+                update_preflight.program_ready(root, work)
+        except update_preflight.Unready:
+            raise
+        except ReleaseError:
+            if refused:
+                refused()
+            raise
+        yield root
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False,
-             lock=None) -> bool:
+             lock=None, ready: Path | None = None, last_check: Callable[[], None] | None = None) -> bool:
     """Re-verify the kept release, unpack it, stop the module timers and services, run its install.sh (whose
     `modules apply` starts them again). Unless install.sh succeeded, whatever happened (a failure, an exception,
     SIGTERM), the stopped units are started again before this returns or raises. `lock`: the transition lock the
-    caller already holds; this lets it go."""
-    event_sink.load_writer()        # before the files are swapped: the event of this install is written after it
-    tarball = release.verify_dir(store() / version, version)
+    caller already holds; this lets it go. `ready`: the folder `_unpacked` gave, so nothing is unpacked again.
+    `last_check`: asked right before the units are stopped; it raises to refuse."""
     work = store() / ".work"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(mode=0o700, parents=True)
+    if ready is None:
+        event_sink.load_writer()    # before the files are swapped: the event of this install is written after it
+        tarball = release.verify_dir(store() / version, version)
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(mode=0o700, parents=True)
     ok = False
     services, timers = _units(cfg)
     stopped: tuple[list[str], list[str]] = ([], [])
@@ -361,9 +391,12 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
         if problem:
             raise ReleaseError(problem)
         with _sigterm_exits():
-            root = release.extract(tarball, version, work)
-            if not put_back:        # not when the old version goes back: it must not depend on the package index
+            root = ready or release.extract(tarball, version, work)
+            # not when the old version goes back: it must not depend on the package index
+            if ready is None and not put_back:
                 update_preflight.program_ready(root, work)
+            if last_check:
+                last_check()
             print(f"stopping {', '.join(timers + services) or 'nothing'}; installing Spoolwarden {version}")
             stopped = (services, timers)
             _systemctl(run, "stop", timers)
@@ -437,12 +470,17 @@ def _close_hub() -> None:
 
 
 def _install_older(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_back: bool = False,
-                   lock=None) -> bool:
+                   lock=None, ready: Path | None = None, last_check: Callable[[], None] | None = None) -> bool:
     """`_install` going back to `version`, then the unit files only the version it replaced had are removed. The Hub
-    is closed first (`security.private_only`): an older version does not know the drop-in and would leave it."""
-    _close_hub()
+    is closed (`security.private_only`) once nothing can refuse any more: an older version does not know the drop-in and
+    would leave it."""
+    def closing() -> None:
+        if last_check:
+            last_check()
+        _close_hub()
+
     before = _shipped_units()
-    ok = _install(cfg, version, run, put_back=put_back, lock=lock)
+    ok = _install(cfg, version, run, put_back=put_back, lock=lock, ready=ready, last_check=closing)
     if ok:
         _remove_units_left_behind(before, version, run)
     return ok
@@ -876,7 +914,10 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
             print(f"error: Spoolwarden {latest} was not installed: {e}", file=sys.stderr)
             return 1
-        with _releasing(lock), printers_idle(), \
+        def release_refused():      # the release itself: a later check of the timer leaves it
+            _write_state(failed=latest, last_ok_at=now)
+
+        with _releasing(lock), _unpacked(latest, release_refused) as ready, printers_idle(), \
                 update_preflight.admission(cfg, latest, older=downgrade) as still_held:
             kept = _kept(cur) and not nightly_now       # a nightly in place is never a rollback target
             old_previous = st.get("previous")
@@ -886,15 +927,11 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
             if downgrade:
                 print(f"going back to the signed release {latest} (older than this nightly's {cur})")
             try:
-                still_held()
-            except ReleaseError:        # nothing was stopped: a later check may try this release again
-                _write_state(previous=old_previous, failed=st.get("failed"))
-                raise
-            try:
                 job.next("Checking its signature")
                 with output.wait(f"Updating to {latest}…", programs=True):
                     ok = (_install_older if downgrade else _install)(cfg, latest, _start_at(run, job, "Installing"),
-                                                                     lock=lock)
+                                                                     lock=lock, ready=ready,
+                                                                     last_check=still_held)
             except update_preflight.Unready:      # nothing was stopped: the timer tries this release again
                 _write_state(previous=old_previous, failed=st.get("failed"))
                 raise
@@ -1272,9 +1309,30 @@ def _mode_unfit_text(target: str) -> str | None:
     return None
 
 
+def _packages_unfit_text(target: str) -> str | None:
+    """Why this system cannot give `target` the PostgreSQL package its Enterprise plugin installs by name, or None
+    (D1108 point 4). None too when the system cannot be asked."""
+    if release.parse_version(target) >= PG_BY_SYSTEM_SINCE or "enterprise" not in modules.enabled(config.load()):
+        return None
+    try:
+        have = subprocess.run(["dpkg-query", "-W", "-f=${Status}", OLD_PG_PACKAGE], capture_output=True, text=True,
+                              timeout=60, check=False)
+        if have.stdout.strip().endswith(" installed"):
+            return None
+        offer = subprocess.run(["apt-cache", "policy", OLD_PG_PACKAGE], capture_output=True, text=True, timeout=60,
+                               check=False, env=dict(os.environ, LC_ALL="C"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if offer.returncode or re.search(r"^\s*Candidate: (?!\(none\))\S", offer.stdout, re.M):
+        return None
+    return (f"Spoolwarden {target} needs the package {OLD_PG_PACKAGE}, which is not installed and which this Ubuntu does "
+            "not offer, so nothing was changed. Stay on this version, or add the PostgreSQL project's package "
+            "repository (apt.postgresql.org), run `sudo apt-get update` and go back again")
+
+
 def _schema_unfit_text(target: str) -> str | None:
     """Why `target` cannot run on the current Enterprise database schema, or None when it fits (or Enterprise is off)."""
-    problem = _mode_unfit_text(target)
+    problem = _mode_unfit_text(target) or _packages_unfit_text(target)
     if problem:
         return problem
     if not datastore_mode.database_authoritative():
@@ -1356,11 +1414,17 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
         return 1
     _name_questions(target)
     job.next(f"Installing {target}")
+    from . import datastore_mode
     try:
-        with printers_idle(), update_preflight.admission(cfg, target, older=True) as still_held:
-            still_held()
+        lock = _take_transition_lock()
+    except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
+        print(f"error: Spoolwarden {target} was not installed: {e}", file=sys.stderr)
+        return 1
+    try:
+        with _releasing(lock), _unpacked(target) as ready, printers_idle(), \
+                update_preflight.admission(cfg, target, older=True) as still_held:
             with output.wait(f"Rolling back to {target}…", programs=True):
-                ok = _install_older(cfg, target, run)
+                ok = _install_older(cfg, target, run, lock=lock, ready=ready, last_check=still_held)
             if not ok:
                 output.out_lines(output.status_row("failed", f"Rolling back to {target} failed.",
                                                    "see the whole log: sudo spoolwarden logs"))

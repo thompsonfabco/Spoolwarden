@@ -1,6 +1,7 @@
 """A preset install that was stopped, or whose folder moved, always has a way on that changes no preset."""
 from dataclasses import replace
 import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -433,3 +434,23 @@ def test_receipts_of_the_older_version_are_freed_and_read_again(world, old_insta
     assert world.recover(apply=True)[0] == 0
     plan = old_install.install(old, world.files, world.state)
     assert plan == {ONE: "conflict" if state == "pending" else "unchanged", TWO: "unchanged"}
+
+
+def test_an_update_cut_off_and_then_edited_is_written_again_after_the_delete(world):
+    """The hint of a reconciled conflict is followed to its end: the preset comes back."""
+    assert world.install()[0] == 0
+    record = world.receipt()
+    new = _preset(230)
+    record["pending"] = {"name": ONE, "before": record["owned"][ONE],
+                         "after": hashlib.sha256(new).hexdigest()}
+    world.ledger.write_text(json.dumps(record), encoding="utf-8")
+    (world.live / ONE).write_bytes(b"half of the new one, then edited\n")
+    world.files[ONE] = new
+    code, out = world.recover(apply=True)
+    assert code == 0 and "delete it and install again" in out
+    assert (world.live / ONE).read_bytes() == b"half of the new one, then edited\n"    # left as it is
+    code, out = world.install()
+    assert code == 1 and f"conflict: {ONE}" in out    # still the user's
+    (world.live / ONE).unlink()
+    assert world.install()[0] == 0
+    assert (world.live / ONE).read_bytes() == new
