@@ -45,12 +45,13 @@ data class BuildInfo(
     @Serializable(with = LenientInt::class) val problems: Int = 0,
 )
 
-/** The last build run; [error] says why it failed when [ok] is false. */
+/** The last build run; [error] says why it failed when [ok] is false. [wait] names the text of a run that only waits for the PC. */
 @Serializable
 data class BuildAttempt(
     @Serializable(with = LenientText::class) val at: String? = null,
     @Serializable(with = LenientBool::class) val ok: Boolean = false,
     val error: String? = null,
+    val wait: String? = null, // the catalogue key of what the Hub waits for, null for any other run
 )
 
 /** The build the sync PC last installed into Bambu Studio. */
