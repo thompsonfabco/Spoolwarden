@@ -121,8 +121,8 @@ def read(client, key: str, default):
 
 
 def merge(rows: list[dict], refused: list[dict], host: str, local: set[str], name: str, since: float) -> list[dict]:
-    """A printer's usage rows (newest first) with its refused reports: the job's row says it was not booked, and a report
-    without a job's row yet (or whose job was never recorded) gets a row of its own."""
+    """A printer's usage rows (newest first) with its refused reports: the row of the job that ran when the report came
+    says it was not booked, and a report no job's row holds (not recorded yet, or never) gets a row of its own."""
     mine = [r for r in refused if r.get("at", 0) >= since]
     if not mine:
         return rows
@@ -131,13 +131,16 @@ def merge(rows: list[dict], refused: list[dict], host: str, local: set[str], nam
     for r in mine:
         if r.get("peer") not in addresses:
             continue
-        # how far outside each job's span the report came: the job that holds it, else the nearest
-        near = [(max((row.get("started") or row["ended"]) - r["at"], r["at"] - row["ended"], 0), i, row)
-                for i, row in enumerate(out) if row.get("spool_id") == r["spool"] and row.get("ended") is not None]
-        distance, _, job = min(near, default=(math.inf, 0, None))
-        if distance <= skew:
-            job["error"] = ERROR
+        # only a job whose span holds the report, as any other may be a print that was booked. Moonraker clears the
+        # number on the refusal, so the job's record may name no spool
+        job = next((row for row in out if row.get("spool_id") in (None, r["spool"]) and row.get("started") is not None
+                    and row.get("ended") is not None and row["started"] <= r["at"] <= row["ended"]), None)
+        if job is not None:
+            job.update(spool_id=r["spool"], error=ERROR)
             continue
+        if any(row["id"].startswith("k-refused-") and row["spool_id"] == r["spool"] and abs(r["at"] - row["ended"]) <= skew
+               for row in out):
+            continue        # one row for the reports of a print that has no job's row
         out.append({"id": f"k-refused-{int(r['at'] * 1000)}", "job": "", "file": "", "started": None, "ended": r["at"],
                     "status": "", "outcome": "unknown", "spool_id": r["spool"], "filament_mm": r.get("mm"),
                     "grams": r.get("grams"), "source": "moonraker", "material": None, "vendor": None, "name": None,
