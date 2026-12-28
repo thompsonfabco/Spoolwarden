@@ -228,8 +228,12 @@ class Moonraker:
         self._send("POST", "/server/files/upload", data=crlf.join(lines),
                    content_type=f"multipart/form-data; boundary={boundary}")
 
-    def restart_service(self, name: str = "moonraker") -> None:
-        self._call("POST", "/machine/services/restart", query={"service": name})
+    def restart_klipper(self) -> None:
+        self._call("POST", "/printer/restart")
+
+    def restart_server(self) -> None:
+        """This Moonraker itself: a service name would reach the first instance on a computer with several."""
+        self._call("POST", "/server/restart")
 
     # --- websocket -----------------------------------------------------------------------------------------------
     def ws_url(self) -> str:

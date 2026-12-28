@@ -151,9 +151,11 @@ def repoint_printers(policy, *, out=print) -> None:
 
     hand = [takeover.Instruction(k, p.name or k, line(p), "unreachable") for k, p in chosen.items() if off[k] == "unreachable"]
     reachable = {k: p for k, p in chosen.items() if off[k] != "unreachable"}
-    written = ()
+    written, tell = (), ()
+    if reachable:
+        out(takeover.HOME_NOTE)
     try:
-        written, instructions = takeover.point_at_hub(reachable, policy, write=True, every=True)
+        written, instructions, tell = takeover.point_at_hub(reachable, policy, write=True, every=True)
         hand += instructions
     except (OSError, ValueError, takeover.TakeoverError):
         hand += [takeover.Instruction(k, p.name or k, line(p), "failed") for k, p in reachable.items()]
@@ -169,6 +171,12 @@ def repoint_printers(policy, *, out=print) -> None:
         out(f"On {item.name}, set: {item.line}")
         notes.append(f"{HAND_NOTE}{item.name}: {WHY_NOT_SET.get(item.reason, WHY_NOT_SET['failed'])}; "
                      f"on it, set: {item.line}")
+    for said in tell:
+        out(said)
+        notes.append(said)
+    if hand:
+        out(takeover.RESTART_NOTE)
+        notes.append(takeover.RESTART_NOTE)
     if notes:
         try:
             _migration().add_report_notes(notes)

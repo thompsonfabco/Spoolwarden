@@ -44,6 +44,7 @@ const WORDS = {
   inv_klipper_edits: "Allow spool edits from printer web pages",
   inv_klipper_reader_only: "Tag readers only look up tags",
   inv_klipper_reader_only_help: "A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.",
+  inv_klipper_home: "An idle printer's Klipper restarts with its Moonraker, so the printer has to home again.",
   inv_klipper_started: "The change is running.",
   inv_klipper_port_taken: "Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.",
   inv_klipper_port_unconfirmed: "The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub's status page, then turn the compatibility on again.",
@@ -185,7 +186,8 @@ function klipperScreen(data) {
   const write = SW.check ? SW.check({ label: T("inv_klipper_write"), checked: false }) : null;
   const ask = (action) => (e) => startJob(box, "klipper_compat", { action, printers: chosen.map((c) => c.id).filter((_, i) => chosen[i].box._control.checked),
     write_printer_config: !!(write && write._control.checked) }, { title: T("inv_klipper_title"), confirm: T(action === "enable" ? "inv_klipper_enable" : "inv_klipper_disable"),
-    text: T("inv_klipper_text"), started: T("inv_klipper_started") }, e.currentTarget);
+    text: T("inv_klipper_text") + (action === "enable" && write && write._control.checked ? " " + T("inv_klipper_home") : ""),
+    started: T("inv_klipper_started") }, e.currentTarget);
   const paint = (k) => {
     chosen.length = 0;
     const rows = (k.printers || []).map((p) => {
