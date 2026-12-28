@@ -35,6 +35,10 @@ _PIP_ERROR = re.compile(r"\bERROR: (.+)")  # an error line of pip's log; the las
 _URL = re.compile(r"(?: for help visit)?\s*\S*https?://\S*")  # never quoted: the Updates tab shows the refusal
 
 
+# said when the question about a newer database server itself fails
+UNCHECKED_SERVER = "note: whether the database server is newer than this computer's pg_dump could not be checked; going on"
+
+
 class Unready(release.ReleaseError):
     """The update cannot work here. Nothing was stopped or changed, so the release is not recorded as failed."""
 
@@ -54,7 +58,8 @@ def _allocated(folder) -> int:
 
 
 def _program_space() -> None:
-    """The disk of the installed program must hold one more copy of it: pip keeps old and new files side by side."""
+    """The disk of the installed program must hold two more copies of it: the one install.sh keeps until the new
+    program is whole, and pip's old and new files side by side."""
     venv = config.paths().opt / "venv"
     if not venv.is_dir():
         return
@@ -63,7 +68,7 @@ def _program_space() -> None:
     except OSError:
         print(f"the free space for the new program in {venv} could not be read; not checked")
         return
-    need = _allocated(venv) + RESERVE
+    need = 2 * _allocated(venv) + RESERVE
     if free < need:
         raise Unready(f"not enough free space for the new program on the disk of {venv}: {free >> 20} MB free, "
                       f"{(need + (1 << 20) - 1) >> 20} MB needed; free some space and try again; nothing was changed")
@@ -218,8 +223,14 @@ def site(cfg, *, older=False, target=None, live=True):
             if why:
                 return why
         if not older:     # an own database server newer than the Hub's pg_dump: the backup before the migration fails
+            from . import updates
             from .enterprise.store.restore import models
-            why = models.newer_server_refusal()
+            try:
+                due = updates._target_schema_requirement(target) if target else None
+                why = models.newer_server_refusal(due[0] if due else None)
+            except Exception:  # noqa: BLE001 - said, and the update's own steps go on to find what is wrong
+                print(UNCHECKED_SERVER, file=sys.stderr)
+                why = ""
             if why:
                 return why
         printers = registry.peek()
@@ -314,7 +325,10 @@ def require_backup(cfg, target):
                 and (not need_enterprise or (evidence.get("enterprise") or {}).get("integrity") == "verified")
                 and (not bound or (cutover and evidence["enterprise"].get("cutover_id") == cutover))):
             return
-    raise release.ReleaseError("A verified backup made within 24 hours for the current database generation is required before updating")
+    from . import __version__
+    doing = "going back" if release.parse_version(target) < release.parse_version(__version__) else "updating"
+    raise release.ReleaseError("A verified backup made within 24 hours for the current database generation is required "
+                               f"before {doing}: sudo spoolwarden backup create")
 
 
 def database_space(target) -> None:
@@ -360,6 +374,21 @@ def _window():
 
 
 _IN_MAINTENANCE = "The inventory is in maintenance. Try again in a minute."     # another holder, or the window was lost
+
+
+def ask_first(cfg, version) -> None:
+    """What would refuse the update after minutes of download, asked before it with nothing held: a printer at work, a
+    missing backup, no room for the program. Whatever cannot be answered here is left to `admission`."""
+    try:
+        work_admission.refresh(registry.peek())
+        require_backup(cfg, version)
+        _program_space()
+    except release.ReleaseError:
+        raise
+    except work_admission.PrinterBusy as exc:
+        raise Unready(str(exc)) from exc
+    except Exception:  # noqa: BLE001 - asked again under the holds
+        return
 
 
 @contextmanager

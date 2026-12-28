@@ -302,25 +302,6 @@ def hubs_own_database() -> bool:
         return False
 
 
-def note_starting(exc: BaseException, dsn: str) -> None:
-    """Mark `exc`, a failed new connection that carries a server's words, when libpq says that server is starting or
-    stopping (SQLSTATE 57P03): its words are in the server's language."""
-    if "FATAL:" not in str(exc):
-        return
-    try:
-        from psycopg import pq
-        from psycopg.conninfo import make_conninfo
-
-        try:
-            dsn = make_conninfo(dsn, connect_timeout=5)
-        except Exception:  # noqa: BLE001 - asked without a limit of its own
-            pass
-        if pq.PGconn.ping(dsn.encode()) == pq.Ping.REJECT:
-            exc.sw_starting = True
-    except Exception:  # noqa: BLE001 - not known: the words decide, as before
-        pass
-
-
 def server_refused(exc: BaseException) -> bool:
     """`exc` carries the words of a server that refused a connection and is there: not those of one that is starting
     or stopping (D697)."""

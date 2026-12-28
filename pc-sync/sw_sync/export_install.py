@@ -186,6 +186,9 @@ def _parse(raw, adapter):
                 or any(not _valid_name(k, adapter.format) or not isinstance(v, str)
                        or not _DIGEST.fullmatch(v) for k, v in values.items())):
             raise ValueError("invalid install receipt")
+    released = record.get("released", [])
+    if not isinstance(released, list) or any(not _valid_name(name, adapter.format) for name in released):
+        raise ValueError("invalid install receipt")
     pending = record.get("pending")
     if pending is not None and (
             not isinstance(pending, dict) or not _valid_name(pending.get("name"), adapter.format)

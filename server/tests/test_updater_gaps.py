@@ -186,7 +186,7 @@ def test_a_new_connection_that_is_refused_is_told_for_what_it_is(monkeypatch, wo
 def test_a_starting_server_is_known_in_every_language(monkeypatch, ping, refused):
     _libpq(monkeypatch, ping)
     exc = OSError(_STARTING)
-    database_ask.note_starting(exc, "host=x")
+    pool.note_starting(exc, "host=x")
     assert database_ask.server_refused(exc) == refused
     wrapped = errors.StoreUnavailable(str(exc), reason="connect_failed")
     wrapped.__cause__ = exc

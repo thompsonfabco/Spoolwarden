@@ -279,7 +279,12 @@ refuse_older_release() {
     [ -e "$record" ] || [ -L "$record" ] || return 0
     command -v python3 >/dev/null 2>&1 || die "python3 is missing, so the database mode cannot be checked; nothing was changed"
     version=${version#*-}
-    python3 -I - "$record" "$VENV" "${version%%-*}" unknown-goes-on <<'SW_MINIMUM_PY'
+    local VENV="$VENV" unknown=unknown-goes-on    # the folder to ask; only this function's
+    # After `uninstall` there is no program to ask: the removal script kept what the database answered, beside the record.
+    if [ ! -e "$VENV/bin/python" ] && [ ! -e "${VENV%/*}/oldest-release" ] && [ -f "$AUTHORITY_DIR/oldest-release" ]; then
+        VENV="$AUTHORITY_DIR/venv" unknown=""    # holds no program, so the check reads the answer kept in this folder
+    fi
+    python3 -I - "$record" "$VENV" "${version%%-*}" "$unknown" <<'SW_MINIMUM_PY'
 import glob
 import os
 import re
@@ -376,7 +381,10 @@ with tempfile.TemporaryDirectory() as new:    # this release, not yet installed
     zipfile.ZipFile(sys.argv[1]).extractall(new)
     sys.path.insert(0, new)
     from spoolwarden.enterprise.store.restore import models
-    print(models.newer_server_refusal())' "$WHEEL" 2>/dev/null) || why=""
+    print(models.newer_server_refusal())' "$WHEEL" 2>/dev/null) || {
+        why=""
+        echo "note: whether the database server is newer than this computer's pg_dump could not be checked; going on" >&2
+    }
     [ -z "$why" ] || die "$why. Nothing was changed"
 }
 
@@ -1451,16 +1459,24 @@ done | sort -V | tail -n 1)
 # no network (D1119). Its marker is written last and says that the copy is complete.
 KEPT="$OPT/program-before"
 keep_program() {
-    rm -rf "$KEPT" "$KEPT.marker" \
-        && cp -a "$VENV" "$KEPT" && cp "$MARKER" "$KEPT.marker.tmp" && sync -f "$KEPT" \
+    local file
+    rm -rf "$KEPT" "$KEPT.marker" "$KEPT.files" && mkdir "$KEPT.files" || return 1
+    for file in uninstall.sh uninstall.sh.sha256 installed-release; do    # this release's own, not the next one's
+        [ ! -f "$OPT/$file" ] || cp -p "$OPT/$file" "$KEPT.files/" || return 1
+    done
+    cp -a "$VENV" "$KEPT" && cp "$MARKER" "$KEPT.marker.tmp" && sync -f "$KEPT" \
         && mv -f "$KEPT.marker.tmp" "$KEPT.marker" && sync "$OPT"
 }
 put_program_back() {    # also after a cut between its own two moves
     [ -f "$KEPT.marker" ] || return 0
+    [ ! -f "$MARKER" ] || { drop_kept_program; return; }    # the new program is whole
     if [ -d "$KEPT" ]; then rm -rf -- "$VENV" && mv "$KEPT" "$VENV" || return 1; fi
+    if [ -d "$KEPT.files" ]; then
+        rm -f "$OPT/uninstall.sh" "$OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$OPT/" && rm -rf "$KEPT.files" || return 1
+    fi
     mv -f "$KEPT.marker" "$MARKER" && rm -f "$OPT/installing-release" && sync "$OPT"
 }
-drop_kept_program() { rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.marker.tmp"; }
+drop_kept_program() { rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.marker.tmp" "$KEPT.files"; }
 # END program kept
 put_program_back || die "the program that was installed before could not be put back from $KEPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 begin_program_files
@@ -1515,8 +1531,9 @@ sync "$OPT" || die "the disk did not take the removal of the installed marker in
 HELD_TIMERS=()
 timers_on_the_way_out() {
     local timer rc=$?
+    trap '' TERM HUP INT    # a second stop must not cut the way back in two
     if [ -n "${PROGRAM_KEPT:-}" ]; then    # first: the timers need the program they ran with
-        if [ "$rc" -eq 0 ]; then
+        if [ "$rc" -eq 0 ] || [ -f "$MARKER" ]; then    # ended well, or the new program is whole
             drop_kept_program
         elif put_program_back; then
             echo "the program that was installed before is back, without a download. To finish, run the install command again: ${AGAIN:-}" >&2
@@ -1627,9 +1644,9 @@ if [ "$asked" -eq 3 ]; then
     asked=0
     "$VENV/bin/python" -I -c "$ask_marks" || asked=$?
 fi
-[ "$asked" -ne 3 ] || die "the database could not be asked whether a restore is unfinished, also after starting it, so no database step is run: the new program is installed, the data is as it was. See journalctl -u 'postgresql@*-spoolwarden', then run the install command again: $AGAIN"
+[ "$asked" -ne 3 ] || die "the database could not be asked whether a restore is unfinished, also after starting it, so no database step is run and the data is as it was. See journalctl -u 'postgresql@*-spoolwarden', then run the install command again: $AGAIN"
 [ "$asked" -eq 0 ] \
-    || die "a database restore is unfinished, or it could not be asked (the reason is above), so no database step is run: the new program is installed, the data is as it was"
+    || die "a database restore is unfinished, or it could not be asked (the reason is above), so no database step is run and the data is as it was"
 # END marks asked again
 # A hold gone past above (D936) is ended here: the boot check that ends it runs once per boot, and it has run.
 [ "$DB_MODE" != RECOVERY_REQUIRED ] || "$VENV/bin/spoolwarden" datastore check-start
@@ -1706,6 +1723,7 @@ marker=$FK_MARKER
 sync "$marker.tmp" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 mv -f "$marker.tmp" "$marker"
 rm -f "$OPT/installing-release"    # nothing is half in place any more
+rm -f "$AUTHORITY_DIR/oldest-release"    # uninstall's answer for a Hub with no program: this one answers itself
 sync "$OPT" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 [ -z "$LEGACY_LIB" ] || rm -rf "$LEGACY_LIB"    # the earlier copy goes only now that the adopted one is on the disk
 

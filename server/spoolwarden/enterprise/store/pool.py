@@ -39,6 +39,26 @@ from .errors import (
 from .handles import ReadHandle, WriteHandle
 from .types import ProcessName
 
+
+def note_starting(exc: BaseException, dsn: str) -> None:
+    """Mark `exc`, a failed new connection that carries a server's words, when libpq says that server is starting or
+    stopping (SQLSTATE 57P03): its words are in the server's language."""
+    if "FATAL:" not in str(exc):
+        return
+    try:
+        from psycopg import pq
+        from psycopg.conninfo import make_conninfo
+
+        try:
+            dsn = make_conninfo(dsn, connect_timeout=5)
+        except Exception:  # noqa: BLE001 - asked without a limit of its own
+            pass
+        if pq.PGconn.ping(dsn.encode()) == pq.Ping.REJECT:
+            exc.sw_starting = True
+    except Exception:  # noqa: BLE001 - not known: the words decide, as before
+        pass
+
+
 log = logging.getLogger("spoolwarden.enterprise.store.pool")
 
 MIN_SERVER_VERSION_NUM = 160000
@@ -657,7 +677,7 @@ class _PooledConnector:
                 except Exception as exc:
                     # a server that does not answer also ends here, and then an earlier refusal is no longer told
                     words = str(exc)  # what the server or the driver said
-                    database_ask.note_starting(exc, conninfo_str)
+                    note_starting(exc, conninfo_str)
                     connector._refusal = (StoreBusy() if _no_free_place(exc) else None) or (refused.connect_off(words, connector._cfg.roles[connector._role_key],
                                                               connector._cfg.dbname)
                                           or refused.login_off(words)
@@ -687,7 +707,7 @@ class _PooledConnector:
             first = psycopg.connect(dsn, **kwargs)
         except Exception as exc:
             _let_go(exc)
-            database_ask.note_starting(exc, dsn)
+            note_starting(exc, dsn)
             refusal = refused.connect_off(str(exc), self._cfg.roles[self._role_key], self._cfg.dbname)
             if refusal is not None:
                 raise refusal from exc

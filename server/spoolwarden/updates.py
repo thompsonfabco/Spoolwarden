@@ -60,6 +60,7 @@ SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between auto
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
 MODULE = "updates"                # the module name the automatic update is switched on under
 QUESTIONS_SINCE = "0.9.0"  # the first release that shows the deductions waiting for the owner's answer
+_NEW_TRIGGERS = ("usage.reported",)  # event kinds a rule can be set off by that no release before RULE_ALERT_SINCE has
 RULE_ALERT_SINCE = "0.8.90"  # the first release that knows the rule action hub.send_alert
 LOCK = ".lock"              # root-only file in releases/ that an install at work holds a shared lock on
 LOCK_WAIT = 10.0            # seconds an update waits for that lock before it goes on without it
@@ -186,6 +187,8 @@ def _download(fetcher: release.Fetcher, repo: str, version: str) -> None:
     try:
         ver, _ = release.fetch(tmp, repo=repo, version=version, fetcher=fetcher)
         release.keep(ver, tmp, store())
+    except OSError as e:
+        raise ReleaseError(f"{version} could not be fetched to {store()} ({e.strerror or e}); nothing was changed") from e
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -284,6 +287,14 @@ def _take_transition_lock():
     return datastore_mode.apply_transition_lock()
 
 
+def _held_words(refusal: Exception) -> str:
+    """Why the transition lock was not given: the database move's own words only while the database is being moved."""
+    from . import datastore_mode
+    if isinstance(refusal, datastore_mode.DatastoreRefused) and datastore_mode.read_mode().mode != datastore_mode.MIGRATING:
+        return "another update, rollback or change of the Hub is running; try again when it has ended"
+    return str(refusal)
+
+
 @contextmanager
 def _releasing(lock):
     """Let the transition lock go (again, when _install already has) however the block ends."""
@@ -350,6 +361,9 @@ def _unpacked(version: str, refused: Callable[[], None] | None = None):
             with _sigterm_exits():
                 root = release.extract(tarball, version, work)
                 update_preflight.program_ready(root, work)
+        except OSError as e:
+            raise update_preflight.Unready(f"the release could not be unpacked in {work} ({e.strerror or e}); "
+                                           "nothing was changed") from e
         except update_preflight.Unready:
             raise
         except ReleaseError:
@@ -381,7 +395,7 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
     try:
         lock = lock or _take_transition_lock()
     except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
-        print(f"error: Spoolwarden {version} was not installed: {e}", file=sys.stderr)
+        print(f"error: Spoolwarden {version} was not installed: {_held_words(e)}", file=sys.stderr)
         shutil.rmtree(work, ignore_errors=True)
         return False
     try:
@@ -396,7 +410,11 @@ def _install(cfg: dict, version: str, run: Callable[[list[str]], int], *, put_ba
             if ready is None and not put_back:
                 update_preflight.program_ready(root, work)
             if last_check:
-                last_check()
+                try:
+                    last_check()
+                except (SystemExit, KeyboardInterrupt) as e:
+                    e.nothing_changed = True    # nothing is stopped yet, so the release is not noted as failed
+                    raise
             print(f"stopping {', '.join(timers + services) or 'nothing'}; installing Spoolwarden {version}")
             stopped = (services, timers)
             _systemctl(run, "stop", timers)
@@ -725,6 +743,8 @@ def half_install() -> str | None:
     opt = config.paths().opt
     if (opt / ".fk-installed").exists() or not (opt / "venv").is_dir():
         return None
+    if (opt / "program-before.marker").is_file():    # the program that ran before is kept: put back without a download
+        return "sudo spoolwarden update"
     try:    # the release that is half in place (install.sh writes it down and removes it once whole)
         earlier = (opt / "installing-release").read_text(encoding="ascii").strip()
     except (OSError, UnicodeDecodeError):
@@ -898,6 +918,7 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
                 _download(fetcher, s["repo"], cur)
             except ReleaseError as e:
                 print(f"warning: no verified copy of the installed {cur} for a rollback: {e}", file=sys.stderr)
+        update_preflight.ask_first(cfg, latest)
         job = steps.Steps(3)
         job.next(f"Downloading {latest}")
         _download(fetcher, s["repo"], latest)
@@ -912,7 +933,7 @@ def _update(cfg: dict, *, scheduled: bool, fetcher: release.Fetcher | None,
         try:
             lock = _take_transition_lock()
         except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
-            print(f"error: Spoolwarden {latest} was not installed: {e}", file=sys.stderr)
+            print(f"error: Spoolwarden {latest} was not installed: {_held_words(e)}", file=sys.stderr)
             return 1
         def release_refused():      # the release itself: a later check of the timer leaves it
             _write_state(failed=latest, last_ok_at=now)
@@ -1193,11 +1214,15 @@ def _rules_unfit(target: str) -> str | None:
     if release.parse_version(target) >= release.parse_version(RULE_ALERT_SINCE):
         return None
     saved = config.load().get("operational_rules")
-    names = [str(r.get("key")) for r in (saved if isinstance(saved, list) else ())
-             if isinstance(r, dict) and r.get("action") == rule_alerts.KEY]
+    rules = [r for r in (saved if isinstance(saved, list) else ()) if isinstance(r, dict)]
+    actions = [r for r in rules if r.get("action") == rule_alerts.KEY]
+    triggers = [r for r in rules if r.get("trigger") in _NEW_TRIGGERS]
+    names = [str(r.get("key")) for r in rules if r in actions or r in triggers]
     if not names:
         return None
-    return (f"Spoolwarden {target} does not know the action {rule_alerts.KEY} of the saved rules: {', '.join(names)}. "
+    what = [f"the action {rule_alerts.KEY}"] if actions else []
+    what += [f"the trigger {name}" for name in sorted({r["trigger"] for r in triggers})]
+    return (f"Spoolwarden {target} does not know {' and '.join(what)} of the saved rules: {', '.join(names)}. "
             "Remove them with `sudo spoolwarden config set operational_rules '<the list without them>'` first")
 
 
@@ -1418,7 +1443,7 @@ def rollback(cfg: dict, *, run: Callable[[list[str]], int] = default_run) -> int
     try:
         lock = _take_transition_lock()
     except (datastore_mode.DatastoreRefused, datastore_mode.RecordWriteError) as e:
-        print(f"error: Spoolwarden {target} was not installed: {e}", file=sys.stderr)
+        print(f"error: Spoolwarden {target} was not installed: {_held_words(e)}", file=sys.stderr)
         return 1
     try:
         with _releasing(lock), _unpacked(target) as ready, printers_idle(), \

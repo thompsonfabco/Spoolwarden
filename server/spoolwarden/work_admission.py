@@ -38,7 +38,7 @@ def _blocked(what: str, printers, ids) -> PrinterBusy:
     from . import modules
 
     names = ", ".join(sorted(getattr(printers[pid], "name", "") or str(pid) for pid in ids))
-    text = (f"{what}: {names}. Switch it on and let its print end, then try again. A printer no longer used: "
+    text = (f"{what}: {names}. Switch it on and let its print end, or it answers too slowly; then try again. A printer no longer used: "
             "sudo spoolwarden printer forget NAME")
     if any(printers[pid].family == "klipper" for pid in ids) and "klipper" not in modules.enabled(config.load()):
         text += " (the Klipper feature is off: switch it on first, or the printer is not listed)"

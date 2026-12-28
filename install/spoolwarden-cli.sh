@@ -29,14 +29,25 @@ MARKER="$KIT_OPT/.fk-installed"
 # An install that was cut left the program that ran before whole beside the new one: `update` puts it back first, which
 # needs no network (D1119).
 KEPT="$KIT_OPT/program-before"
-case " $* " in *" update "*)
-    if [ "$(id -u)" = 0 ] && [ -f "$KEPT.marker" ] && ! kit_installing; then
+word=""    # the command: the first word that is no switch and no value of --color
+for word in "$@"; do
+    case "$word" in -* | auto | always | never) ;; *) break ;; esac
+done
+if [ "$word" = update ] && [[ " $* " != *" --check "* ]] && [ "$(id -u)" = 0 ] && [ -f "$KEPT.marker" ] && ! kit_installing; then
+    if [ -f "$MARKER" ]; then    # the new program is whole: the copy is of no use any more
+        rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.files"
+    else
+        trap '' TERM HUP INT    # a stop here would leave no program
         if [ -d "$KEPT" ]; then rm -rf "$KIT_OPT/venv" && mv "$KEPT" "$KIT_OPT/venv"; fi
+        if [ -d "$KEPT.files" ]; then    # the removal script and the release, as they were
+            rm -f "$KIT_OPT/uninstall.sh" "$KIT_OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$KIT_OPT/" && rm -rf "$KEPT.files"
+        fi
         mv -f "$KEPT.marker" "$MARKER" && rm -f "$KIT_OPT/installing-release" && sync "$KIT_OPT"
+        trap - TERM HUP INT
         echo "the last install or update was cut: the program that ran before it is back" >&2
         systemctl start "${KIT_OPT##*/}.service" || echo "warning: the Hub did not start; run the install command again" >&2
-    fi ;;
-esac
+    fi
+fi
 if [ -d "$KIT_OPT" ] && [ ! -f "$MARKER" ] && ! kit_installing; then
     repair='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
     # the state as the program reads it: the kit's own Python, through statexml.read as updates.py does, so a
@@ -70,11 +81,25 @@ print(p if isinstance(p, str) else "")
         *.*.9[0-9]) how="run the installer again from the folder it was unpacked in"; repair="sudo ./install.sh" ;;
         *) repair="$repair --version $earlier" ;;
     esac
+    [ ! -f "$KEPT.marker" ] || { how="run"; repair="sudo spoolwarden update"; }    # no download: the copy is put back
     printf 'error: the last install or update stopped halfway. To repair it, %s:\n  %s\n' "$how" "$repair" >&2
     if [ ! -x "$BIN" ]; then
         exit 1
     fi
 fi
+
+# An Ubuntu upgrade changes the system Python's number: the program lies under the old one and no command can start.
+# `uninstall` is a script of its own and still runs.
+now=$(readlink -f "$KIT_OPT/venv/bin/python" 2>/dev/null) || now=""
+now=${now##*/}
+case "$now:$*" in
+    *uninstall*) ;;
+    python3.[0-9]*)
+        if [ -d "$KIT_OPT/venv/lib" ] && [ ! -d "$KIT_OPT/venv/lib/$now" ]; then
+            echo "Ubuntu was upgraded and the program needs to be set up again. Run the installer once more; your data stays." >&2
+            exit 1
+        fi ;;
+esac
 
 # The switches every command takes (`--plain`, `--no-progress`, `--json`, `--quiet`, `-q`, `--color <when>`) may stand
 # before the command, as in `sudo spoolwarden --plain backup create`: they are set aside here, so the route below is
@@ -88,6 +113,13 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 run_as_root() { exec "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
+# A program put back from an earlier release (0.8.2) has no cli_credentials: it runs as that release ran it.
+has_credentials() {
+    local package
+    for package in "$KIT_OPT"/venv/lib/python*/site-packages/spoolwarden; do
+        [ ! -d "$package" ] || [ -e "$package/cli_credentials.py" ] || return 1
+    done
+}
 # The service user is not a member of `spoolwarden-db` (the Enterprise database socket folder's group; only the service
 # units are given it), so a command that opens the Enterprise database as the user is given the group for that one call.
 # `-G` replaces the user's supplementary groups, so they are listed again (once each) with `spoolwarden-db` added.
@@ -105,7 +137,7 @@ run_as_user() {
         done
         groups=(-g "$svc" "${groups[@]}")
     fi
-    if grep -qsE '<mode>(ENTERPRISE_PG|LEGACY_SPLIT)</mode>' "$MODE_RECORD"; then
+    if grep -qsE '<mode>(ENTERPRISE_PG|LEGACY_SPLIT)</mode>' "$MODE_RECORD" && has_credentials; then
         exec "$KIT_OPT/venv/bin/python" -I -m spoolwarden.cli_credentials "$svc" -- \
             runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
     fi
