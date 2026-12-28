@@ -1156,7 +1156,8 @@ def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiti
         if name := cfg.get("server_name"):     # unknown while the database is away and no copy of it was kept
             yield Row(INFO, f"display name: {name}", group="Hub", key="hub.display-name")
         try:
-            paired = len(pairing.devices())
+            from .web.slots import CLI_DEVICE, DEVICE_NAME, INTAKE_DEVICE    # the Hub's own entries: no device of the owner's
+            paired = sum(1 for d in pairing.devices() if d.get("name") not in (CLI_DEVICE, DEVICE_NAME, INTAKE_DEVICE))
         except moved_store.Unreachable:
             yield _unread_row("Paired devices", "devices.paired", "Devices")
         except Exception as exc:

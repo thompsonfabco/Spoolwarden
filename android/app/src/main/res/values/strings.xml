@@ -8256,7 +8256,8 @@
     <string name="ent_db_check_drill_failed_fix">Run a drill to inspect the failure: sudo spoolwarden enterprise db drill</string>
     <!-- 1=major 2=default_major -->
     <string name="ent_db_check_major_old">PostgreSQL %1$s is below this system\'s default (%2$s)</string>
-    <string name="ent_db_check_major_old_fix">Upgrade the cluster before upgrading Ubuntu: sudo spoolwarden enterprise db upgrade</string>
+    <!-- 1=default_major -->
+    <string name="ent_db_check_major_old_fix">Install PostgreSQL %1$s: sudo apt install postgresql-%1$s, then: sudo spoolwarden enterprise db upgrade</string>
     <!-- 1=percent -->
     <string name="ent_db_check_disk_high">Enterprise database data folder is %1$s%% full</string>
     <string name="ent_db_check_disk_high_fix">Free disk space or check audit retention in Enterprise > SIEM Forwarding</string>

@@ -433,6 +433,10 @@ def _dispatch_external(args, *, sm_factory=None) -> int | None:
     return None
 
 
+# what an ordinary user may run on a Hub: a station computer's commands, which keep their own settings, and the alert list
+_WITHOUT_HUB_DATA = frozenset({"station", "weigh-station", "alerts"})
+
+
 def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:
     ap, sub, _handlers = _build_parser()
     args = ap.parse_args(argv)
@@ -446,6 +450,10 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
         refused = _json_refusal(args)
         if refused is not None:
             return refused
+    if args.cmd not in _WITHOUT_HUB_DATA and context._hub_unreadable():
+        output.error("this reads the Hub's data, which needs administrator rights.", "Put `sudo` before it:",
+                     cmd=context._sudo_command())
+        return output.NEEDS_SUDO
     demo_gate.stop(*_cmd_and_sub(args), args)    # root in the demo does no more than an ordinary user
     before = event_sink.sink()
     handover = None

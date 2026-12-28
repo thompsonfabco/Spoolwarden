@@ -217,7 +217,7 @@ def first_run(cfg: dict) -> dict | None:
     if _spools(cfg) is not False:
         return None
     options = [{"id": "add", "line": catalogue_text("first_run_add", "Add your first spool"), "target": "web:add",
-                "command": "{command} add"}]
+                "command": "sudo {command} add"}]
     if demo.MOUNTABLE:
         options.append({"id": "sample", "line": catalogue_text("first_run_sample", "Try with sample data"),
                         "target": "#start/sample", "command": "sudo {command} demo start"})

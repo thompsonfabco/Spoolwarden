@@ -43,10 +43,10 @@ FIELDS_TABLE = "inventory.field"                # here the Hub's service adds it
 WAY_ON = ("Make a proof that the purge does not remove, then name it. Set a backup password first, if none is set:\n"
           "  sudo spoolwarden backup password\n"
           "  sudo spoolwarden datastore export-legacy /root/spoolwarden-export\n"
-          "  sudo ./uninstall.sh --purge --backup /root/spoolwarden-export/export-report.json\n"
-          "or make a backup, then name the file the command says it wrote:\n"
+          "  sudo spoolwarden uninstall --purge --backup /root/spoolwarden-export/export-report.json\n"
+          "or make a backup, then name the file the command says it wrote (PASSWORD-FILE: a text file with only the password):\n"
           "  sudo spoolwarden backup create --out /root\n"
-          "  sudo ./uninstall.sh --purge --backup /root/FILE")       # how to go on where a proof can be made
+          "  sudo spoolwarden uninstall --purge --backup /root/FILE --backup-password-file /root/PASSWORD-FILE")      # how to go on where a proof can be made
 
 
 class Refused(Exception):
@@ -380,7 +380,7 @@ def _no_new_proof(state_mode: str, clusters: list[str]) -> str:
     text = (f"No new backup or export of the database can be made here: {why}. An earlier one of this installation "
             "still counts: name it after --backup.")
     if clusters:
-        text += ("\nWithout one, to give the database up and delete it unchecked:\n  sudo ./uninstall.sh --purge "
+        text += ("\nWithout one, to give the database up and delete it unchecked:\n  sudo spoolwarden uninstall --purge "
                  + " ".join(f"--discard-database {c}" for c in clusters))
     return text
 

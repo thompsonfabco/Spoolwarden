@@ -194,7 +194,7 @@ def test_all_12_enterprise_db_check_states_match_contract_strings(
     assert r_major == {
         "state": "warn",
         "text": "PostgreSQL 16 is below this system's default (18)",
-        "fix": "Upgrade the cluster before upgrading Ubuntu: sudo spoolwarden enterprise db upgrade",
+        "fix": "Install PostgreSQL 18: sudo apt install postgresql-18, then: sudo spoolwarden enterprise db upgrade",
         "key": "hub.enterprise-db",
     }
 

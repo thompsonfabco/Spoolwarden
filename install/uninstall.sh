@@ -472,6 +472,21 @@ if [ "$PURGE" -eq 1 ] && [ "$NEEDS_PROOF" -eq 1 ]; then
 fi
 # END decision
 
+# BEGIN oldest release
+# get.sh refuses a release older than this Hub's database allows. A plain uninstall removes the program that answers, so
+# the answer is kept beside the mode record, asked now while the database still runs. Not answered: nothing is kept.
+if [ "${PURGE:-0}" -ne 1 ] && [ -x "$FK_VENV/bin/python" ] \
+        && grep -qsE '<mode>(ENTERPRISE_PG|MIGRATING|RECOVERY_REQUIRED)</mode>' "$MODE_RECORD"; then
+    if [ -f "$FK_OPT/.fk-installed" ]; then
+        oldest=$(timeout 60 "$FK_VENV/bin/python" -I -c 'from spoolwarden.enterprise.store import migrate
+print(migrate.read_minimum_release() or "")' 2>/dev/null) || oldest=""
+    else    # half installed: the program cannot answer, and the install kept what it answered while whole
+        oldest=$(cat "$FK_OPT/oldest-release" 2>/dev/null) || oldest=""
+    fi
+    rm -f "${MODE_RECORD%/*}/oldest-release"
+    [ -z "$oldest" ] || (umask 0022; printf '%s\n' "$oldest" > "${MODE_RECORD%/*}/oldest-release")
+fi
+# END oldest release
 # BEGIN enterprise-db check
 # Default uninstall stops and disables the local `spoolwarden` PostgreSQL cluster while keeping its data and config.
 # Remote databases are never touched; we capture the DBA drop script before /opt/filament-kit is removed.
@@ -1288,7 +1303,9 @@ else
     fi
     echo "Run again with --purge to delete them too."
     if [ -e "${MODE_RECORD:-}" ]; then
-        echo "To install again, run sudo ./install.sh from the release file: it binds to the kept database record"
+        echo "To install again, run this one line:"
+        echo "  curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh"
+        echo "(or, if you have the release file, sudo ./install.sh in it). The install binds to the kept database record"
         echo "($MODE_RECORD) and uses the same data."
         [ "$NEEDS_PROOF" -eq 0 ] || echo "A later --purge needs that install, to check a backup."
     fi

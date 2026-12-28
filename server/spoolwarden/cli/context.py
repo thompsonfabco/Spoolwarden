@@ -72,6 +72,23 @@ def _sudo_command(fallback: str = "sudo spoolwarden <command>") -> str:
     return "sudo spoolwarden " + shlex.join(_invoked) if _invoked else fallback
 
 
+def _hub_unreadable() -> bool:
+    """Is this a Hub whose settings this user may not read (an ordinary user, without sudo)?"""
+    if _no_systemd() or not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return False
+    for name in ("config.xml", "config.json"):
+        path = config.paths().etc / name
+        try:
+            path.stat()
+        except PermissionError:
+            return True
+        except OSError:
+            continue
+        if not os.access(path, os.R_OK):
+            return True
+    return False
+
+
 def _require_root() -> bool:
     """False (with error and Fix line) when not root; checked before anything is saved."""
     if not _no_systemd() and hasattr(os, "geteuid") and os.geteuid() != 0:
