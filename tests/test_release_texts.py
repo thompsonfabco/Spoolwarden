@@ -18,7 +18,7 @@ def test_the_guide_says_that_a_save_is_protected_in_postgresql():
 
 def test_the_0_9_0_release_notes_name_what_changes_without_being_asked():
     notes = _text("release-notes/v0.9.0.md")
-    assert "a Linux Hub installed with Enterprise from the start (`--modules server,enterprise`) starts on PostgreSQL" in notes
+    assert "A Linux Hub installed with Enterprise from the start (`--modules server,enterprise`) starts on PostgreSQL" in notes
     assert "there is no way back to files on that Hub" in notes
     assert "administrator address list also applies without multi-user login" in notes
     assert "importers stay until 0.10.0" in notes
