@@ -64,6 +64,15 @@ def _view() -> dict:
             "problems": [redact.text(str(p), known) for p in st.get("problems") or []]}
 
 
+def _unnamed(view: dict) -> dict:
+    """`view` with the wait for a silent sync PC leaving its name out, for a request that is not signed in."""
+    out = dict(view)
+    attempt = out.get("last_attempt")
+    if isinstance(attempt, dict) and attempt.get("wait") == builds.WAIT_STALE_KEY:
+        out["last_attempt"] = {**{k: v for k, v in attempt.items() if k != "wait_pc"}, "wait": builds.WAIT_STALE_UNNAMED_KEY}
+    return out
+
+
 def _parents(material: str, target: str) -> dict:
     if target != "orca":
         return profiles_api._parents(material)
@@ -91,7 +100,9 @@ def routes(page) -> list[tuple]:
             raise Refused(409, "the \"Slicer presets\" Feature is off: turn it on in Features")
 
     async def read(request, body):
-        return await anyio.to_thread.run_sync(_view)
+        unlocked = await page._is_unlocked(request)
+        view = await anyio.to_thread.run_sync(_view)
+        return view if unlocked else _unnamed(view)
 
     async def lineage(request, body):
         need_on()

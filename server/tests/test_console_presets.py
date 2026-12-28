@@ -60,6 +60,30 @@ def test_the_view_needs_no_code_and_shows_no_device_id_or_file_names(app, monkey
     assert set(body["updates"]) == {"count", "lines", "accepted", "yours"}
 
 
+def test_only_an_unlocked_request_gets_the_name_of_a_silent_pc(app, monkeypatch):
+    real = builds.status
+    wait = {"at": 1000.0, "ok": False, "error": builds.WAIT_LIVE, "wait": "presets_wait_stale", "wait_pc": "Den PC",
+            "wait_since": "2026-11-02T12:00:00Z"}
+    monkeypatch.setattr(builds, "status", lambda: {**real(), "last_attempt": wait})
+    hub = client(app)
+
+    locked = hub.get("/setup/api/presets")
+    assert locked.status_code == 200 and "Den PC" not in locked.text
+    assert locked.json()["last_attempt"]["wait"] == "presets_wait_stale_unnamed"
+    whole = hub.get("/setup/api/presets", headers={"X-Setup-Code": CODE}).json()
+    assert whole["last_attempt"]["wait_pc"] == "Den PC"
+
+    def row(response):
+        assert response.status_code == 200, response.text
+        (found,) = [r for r in response.json()["rows"] if r["key"] == "slicer-presets.build"]
+        return found["text"]
+
+    shared = row(hub.get("/setup/api/overview"))
+    assert "has not synced since" in shared and "Den PC" not in shared
+    assert "Waiting for Den PC: it has not synced since" in row(post(hub, "overview"))
+    assert row(hub.get("/setup/api/overview")) == shared          # the name never went into the shared cache
+
+
 def test_the_view_redacts_a_failed_builds_error(app, monkeypatch):
     real = builds.status
     raw = "FileNotFoundError: '/var/lib/filament-kit/profiles/user/1234567890/live.zip' from 192.0.2.77"

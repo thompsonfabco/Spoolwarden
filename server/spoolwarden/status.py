@@ -67,6 +67,11 @@ class UnreadRow(Row):
     unread = True      # what the watcher asks a row; not a field, so the status JSON is unchanged
 
 
+class SyncWaitRow(Row):
+    """The Slicer presets row of a wait for a silent sync PC. Its words name no PC, so shared status, reports and alert
+    history keep the name back; `named_sync_wait` has the row with it."""
+
+
 def _unread(row: Row) -> Row:
     return UnreadRow(**vars(row)) if type(row) is Row else row
 
@@ -708,11 +713,25 @@ def _unit_epoch(values: dict[str, str], name: str) -> float:
     return time.time() - time.monotonic() + int(micro) / 1e6 if micro.isdigit() and int(micro) else 0.0
 
 
-def profile_rows() -> Iterator[Row]:
-    yield from _in("Slicer presets", _profile_rows())
+def profile_rows(*, names: bool = False) -> Iterator[Row]:
+    yield from _in("Slicer presets", _profile_rows(names=names))
 
 
-def _profile_rows() -> Iterator[Row]:
+def _sync_wait_row(last: dict, b: dict | None, *, named: bool) -> Row:
+    from .profiles import builds
+    return SyncWaitRow(INFO, f"Slicer presets: {builds.stale_wait_text(last, named=named)}."
+                       + (f" Using build {b['stamp']}." if b else ""), group="Slicer presets", key="slicer-presets.build")
+
+
+def named_sync_wait() -> Row | None:
+    """The row of a wait for a silent sync PC with that PC's name; None when there is no such wait."""
+    from .profiles import builds
+    st = builds.status()
+    last = st.get("last_attempt") or {}
+    return _sync_wait_row(last, st.get("build"), named=True) if last.get("wait") == builds.WAIT_STALE_KEY else None
+
+
+def _profile_rows(*, names: bool = False) -> Iterator[Row]:
     from . import cli, datastore_mode
     from .profiles import builds
     yield from _library_safe()
@@ -745,10 +764,10 @@ def _profile_rows() -> Iterator[Row]:
                                   + (f"using build {b['stamp']}." if b else "no good build yet."),
                                   *_failed_at(at), _next_build_try()]),
                   "sudo journalctl -u filament-kit-build -n 50", key="slicer-presets.build")
-    elif last.get("wait") == builds.WAIT_STALE_KEY or (b and last.get("wait") == "presets_wait_pc"):
-        text = builds.stale_wait_text(last) or catalogue_text("presets_wait_pc", "No Bambu Studio presets yet. Set up Slicer "
-                                                              "Sync on your PC; it sends them at its first run")
-        yield Row(INFO, f"Slicer presets: {text}." + (f" Using build {b['stamp']}." if b else ""),
+    elif last.get("wait") == builds.WAIT_STALE_KEY:
+        yield _sync_wait_row(last, b, named=names)
+    elif last.get("wait") == builds.WAIT_PC_BUILT_KEY:
+        yield Row(INFO, f"Slicer presets: {builds._words(builds.WAIT_PC_BUILT_KEY)}." + (f" Using build {b['stamp']}." if b else ""),
                   key="slicer-presets.build")
     elif b:
         yield Row(OK, f"Slicer presets: build {b['stamp']}, {st.get('presets', 0)} Slicer presets for "
@@ -1195,7 +1214,7 @@ def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiti
         yield from _marked(hardware_rows(), settings=True)
         yield from usage
     if "presets" in on:
-        yield from _marked(profile_rows(), settings=True)
+        yield from _marked(profile_rows(names=device_names), settings=True)
     elif "library" in on:
         yield from _marked(_library_safe(), settings=True)
     if waiting:

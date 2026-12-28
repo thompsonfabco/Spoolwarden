@@ -5,7 +5,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from spoolwarden import helper, setup_code, setup_page, status
+from spoolwarden import config, helper, setup_code, setup_page, status
+from spoolwarden.profiles import builds
 from spoolwarden.enterprise import policy, rbac, sessions, users
 from spoolwarden.setup_console import device_tab
 from test_enterprise_users_sessions import enterprise_env  # noqa: F401
@@ -268,3 +269,25 @@ def test_refusal_during_collection_is_never_enriched(overview, monkeypatch, stor
     _private(str(page.overview_cache.value))
     _warning(hub.post(PATH, json={"code": CODE}), NAMED)
     assert calls[-2:] == [{}, {"paired": True, "readers": True}]
+
+
+def test_a_silent_sync_pc_is_named_only_with_authority(overview, monkeypatch):
+    hub, page = overview
+    real = builds.status
+    wait = {"at": 1000.0, "ok": False, "error": builds.WAIT_LIVE, "wait": "presets_wait_stale", "wait_pc": "Orchard PC",
+            "wait_since": "2026-11-02T12:00:00Z"}
+    monkeypatch.setattr(builds, "status", lambda: {**real(), "last_attempt": wait})
+    cfg = config.load()
+    cfg["modules"]["presets"] = True
+    config.save(cfg)
+    monkeypatch.setattr(status, "collect", lambda *args: [r for r in status.profile_rows()
+                                                          if r.key == "slicer-presets.build"])
+
+    def told(response):
+        assert response.status_code == 200, response.text
+        return response.text
+
+    assert "Orchard" not in told(hub.get(PATH)) and "Orchard" not in told(hub.get("/setup/api/presets"))
+    assert "Waiting for Orchard PC:" in told(hub.post(PATH, json={"code": CODE}))
+    assert "Orchard PC" in told(hub.get("/setup/api/presets", headers={"X-Setup-Code": CODE}))
+    assert "Orchard" not in told(hub.get(PATH)) and "Orchard" not in str(page.overview_cache.value)

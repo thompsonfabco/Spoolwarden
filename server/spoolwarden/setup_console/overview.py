@@ -24,6 +24,10 @@ class _Refused(dict):
     """Private cache provenance. The public fields match an ordinary warning."""
 
 
+class _SyncWait(dict):
+    """Private cache provenance of the presets' wait for a silent sync PC: its shared words name no PC."""
+
+
 def _refusal(page, rows, exc):
     # Never reuse this base after recovery, even if it previously said all clear.
     safe = _Refused(asdict(status._refusal_row(exc, _DEVICE_KEY, "Devices")))
@@ -58,7 +62,8 @@ def _overview_row(row: status.Row, *, include_names: bool = False) -> dict:
 
 def _rows(page, station_pairing: str | None) -> list[dict]:
     def run() -> list[dict]:
-        return [_Refused(asdict(r)) if r.key == _DEVICE_KEY and isinstance(r, status.RefusalRow) else _overview_row(r)
+        return [_Refused(asdict(r)) if r.key == _DEVICE_KEY and isinstance(r, status.RefusalRow)
+                else _SyncWait(asdict(r)) if isinstance(r, status.SyncWaitRow) else _overview_row(r)
                 for r in status.collect(config.load(), page.client_factory, station_pairing)]
 
     cache = page.overview_cache
@@ -84,6 +89,15 @@ def _device_access(page, state, verified_admin) -> tuple[bool, bool]:
     return allowed("/setup/api/devices"), allowed("/setup/api/readers")
 
 
+def _named_sync_wait(row: dict) -> dict:
+    """`row` with the sync PC's name, for this request only; `row` itself when the database will not say."""
+    try:
+        named = status.named_sync_wait()
+    except datastore_mode.DatastoreRefused:
+        return row
+    return asdict(named) if named else row
+
+
 def answer(page, whole: bool, station_pairing: str | None = None, state=None, verified_admin=False) -> dict:
     rows = _rows(page, station_pairing)
     if whole and state is not None and any(r["key"] == _DEVICE_KEY and "device_count" in r for r in rows):
@@ -97,6 +111,9 @@ def answer(page, whole: bool, station_pairing: str | None = None, state=None, ve
             else:
                 rows = [_overview_row(warning, include_names=True) if "device_count" in r else r
                         for r in rows if warning or r["key"] != _DEVICE_KEY]
+    if whole and state is not None and any(isinstance(r, _SyncWait) for r in rows) \
+            and _device_access(page, state, verified_admin)[0]:       # who may see a paired PC's name
+        rows = [_named_sync_wait(r) if isinstance(r, _SyncWait) else r for r in rows]
     if not whole:
         known = redact.known_values()
         rows = [{**r, "text": redact.text(r["text"], known), "fix": redact.text(r["fix"], known)} for r in rows]

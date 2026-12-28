@@ -148,6 +148,8 @@ def _words(key: str) -> str:
 # the waiting answers kept as `wait` beside their text: the key the pages translate, whatever the words are
 WAIT_KEYS = ("presets_wait_orca_off", "presets_wait_orca", "presets_wait_sync", "presets_wait_stale")
 WAIT_STALE_KEY = "presets_wait_stale"       # the `wait` of any wait for a sync PC not heard from for STALE_SYNC_S
+WAIT_STALE_UNNAMED_KEY = "presets_wait_stale_unnamed"      # the same wait for somebody who must not get the PC's name
+WAIT_PC_BUILT_KEY = "presets_wait_pc_built"  # the `wait` with no sync PC left while a good build is in use
 STALE_SYNC_S = 7 * 24 * 3600                # after this long without a sync the wait names the PC and since when
 SLOT_NEEDS_STUDIO = _words("presets_slot_needs_studio")    # why a Bambu AMS slot has no preset on such a PC
 WAIT_LIVE = "waiting for the PC's next sync"
@@ -2017,13 +2019,13 @@ def _build_view() -> dict | None:
 
 def _current_wait(row: dict | None) -> dict | None:
     """`row` with a waiting answer worded for the upload, configuration and sync PC of now. With the sync PC unpaired
-    it is the set-up wait; with a sync PC not heard from for STALE_SYNC_S it names that PC (`wait_pc`) and its last
+    it is the set-up wait (its own words while a build is in use); with a sync PC not heard from for STALE_SYNC_S it names that PC (`wait_pc`) and its last
     sync (`wait_since`, ISO). `error` keeps its words for the readers that know no `wait`."""
     if not isinstance(row, dict) or not (row.get("error") == WAIT_LIVE or is_waiting(row)):
         return row
     meta, o = _meta(), owner()
     if o is None and meta.get("owner"):     # no PC left to wait for
-        return {**row, "error": NO_SYSTEM, "wait": "presets_wait_pc"}
+        return {**row, "error": NO_SYSTEM, "wait": WAIT_PC_BUILT_KEY if current() else "presets_wait_pc"}
     if row.get("error") == WAIT_LIVE:
         row = {**row, "wait": WAIT_LIVE_KEY}
     else:
@@ -2045,11 +2047,14 @@ def _last_sync(device_id: str, meta: dict) -> float | None:
     return max((t for t in times if isinstance(t, (int, float)) and not isinstance(t, bool)), default=None)
 
 
-def stale_wait_text(row: dict | None) -> str | None:
-    """The English words of a WAIT_STALE_KEY wait with the PC and the local date of its last sync, else None."""
+def stale_wait_text(row: dict | None, *, named: bool = True) -> str | None:
+    """The English words of a WAIT_STALE_KEY wait with the local date of the PC's last sync, else None; `named` False
+    leaves the PC's name out."""
     if not isinstance(row, dict) or row.get("wait") != WAIT_STALE_KEY:
         return None
     since = datetime.fromisoformat(row["wait_since"].replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+    if not named:
+        return _words(WAIT_STALE_UNNAMED_KEY).replace("{date}", since)
     return _words(WAIT_STALE_KEY).replace("{date}", since).replace("{pc}", row["wait_pc"])
 
 

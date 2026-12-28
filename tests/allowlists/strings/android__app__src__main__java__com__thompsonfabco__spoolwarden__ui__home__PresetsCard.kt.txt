@@ -4,6 +4,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt |
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_orca | the Hub's wait key, not shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_orca_off | the Hub's wait key, not shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_pc | the Hub's wait key, not shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_pc_built | the Hub's wait key, not shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_stale | the Hub's wait key, not shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | presets_wait_sync | the Hub's wait key, not shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/home/PresetsCard.kt | waiting for the PC's next sync | the older Hub's error text, compared and never shown
