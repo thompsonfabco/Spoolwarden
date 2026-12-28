@@ -52,6 +52,8 @@ data class BuildAttempt(
     @Serializable(with = LenientBool::class) val ok: Boolean = false,
     val error: String? = null,
     val wait: String? = null, // the catalogue key of what the Hub waits for, null for any other run
+    @SerialName("wait_pc") val waitPc: String? = null, // the sync PC's name, in a wait for a PC that stopped syncing
+    @Serializable(with = LenientText::class) @SerialName("wait_since") val waitSince: String? = null, // its last sync
 )
 
 /** The build the sync PC last installed into Bambu Studio. */

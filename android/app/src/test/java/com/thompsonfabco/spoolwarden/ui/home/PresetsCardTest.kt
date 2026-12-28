@@ -150,6 +150,23 @@ class PresetsCardTest {
         }
     }
 
+    @Test fun anOlderHubsNextSyncSentenceAloneIsAWaitAndNoFailure() {
+        val next = "waiting for the PC's next sync"
+        val lines = presetLines(unbuilt(""""error":"$next""""), res, fmt)
+        assertEquals(PresetLine(res.getString(R.string.presets_wait_next_sync), row = PresetRow.LastBuild), lines[1])
+        assertEquals(0, lines.count { it.error })
+        assertEquals(1, presetLines(unbuilt(""""error":"$next: disk full""""), res, fmt).count { it.error })
+    }
+
+    @Test fun aWaitForASilentPcNamesItAndTheDayOfItsLastSync() {
+        val since = "2026-11-02T12:00:00Z"
+        val lines = presetLines(unbuilt(""""error":"x","wait":"presets_wait_stale","wait_pc":"Den PC","wait_since":"$since""""), res, fmt)
+        val words = res.getString(R.string.presets_wait_stale, "Den PC", formatDay(since))
+        assertEquals(PresetLine(words, row = PresetRow.LastBuild), lines[1])
+        assertEquals(true, "Den PC" in words && "2026" in words)
+        assertEquals(0, lines.count { it.error })
+    }
+
     @Test fun aFailureWithoutTextStillSaysSo() {
         val s = ProfileStatus(lastAttempt = BuildAttempt("x", ok = false, error = null))
         assertEquals(PresetLine("The last preset build failed", error = true, row = PresetRow.LastBuild), presetLines(s, res, fmt)[0])

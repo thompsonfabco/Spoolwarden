@@ -146,7 +146,9 @@ def _words(key: str) -> str:
 
 
 # the waiting answers kept as `wait` beside their text: the key the pages translate, whatever the words are
-WAIT_KEYS = ("presets_wait_orca_off", "presets_wait_orca", "presets_wait_sync")
+WAIT_KEYS = ("presets_wait_orca_off", "presets_wait_orca", "presets_wait_sync", "presets_wait_stale")
+WAIT_STALE_KEY = "presets_wait_stale"       # the `wait` of any wait for a sync PC not heard from for STALE_SYNC_S
+STALE_SYNC_S = 7 * 24 * 3600                # after this long without a sync the wait names the PC and since when
 SLOT_NEEDS_STUDIO = _words("presets_slot_needs_studio")    # why a Bambu AMS slot has no preset on such a PC
 WAIT_LIVE = "waiting for the PC's next sync"
 WAIT_LIVE_KEY = "presets_wait_next_sync"   # the `wait` the views give a WAIT_LIVE attempt
@@ -2014,12 +2016,41 @@ def _build_view() -> dict | None:
 
 
 def _current_wait(row: dict | None) -> dict | None:
-    """`row` with a waiting answer worded for the upload and configuration of now."""
-    if isinstance(row, dict) and row.get("error") == WAIT_LIVE:
-        return {**row, "wait": WAIT_LIVE_KEY}
-    if isinstance(row, dict) and is_waiting(row):
-        return {**{k: v for k, v in row.items() if k != "wait"}, **_waiting(_meta())}
-    return row
+    """`row` with a waiting answer worded for the upload, configuration and sync PC of now. With the sync PC unpaired
+    it is the set-up wait; with a sync PC not heard from for STALE_SYNC_S it names that PC (`wait_pc`) and its last
+    sync (`wait_since`, ISO). `error` keeps its words for the readers that know no `wait`."""
+    if not isinstance(row, dict) or not (row.get("error") == WAIT_LIVE or is_waiting(row)):
+        return row
+    meta, o = _meta(), owner()
+    if o is None and meta.get("owner"):     # no PC left to wait for
+        return {**row, "error": NO_SYSTEM, "wait": "presets_wait_pc"}
+    if row.get("error") == WAIT_LIVE:
+        row = {**row, "wait": WAIT_LIVE_KEY}
+    else:
+        row = {**{k: v for k, v in row.items() if k != "wait"}, **_waiting(meta)}
+    last = None if o is None else _last_sync(o, meta)
+    if last is None or time.time() - last <= STALE_SYNC_S:
+        return row
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(last))
+    return {**row, "wait": WAIT_STALE_KEY, "wait_pc": pairing.device_name(o) or o, "wait_since": since}
+
+
+def _last_sync(device_id: str, meta: dict) -> float | None:
+    """When the sync PC was last heard from: its last upload or install report, or its last request (a PC uploads
+    only what changed, so an old upload alone says nothing)."""
+    inst = _installed() or {}
+    times = [meta.get(k) for k in ("live_at", "system_at", "orca_live_at", "orca_system_at")]
+    times += [inst.get("at"), inst.get("orca_at")]
+    times += [d.get("last_seen") for d in pairing.devices() if d.get("id") == device_id]
+    return max((t for t in times if isinstance(t, (int, float)) and not isinstance(t, bool)), default=None)
+
+
+def stale_wait_text(row: dict | None) -> str | None:
+    """The English words of a WAIT_STALE_KEY wait with the PC and the local date of its last sync, else None."""
+    if not isinstance(row, dict) or row.get("wait") != WAIT_STALE_KEY:
+        return None
+    since = datetime.fromisoformat(row["wait_since"].replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+    return _words(WAIT_STALE_KEY).replace("{date}", since).replace("{pc}", row["wait_pc"])
 
 
 def _attempt_view() -> dict | None:

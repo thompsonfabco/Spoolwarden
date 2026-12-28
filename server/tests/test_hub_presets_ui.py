@@ -19,6 +19,7 @@ from spoolwarden.setup_console import presets_tab
 
 from test_hub_page_audit import _missing, _node, _serve, hub_app  # noqa: F401
 from test_setup_page import CODE
+from w2c01_lib import drive
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "tests" / "page_drive.mjs"
@@ -246,3 +247,20 @@ return { head: text($(".page-head__meta")), build: text($("main .card p")), colu
 """)
     assert "Orca" not in page["head"] and "Orca" not in page["build"], page
     assert page["columns"] == 6 and page["hasMenu"] is None and T("presets_target_bambu") in page["dialog"] and "Orca" not in page["dialog"], page
+
+
+# the page script: the Build card's note of a wait that names the sync PC
+SILENT = """
+location.hash = "#presets"; await pageUp();
+await until(() => document.body.innerText.includes("has not synced since"), "the wait");
+return { note: document.body.innerText.split("\\n").find((l) => l.includes("has not synced since")), day: new Date("2026-11-02T12:00:00Z").toLocaleDateString() };
+"""
+
+
+def test_a_wait_for_a_silent_pc_names_it_and_the_day_on_the_page(hub, tmp_path, monkeypatch):
+    monkeypatch.setattr(builds, "owner", lambda: "a")
+    monkeypatch.setattr(builds.pairing, "device_name", lambda device_id: "Den PC")
+    monkeypatch.setattr(builds, "_last_sync", lambda device_id, meta: 1_793_620_800.0)     # 2026-11-02 12:00 UTC
+    builds._set_state(last_attempt={"at": 0, "ok": False, "error": builds.WAIT_LIVE})
+    out = drive(hub, tmp_path, "silent", SILENT)
+    assert T("presets_wait_stale", pc="Den PC", date=out["day"]) in out["note"], out

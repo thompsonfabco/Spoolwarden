@@ -167,12 +167,15 @@ function pcFailureLine(pc) {
     ok ? [" ", h("time", { datetime: f.at, textContent: SW.t("presets_pc_problem_at", { when: d.toLocaleString() }) })] : null);
 }
 
+// The date of the sync PC's last sync in a wait that names it; empty for every other wait.
+const waitDate = (since) => since ? new Date(since).toLocaleDateString() : "";
+
 function buildCard(v) {
   const box = boxFor("presets"), a = v.last_attempt, b = v.build;
   return card(SW.t("presets_build_title"),
     h("p", {}, b ? (v.orca_presets == null ? SW.t("presets_build_summary_plain", { stamp: b.stamp, presets: v.presets, count: b.problems || 0 })
       : SW.t("presets_build_summary", { stamp: b.stamp, presets: v.presets, orca: v.orca_presets, count: b.problems || 0 })) : SW.t("presets_build_none")),
-    a && a.wait ? h("p", {}, SW.status("note", { text: SW.t(a.wait) })) : null,
+    a && a.wait ? h("p", {}, SW.status("note", { text: SW.t(a.wait, { pc: a.wait_pc, date: waitDate(a.wait_since) }) })) : null,
     a && !a.ok && !a.wait ? h("p", {}, SW.status("failed", { text: SW.t("presets_build_failed", { error: a.error }) })) : null,
     v.waiting_text ? h("p", {}, SW.status("note", { text: v.waiting_text })) : null,
     v.orca_guidance ? h("p", {}, SW.status("note", { text: SW.t("presets_orca_guidance") })) : null,

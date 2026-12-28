@@ -739,6 +739,11 @@ def _profile_rows() -> Iterator[Row]:
                                   + (f"using build {b['stamp']}." if b else "no good build yet."),
                                   *_failed_at(at), _next_build_try()]),
                   "sudo journalctl -u filament-kit-build -n 50", key="slicer-presets.build")
+    elif last.get("wait") == builds.WAIT_STALE_KEY or (b and last.get("wait") == "presets_wait_pc"):
+        text = builds.stale_wait_text(last) or catalogue_text("presets_wait_pc", "No Bambu Studio presets yet. Set up Slicer "
+                                                              "Sync on your PC; it sends them at its first run")
+        yield Row(INFO, f"Slicer presets: {text}." + (f" Using build {b['stamp']}." if b else ""),
+                  key="slicer-presets.build")
     elif b:
         yield Row(OK, f"Slicer presets: build {b['stamp']}, {st.get('presets', 0)} Slicer presets for "
                       f"{st.get('lines', 0)} lines ({b.get('problems', 0)} problems)", key="slicer-presets.build")

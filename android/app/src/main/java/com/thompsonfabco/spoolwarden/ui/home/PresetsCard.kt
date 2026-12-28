@@ -29,13 +29,27 @@ enum class PresetRow { Built, LastBuild, OnPc }
 /** `last_attempt.error` of a Hub no PC has sent anything to yet (profiles/builds.py NO_SYSTEM); it comes without `wait`. */
 private const val NO_SYSTEM = "no Bambu Studio system presets yet: install and pair the PC sync"
 
+/** `last_attempt.error` of a Hub 0.8.2 that waits for the PC's next sync (profiles/builds.py WAIT_LIVE); without `wait`. */
+private const val NEXT_SYNC = "waiting for the PC's next sync"
+
 /** The Hub page's text for a run that only waits for the PC, null for a real failure. */
-private fun waitText(attempt: BuildAttempt): Int? = when (attempt.wait) {
-    "presets_wait_next_sync" -> R.string.presets_wait_next_sync
-    "presets_wait_orca_off" -> R.string.presets_wait_orca_off
-    "presets_wait_orca" -> R.string.presets_wait_orca
-    "presets_wait_sync" -> R.string.presets_wait_sync
-    else -> R.string.presets_wait_pc.takeIf { attempt.error == NO_SYSTEM }
+private fun waitText(attempt: BuildAttempt, r: Resources): String? {
+    if (attempt.wait == "presets_wait_stale") {
+        return r.getString(R.string.presets_wait_stale, attempt.waitPc.orEmpty(), formatDay(attempt.waitSince))
+    }
+    val id = when (attempt.wait) {
+        "presets_wait_next_sync" -> R.string.presets_wait_next_sync
+        "presets_wait_orca_off" -> R.string.presets_wait_orca_off
+        "presets_wait_orca" -> R.string.presets_wait_orca
+        "presets_wait_sync" -> R.string.presets_wait_sync
+        "presets_wait_pc" -> R.string.presets_wait_pc
+        else -> when (attempt.error) {
+            NO_SYSTEM -> R.string.presets_wait_pc
+            NEXT_SYNC -> R.string.presets_wait_next_sync
+            else -> null
+        }
+    }
+    return id?.let(r::getString)
 }
 
 /** The shape before "Installed on your PC" and its two other cases (05-android-app 11.1). */
@@ -70,10 +84,10 @@ fun presetLines(s: ProfileStatus, r: Resources, time: (String?) -> String): List
         )
     }
     val attempt = s.lastAttempt
-    val wait = attempt?.takeIf { !it.ok }?.let(::waitText)
+    val wait = attempt?.takeIf { !it.ok }?.let { waitText(it, r) }
     if (wait != null) {
         if (build == null) out += PresetLine(r.getString(R.string.presets_never_built))
-        out += PresetLine(r.getString(wait), row = PresetRow.LastBuild)
+        out += PresetLine(wait, row = PresetRow.LastBuild)
     } else if (attempt != null && !attempt.ok) {
         val why = attempt.error?.takeIf { it.isNotBlank() }
         out += PresetLine(
@@ -149,6 +163,14 @@ internal fun stampMillis(raw: String?): Long? {
     } catch (_: DateTimeParseException) {
         null
     }
+}
+
+/** A server time's date in the phone's format; unreadable text is shown as sent. */
+internal fun formatDay(raw: String?, zone: TimeZone = TimeZone.getDefault()): String {
+    val ms = stampMillis(raw) ?: return raw?.takeIf { it.isNotBlank() }.orEmpty()
+    val f = DateFormat.getDateInstance(DateFormat.MEDIUM)
+    f.timeZone = zone
+    return f.format(Date(ms))
 }
 
 /** A server time in the phone's format; unreadable text is shown as sent (no time: empty, callers use a whole text). */

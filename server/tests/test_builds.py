@@ -800,6 +800,66 @@ def test_status_says_the_pc_must_sync_while_waiting_on_live(env, capsys):
     assert "Waiting for the PC's next sync" in out and "the Slicer Sync runs every 10 minutes" in out
 
 
+def _waiting_for_next_sync(sm_env) -> str:
+    """A build that waits for PC "a"'s next sync; the stamp installed there."""
+    synced(sm_env)
+    b = builds.run_build(sm_env, now=TG.NOW)["stamp"]
+    builds.store_upload("live", io.BytesIO(_live_zip_of(b)), device_id="a", user_id="1")
+    tick()
+    builds.record_installed(b, "a")
+    assert builds.run_build(sm_env, now=TG.NOW + 1)["error"] == builds.WAIT_LIVE
+    return b
+
+
+def _said(capsys) -> tuple[str, list]:
+    """`presets status` and the Overview's build row."""
+    from spoolwarden import cli, status
+    capsys.readouterr()
+    assert cli.main(["presets", "status"]) == 0
+    out = capsys.readouterr().out
+    return out, [r for r in status.profile_rows() if r.key == "slicer-presets.build"]
+
+
+def test_a_wait_with_the_pc_unpaired_asks_to_set_up_slicer_sync(env, capsys):
+    from spoolwarden import status
+    from spoolwarden.web import presets as web_presets
+    b = _waiting_for_next_sync(env)
+    assert pairing.revoke("a")
+    for view in (builds.status(), builds.state_view("a")):
+        assert (view["last_attempt"]["wait"], view["last_attempt"]["error"]) == ("presets_wait_pc", builds.NO_SYSTEM)
+    assert web_presets.status(env)["build_wait"] == "presets_wait_pc"
+    out, (row,) = _said(capsys)
+    assert "Set up Slicer Sync" in out and "next sync" not in out
+    assert row.state == status.INFO and "Set up Slicer Sync" in row.text and b in row.text
+
+
+def test_a_wait_for_a_pc_silent_for_seven_days_names_it_and_since_when(env, capsys, monkeypatch):
+    from spoolwarden import status
+    from spoolwarden.web import presets as web_presets
+    b = _waiting_for_next_sync(env)
+    start = time.time()
+    monkeypatch.setattr(builds.time, "time", lambda: start + 6 * 86400)
+    assert builds.status()["last_attempt"]["wait"] == "presets_wait_next_sync"
+    assert _said(capsys)[1][0].state == status.OK
+    monkeypatch.setattr(builds.time, "time", lambda: start + 8 * 86400)
+    la = builds.status()["last_attempt"]
+    assert (la["wait"], la["wait_pc"], la["error"]) == ("presets_wait_stale", "pc", builds.WAIT_LIVE)
+    day = time.strftime("%Y-%m-%d", time.localtime(start))
+    words = f"Waiting for pc: it has not synced since {day}."
+    out, (row,) = _said(capsys)
+    assert words in out and "every 10 minutes" not in out
+    assert row.state == status.INFO and words in row.text and b in row.text
+    web = web_presets.status(env)
+    assert (web["build_wait"], web["build_wait_pc"], web["build_wait_since"]) == ("presets_wait_stale", "pc", la["wait_since"])
+    assert _attempt_failed(builds.status()) is None
+    # the PC asking the Hub again ends it, without a new upload
+    devs = [{**d, "last_seen": start + 8 * 86400} for d in pairing._devices_seen()]
+    pairing._write("devices.json", devs)
+    assert builds.status()["last_attempt"]["wait"] == "presets_wait_next_sync"
+    builds._set_state(last_attempt={"at": TG.NOW, "ok": False, "error": "disk full"})
+    assert "wait" not in builds.status()["last_attempt"] and _said(capsys)[1][0].state == status.FAIL
+
+
 def test_a_real_build_failure_is_not_marked_as_a_wait(env):
     builds._set_state(last_attempt={"at": TG.NOW, "ok": False, "error": "disk full"})
     assert "wait" not in builds.status()["last_attempt"]
