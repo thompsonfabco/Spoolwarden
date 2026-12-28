@@ -1303,7 +1303,9 @@ else
     fi
     echo "Run again with --purge to delete them too."
     if [ -e "${MODE_RECORD:-}" ]; then
-        echo "To install again, run sudo ./install.sh from the release file: it binds to the kept database record"
+        echo "To install again, run this one line:"
+        echo "  curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh"
+        echo "(or, if you have the release file, sudo ./install.sh in it). The install binds to the kept database record"
         echo "($MODE_RECORD) and uses the same data."
         [ "$NEEDS_PROOF" -eq 0 ] || echo "A later --purge needs that install, to check a backup."
     fi

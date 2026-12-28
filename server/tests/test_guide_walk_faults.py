@@ -97,6 +97,17 @@ def test_a_files_hub_and_a_purge_keep_no_record(tmp_path, options):
     assert not _kept_by_uninstall(tmp_path, **options).exists()
 
 
+@POSIX
+def test_uninstalls_last_words_name_the_one_line_install_first(tmp_path):
+    record = tmp_path / "datastore-mode.xml"
+    record.write_text("x\n")
+    block = _function("install/uninstall.sh", r'^    if \[ -e "\$\{MODE_RECORD:-\}" \]; then\n.*?^    fi\n')
+    said = subprocess.run(["bash", "-c", f'MODE_RECORD="{record}"\nNEEDS_PROOF=1\n{block}'], check=True,
+                          capture_output=True, text=True).stdout
+    assert config.GET_COMMAND in said and "if you have the release file, sudo ./install.sh" in said
+    assert said.index(config.GET_COMMAND) < said.index("./install.sh") and str(record) in said
+
+
 # ---------------------------------------------------------------- without sudo
 
 def _unreadable_hub(monkeypatch):
