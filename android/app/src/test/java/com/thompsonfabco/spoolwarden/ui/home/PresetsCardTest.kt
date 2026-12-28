@@ -142,6 +142,7 @@ class PresetsCardTest {
             "presets_wait_orca_off" to R.string.presets_wait_orca_off,
             "presets_wait_orca" to R.string.presets_wait_orca,
             "presets_wait_sync" to R.string.presets_wait_sync,
+            "presets_wait_pc_built" to R.string.presets_wait_pc_built,
         )
         for ((key, text) in texts) {
             val lines = presetLines(unbuilt(""""error":"words of the Hub","wait":"$key""""), res, fmt)

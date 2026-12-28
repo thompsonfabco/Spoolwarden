@@ -826,11 +826,24 @@ def test_a_wait_with_the_pc_unpaired_asks_to_set_up_slicer_sync(env, capsys):
     b = _waiting_for_next_sync(env)
     assert pairing.revoke("a")
     for view in (builds.status(), builds.state_view("a")):
-        assert (view["last_attempt"]["wait"], view["last_attempt"]["error"]) == ("presets_wait_pc", builds.NO_SYSTEM)
-    assert web_presets.status(env)["build_wait"] == "presets_wait_pc"
+        assert (view["last_attempt"]["wait"], view["last_attempt"]["error"]) == ("presets_wait_pc_built", builds.NO_SYSTEM)
+    assert web_presets.status(env)["build_wait"] == "presets_wait_pc_built"
     out, (row,) = _said(capsys)
     assert "Set up Slicer Sync" in out and "next sync" not in out
     assert row.state == status.INFO and "Set up Slicer Sync" in row.text and b in row.text
+    assert "No Bambu Studio presets" not in out + row.text      # there is a build in use
+
+
+def test_presets_build_with_no_pc_left_says_to_set_up_slicer_sync(env, capsys, monkeypatch):
+    from spoolwarden import cli
+    _waiting_for_next_sync(env)
+    assert pairing.revoke("a")
+    monkeypatch.setattr(builds, "run_build", lambda sm: {"ok": False, "error": builds.WAIT_LIVE, "waiting": True})
+    capsys.readouterr()
+    assert cli.main(["presets", "build"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Set up Slicer Sync" in out and "Fix: sudo spoolwarden pair --slicer-sync" in out
+    assert "next sync" not in out and "No Bambu Studio presets" not in out
 
 
 def test_a_wait_for_a_pc_silent_for_seven_days_names_it_and_since_when(env, capsys, monkeypatch):
@@ -848,7 +861,11 @@ def test_a_wait_for_a_pc_silent_for_seven_days_names_it_and_since_when(env, caps
     words = f"Waiting for pc: it has not synced since {day}."
     out, (row,) = _said(capsys)
     assert words in out and "every 10 minutes" not in out
-    assert row.state == status.INFO and words in row.text and b in row.text
+    # the row that shared status, reports and alerts get keeps the PC's name back
+    assert row.state == status.INFO and f"Waiting for your PC: it has not synced since {day}." in row.text
+    assert "for pc:" not in row.text and b in row.text
+    (named,) = [r for r in status.profile_rows(names=True) if r.key == "slicer-presets.build"]
+    assert words in named.text and words in status.named_sync_wait().text
     web = web_presets.status(env)
     assert (web["build_wait"], web["build_wait_pc"], web["build_wait_since"]) == ("presets_wait_stale", "pc", la["wait_since"])
     assert _attempt_failed(builds.status()) is None

@@ -274,9 +274,13 @@ def cmd_profiles_build(sm_factory) -> int:
         r = builds.run_build(sm_factory())
     if r.get("waiting"):
         text = r.get("error") or builds.NO_SYSTEM
+        key = builds._current_wait(r).get("wait")
+        unpaired = key in ("presets_wait_pc", builds.WAIT_PC_BUILT_KEY)     # no PC left to wait for
+        if unpaired:
+            text = builds._words(key)
         output.emit({"ok": True, "waiting": True, "text": text})
         output.out_lines(
-            output.status_row("note", text.rstrip(".") + ".", "sudo spoolwarden pair --slicer-sync" if text == builds.NO_SYSTEM else "")
+            output.status_row("note", text.rstrip(".") + ".", "sudo spoolwarden pair --slicer-sync" if unpaired or text == builds.NO_SYSTEM else "")
         )
         return 0
     if not r.get("ok"):
@@ -332,8 +336,9 @@ def cmd_profiles_status() -> int:
     stale = builds.stale_wait_text(la)
     if stale:
         output.out(stale + ".")
-    elif la and la.get("wait") in (*builds.WAIT_KEYS, "presets_wait_pc"):
-        output.out((builds._words(la["wait"]) if la["wait"] == "presets_wait_pc" else la["error"]) + ".")
+    elif la and la.get("wait") in (*builds.WAIT_KEYS, "presets_wait_pc", builds.WAIT_PC_BUILT_KEY):
+        no_pc = la["wait"] in ("presets_wait_pc", builds.WAIT_PC_BUILT_KEY)
+        output.out((builds._words(la["wait"]) if no_pc else la["error"]) + ".")
     elif la and la.get("error") == builds.WAIT_LIVE:
         output.out("Waiting for the PC's next sync: the Slicer Sync runs every 10 minutes while Bambu Studio is closed, and the build follows its upload.")
     if v["waiting_text"]:

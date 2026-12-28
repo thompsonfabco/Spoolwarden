@@ -43,6 +43,7 @@ private fun waitText(attempt: BuildAttempt, r: Resources): String? {
         "presets_wait_orca" -> R.string.presets_wait_orca
         "presets_wait_sync" -> R.string.presets_wait_sync
         "presets_wait_pc" -> R.string.presets_wait_pc
+        "presets_wait_pc_built" -> R.string.presets_wait_pc_built
         else -> when (attempt.error) {
             NO_SYSTEM -> R.string.presets_wait_pc
             NEXT_SYNC -> R.string.presets_wait_next_sync
