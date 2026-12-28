@@ -151,7 +151,7 @@ At a Terminal on the Hub, `sudo spoolwarden config` has a **Security** group: **
 ranges**, **Names for this page**, **Allow changes from the public address** (with web access), **Web
 passphrase**, **Alerts to phones while the web app is closed** (with web access) and **How often to check for updates**
 (with automatic updates). It asks before a change that lowers protection, and before trusted computers are turned off.
-`spoolwarden config show` lists the same; without `sudo`, **Trusted computers** reads **Not known**. The same keys work
+`sudo spoolwarden config show` lists the same. The same keys work
 with `sudo spoolwarden config set`, for example `web.lan`; trusted computers has no key. `sudo spoolwarden setup-code`,
 `sudo spoolwarden backup password`, `sudo spoolwarden inventory api-clients` and `sudo spoolwarden features` cover the
 setup code, the backup password, the API clients and the Features.

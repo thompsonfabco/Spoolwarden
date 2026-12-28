@@ -88,7 +88,7 @@ charged (the port answers 404) until it is placed on that printer in the Hub. Th
 spool server, or to none.
 
 After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) when no print is running and before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
-This concerns Moonraker v0.10.0 and v0.11.0. Where the printer pack or `klipper-compat` restarts Moonraker on an idle
+This concerns Moonraker v0.10.0 and v0.11.0. Where the printer add-on or `klipper-compat` restarts Moonraker on an idle
 printer, it restarts Klipper first, so the printer has to home again.
 
 Usage that Moonraker could not yet hand over, because the Hub was away, is held in Moonraker's memory only. If Moonraker

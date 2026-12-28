@@ -442,8 +442,8 @@ Either way, the PC must stay on and awake for the Hub to answer.
 
 ## Common problems
 
-- **The Hub does not start after an Ubuntu upgrade** (for example 24.04 to 26.04): run the installer once more, with the
-  same line as for the first install. Your data stays. Make a backup before the upgrade.
+- **The Hub does not start after an Ubuntu upgrade** (for example 24.04 to 26.04): run the installer once more,
+  **without options**: `curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh` (or `sudo ./install.sh` in the unpacked folder). It keeps your Features and data. Do not repeat `--mode`, `--modules`, `--set` or `--restore` from the first install. Make a backup before the upgrade.
 - **`Ubuntu 24.04 or newer is required`**: the computer runs another system or an older Ubuntu. Upgrade it, or
   use another computer.
 - **`curl: (22) The requested URL returned error: 404`** from the one command: check that the address was copied

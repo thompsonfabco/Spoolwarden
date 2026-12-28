@@ -7,11 +7,11 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **If your Hub runs 0.8.0 or 0.8.1, update it to 0.8.2 first**, then to 0.9.0: `curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/download/v0.8.2/get.sh | sudo bash -s -- --version 0.8.2`
 - **If your Hub runs a build from unstable (version 0.8.90):** do not run `get.sh` on it before 0.9.0 is out, because it fetches the published 0.8.2. To install it again, run `sudo ./install.sh` in the folder the build was unpacked in. If the published `get.sh` was run anyway, the Hub shows an empty inventory, but your data is still in its database: run `sudo spoolwarden uninstall` (without `--purge`), then `sudo ./install.sh` in that folder. What you entered under 0.8.2 is not in it.
 - **Before you update from 0.8.2:**
-  - First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts).
+  - With your own PostgreSQL server of version 17 or 18 and the Hub on Ubuntu 24.04, first install `postgresql-client-17` or `postgresql-client-18` on the Hub computer, from the PostgreSQL project's own package source. Without it neither the backup nor the update goes through.
+  - First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts). With Enterprise on, a backup needs a backup password: set it first with `sudo spoolwarden backup password`.
   - Switch your printers on. While a set-up printer is off, both the button on the Hub page and `sudo spoolwarden update` refuse ("A configured printer is active or has unknown job status" or "Active managed work prevents updating") without naming it. For a printer that is gone, run `sudo spoolwarden printer forget <printer>`. A Klipper printer saved while the Klipper Feature is off counts too: switch the Feature on and forget it.
   - If the page says only that the update failed, press **Show the whole log** for the reason.
-  - You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` is not possible: make a backup and copy it off the Hub first.
-- **Your own PostgreSQL server of version 17 or 18, with the Hub on Ubuntu 24.04: install the matching client first.** Before you update, install `postgresql-client-17` or `postgresql-client-18` on the Hub computer, from the PostgreSQL project's own package source. Without it the update does not go through.
+  - You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` does not bring 0.8.2 back: it finds no version, or an older one. Do not use it; make a backup and copy it off the Hub first.
 - **Update the Label Reader together with the Hub.** Label corrections are now sent only after someone has looked at the list and photos. A new Hub with an old Label Reader, or the other way round, sends nothing. A script that runs `sudo spoolwarden label-reader corrections send` needs `--reviewed CODE`, with the code that `sudo spoolwarden label-reader corrections list` shows for that list.
 - **Answer the questions about filament use.** The Hub takes each print's filament off once. When it cannot tell whether that happened, or whether a printer reported an old print again or printed it a second time, the entry waits for you to choose **Taken off** or **Not taken off** (**Printers**, live view, **Filament used**, or the web app).
 - **A tag reader admitted only by its address now just looks up tags.** After the update a reader that changed spools is refused (403). Checks names the addresses. A registered Klipper printer at the same address keeps its rights, and `sudo spoolwarden config set inventory_reader_only off` lets these readers change spools again.
@@ -84,14 +84,14 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 ## Known limits
 
-- **Upgrading Ubuntu stops the Hub.** After an Ubuntu upgrade (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, with the same line as for the first install. Your data stays. Make a backup before the upgrade. With Enterprise, the database stays on PostgreSQL 16 and works, but Ubuntu 26.04 has no package of version 16, so it gets no more updates from there. After the installer has run: `sudo apt install postgresql-18`, then `sudo spoolwarden enterprise db upgrade`; when all is well, `sudo spoolwarden enterprise db upgrade --drop-old`.
+- **Upgrading Ubuntu stops the Hub.** After an Ubuntu upgrade (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, **without options**: `curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh` (or `sudo ./install.sh` in the unpacked folder). It keeps your Features and data. Do not repeat `--mode`, `--modules`, `--set` or `--restore` from the first install. Make a backup before the upgrade. With Enterprise, the database stays on PostgreSQL 16 and works, but Ubuntu 26.04 has no package of version 16, so it gets no more updates from there. After the installer has run: `sudo apt install postgresql-18`, then `sudo spoolwarden enterprise db upgrade`; when all is well, `sudo spoolwarden enterprise db upgrade --drop-old`.
 - A restore is refused when a folder it replaces is a disk or bind mount of its own, or has one inside it (the Hub's data on a second disk, for example). The refusal names the steps that work.
 - Filament use that Moonraker could not yet hand over while the Hub was away is kept in Moonraker's memory only. If Moonraker restarts before the Hub is back, it is lost: correct the spool's weight by hand.
 - A Klipper printer that is registered by name, shares its address with a tag reader and is switched off during the update has its usage reports refused afterwards. Switch the printer on and run `sudo spoolwarden features apply` once; Checks names the printer and this command.
 
 ## Going back
 
-**Before you update**, make a backup and copy it off the Hub computer: `sudo spoolwarden backup create`. Keep the backup password with it if you set one. With Enterprise on, also save the master key, which is in no backup: `sudo spoolwarden enterprise key-export --out FILE`.
+**Before you update**, make a backup and copy it off the Hub computer: `sudo spoolwarden backup create`. Keep the backup password with it if you set one. **With Enterprise on, a backup password is needed: set it first with `sudo spoolwarden backup password`; without it no backup is made, the nightly one neither.** With Enterprise on, also save the master key, which is in no backup: `sudo spoolwarden enterprise key-export --out FILE`.
 
 **A Hub on PostgreSQL cannot go back to 0.8.2.** With Enterprise on, 0.8.2 needs PostgreSQL 16, which Ubuntu 26.04 does not offer: there the command refuses, and going back has not been tried. Any other Hub goes back in one of two ways.
 
@@ -120,7 +120,8 @@ On a computer with another name, pair phones and Slicer Sync again. With Enterpr
 
 ### What you will notice on 0.8.2
 
-- Spools added since the update stay.
+- After the rollback command, spools added since the update stay; after a fresh install they are gone.
+- With Enterprise on: people, roles, two-factor codes and the audit trail stay, also those added since the update.
 - Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
 - After a return to 0.8.2 it takes no sensor reading while kept ones are dated ahead of the clock.
 - With Enterprise on: if you move the master key back into a file after going back to 0.8.2, first delete `30-enterprise-master-key.conf` from the preset build unit's drop-in folder under `/etc/systemd/system/` and run `sudo systemctl daemon-reload`, or preset builds no longer start.
