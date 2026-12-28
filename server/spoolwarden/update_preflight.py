@@ -325,7 +325,10 @@ def require_backup(cfg, target):
                 and (not need_enterprise or (evidence.get("enterprise") or {}).get("integrity") == "verified")
                 and (not bound or (cutover and evidence["enterprise"].get("cutover_id") == cutover))):
             return
-    raise release.ReleaseError("A verified backup made within 24 hours for the current database generation is required before updating")
+    from . import __version__
+    doing = "going back" if release.parse_version(target) < release.parse_version(__version__) else "updating"
+    raise release.ReleaseError("A verified backup made within 24 hours for the current database generation is required "
+                               f"before {doing}: sudo spoolwarden backup create")
 
 
 def database_space(target) -> None:

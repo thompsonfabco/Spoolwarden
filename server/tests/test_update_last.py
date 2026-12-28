@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import config, update_preflight, work_admission
+from spoolwarden import config, update_preflight, updates, work_admission
 from spoolwarden.enterprise.store import conninfo, migrate, server_ca
 from spoolwarden.enterprise.store.errors import RightMissing
 from spoolwarden.enterprise.store.restore import models
@@ -245,3 +245,36 @@ def test_after_uninstall_an_older_release_than_the_database_allows_is_refused(tm
                           capture_output=True, text=True, timeout=60, check=False)
     assert ("went-on" in done.stdout) == goes, done.stderr
     assert goes or "oldest release this Hub's database allows" in done.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="install.sh runs on a Linux Hub only")
+def test_an_install_removes_the_oldest_release_that_uninstall_kept(tmp_path):
+    lines = re.search(r'^rm -f "\$OPT/installing-release".*\n(?:rm -f .*\n)*', _TEXT, re.M).group(0)
+    (tmp_path / "oldest-release").write_text("0.9.0\n", encoding="utf-8")
+    subprocess.run([shutil.which("bash"), "-c", 'set -eu; OPT="$1"; AUTHORITY_DIR="$1"\n' + lines, "bash", str(tmp_path)],
+                   check=True, timeout=60)
+    assert not (tmp_path / "oldest-release").exists()
+
+
+@pytest.mark.parametrize("rule, said", [
+    ({"key": "a", "trigger": "usage.reported", "action": "notify.send"}, "the trigger usage.reported of the saved rules: a."),
+    ({"key": "b", "trigger": "spool.low", "action": "hub.send_alert"}, "the action hub.send_alert of the saved rules: b."),
+    ({"key": "c", "trigger": "spool.low", "action": "notify.send"}, None),
+])
+def test_going_back_asks_the_triggers_of_the_saved_rules_too(monkeypatch, rule, said):
+    monkeypatch.setattr(config, "load", lambda: {"operational_rules": [rule]})
+    why = updates._rules_unfit("0.8.2")
+    assert why is None if said is None else said in why
+    assert updates._rules_unfit("0.8.90") is None
+
+
+@pytest.mark.parametrize("target, doing", [("0.8.2", "going back"), ("99.0.0", "updating")])
+def test_the_missing_backup_says_what_is_being_done_and_the_command(monkeypatch, target, doing):
+    monkeypatch.setattr(update_preflight, "listing", lambda: [])
+    monkeypatch.setattr(update_preflight.datastore_mode, "database_authoritative", lambda: False)
+    monkeypatch.setattr(update_preflight.datastore_mode, "guard_store", lambda *a: None)
+    monkeypatch.setattr(update_preflight, "authority_id", lambda cfg: "g")
+    monkeypatch.setattr(update_preflight.moved_store, "in_database", lambda _i: False)
+    with pytest.raises(update_preflight.release.ReleaseError) as refused:
+        update_preflight.require_backup({"inventory_backend": "native"}, target)
+    assert str(refused.value).endswith(f"required before {doing}: sudo spoolwarden backup create")

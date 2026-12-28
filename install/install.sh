@@ -1714,6 +1714,7 @@ marker=$FK_MARKER
 sync "$marker.tmp" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 mv -f "$marker.tmp" "$marker"
 rm -f "$OPT/installing-release"    # nothing is half in place any more
+rm -f "$AUTHORITY_DIR/oldest-release"    # uninstall's answer for a Hub with no program: this one answers itself
 sync "$OPT" || die "the disk did not take the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 [ -z "$LEGACY_LIB" ] || rm -rf "$LEGACY_LIB"    # the earlier copy goes only now that the adopted one is on the disk
 

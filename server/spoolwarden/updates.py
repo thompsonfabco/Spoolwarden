@@ -60,6 +60,7 @@ SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400}   # seconds between auto
 STATE = "state.json"        # state.xml is read first; this one is written too, for one release, for a rollback
 MODULE = "updates"                # the module name the automatic update is switched on under
 QUESTIONS_SINCE = "0.9.0"  # the first release that shows the deductions waiting for the owner's answer
+_NEW_TRIGGERS = ("usage.reported",)  # event kinds a rule can be set off by that no release before RULE_ALERT_SINCE has
 RULE_ALERT_SINCE = "0.8.90"  # the first release that knows the rule action hub.send_alert
 LOCK = ".lock"              # root-only file in releases/ that an install at work holds a shared lock on
 LOCK_WAIT = 10.0            # seconds an update waits for that lock before it goes on without it
@@ -1211,11 +1212,15 @@ def _rules_unfit(target: str) -> str | None:
     if release.parse_version(target) >= release.parse_version(RULE_ALERT_SINCE):
         return None
     saved = config.load().get("operational_rules")
-    names = [str(r.get("key")) for r in (saved if isinstance(saved, list) else ())
-             if isinstance(r, dict) and r.get("action") == rule_alerts.KEY]
+    rules = [r for r in (saved if isinstance(saved, list) else ()) if isinstance(r, dict)]
+    actions = [r for r in rules if r.get("action") == rule_alerts.KEY]
+    triggers = [r for r in rules if r.get("trigger") in _NEW_TRIGGERS]
+    names = [str(r.get("key")) for r in rules if r in actions or r in triggers]
     if not names:
         return None
-    return (f"Spoolwarden {target} does not know the action {rule_alerts.KEY} of the saved rules: {', '.join(names)}. "
+    what = [f"the action {rule_alerts.KEY}"] if actions else []
+    what += [f"the trigger {name}" for name in sorted({r["trigger"] for r in triggers})]
+    return (f"Spoolwarden {target} does not know {' and '.join(what)} of the saved rules: {', '.join(names)}. "
             "Remove them with `sudo spoolwarden config set operational_rules '<the list without them>'` first")
 
 
