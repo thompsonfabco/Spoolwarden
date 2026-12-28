@@ -89,8 +89,8 @@ INTERNAL_READERS: dict[str, str] = {
                    "right (it checks the setup code only when a security event is in the answer)",
     "hub-report": "the Hub report (built by root, no caller) counts the security events it leaves out",
     "cli": "the command line reads the store as root or as the kit user, who can read the files anyway",
-    "backup-row": "the Checks row of a failed backup takes only the time of the last restore; nothing of the event "
-                  "is shown",
+    "backup-row": "the Checks row of a failed backup reads the backup results, and of a restore only its time; "
+                  "nothing of the restore's event is shown",
 }
 
 

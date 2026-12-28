@@ -261,7 +261,7 @@ def test_both_job_units_are_asked_in_one_call(monkeypatch):
     calls = []
 
     class Answer:
-        stdout = "ActiveState=inactive\n\nActiveState=failed\n"
+        stdout = "ActiveState=inactive\n\nActiveState=failed\n\nActiveState=inactive\n"
 
     monkeypatch.setattr(status.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Answer())
     token = status._ASKED_UNITS.set({})
@@ -270,7 +270,7 @@ def test_both_job_units_are_asked_in_one_call(monkeypatch):
         assert status._unit_failure(status.BUILD_UNIT) is not None
     finally:
         status._ASKED_UNITS.reset(token)
-    assert len(calls) == 1 and calls[0][2:4] == [status.LIBRARY_UNIT, status.BUILD_UNIT]
+    assert len(calls) == 1 and calls[0][2:5] == [status.LIBRARY_UNIT, status.BUILD_UNIT, status.hostlayout.BACKUP_UNIT]
 
 
 # route -> at most (reads of the mode record, looks for a seal, maskings of a text) for one request after the first

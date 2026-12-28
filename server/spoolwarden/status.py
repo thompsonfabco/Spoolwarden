@@ -1722,10 +1722,9 @@ def backup_rows() -> Iterator[Row]:
     from .backup.restore_flow import UPLOAD_REFUSED
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
-        with moved_store.shared():
-            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"], only_events=True)["events"]
-            found += [e for e in events.read(newest=1, kinds=["hub.restored"], only_events=True,  # a security kind
-                                             audit=audit_read.token("backup-row"))["events"] if e["kind"] == "hub.restored"]
+        with moved_store.shared():      # one read, so one checkout: hub.restored is a security kind
+            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished", "hub.restored"],
+                                only_events=True, audit=audit_read.token("backup-row"))["events"]
         timed = sorted(((iso_time.parse_utc(e["at"]).timestamp(), e) for e in found      # an event may be handed in late
                         if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)),
                        key=lambda pair: pair[0])
