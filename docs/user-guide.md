@@ -2144,8 +2144,10 @@ and most refusals have a cure:
 - the disk is too full: free space (`df -h`).
 
 Only when no cure helps (for example, no earlier version is kept), install the older release afresh with the backup made
-before the update (`sudo ./install.sh --restore BACKUP` in its unpacked folder, on another computer or after
-`sudo spoolwarden uninstall --purge`); what was done since the update is lost. A Hub whose PostgreSQL data the older
+before the update, on another computer or after `sudo spoolwarden uninstall --purge`: in its unpacked folder run
+`sudo ./install.sh --mode hub`, answer its questions, then `sudo spoolwarden restore BACKUP` and type `restore`. Do not
+use `install.sh --restore` with 0.8.2: it stops with "Could not stop the native inventory service". What was done since
+the update is lost. A Hub whose PostgreSQL data the older
 release cannot read does not go back. With Enterprise on, the command also refuses when the older release needs a
 PostgreSQL package that is neither installed nor offered by this Ubuntu; its message names the package source of the
 PostgreSQL project. Going back that way has not been tried. The release notes of each version say what else to watch.

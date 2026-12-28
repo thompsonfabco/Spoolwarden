@@ -114,7 +114,7 @@ Use this only when no cure above helps, for example because no earlier version i
 
 1. Copy that backup and its password to another computer.
 2. Use another computer, or remove the Hub from this one with `sudo spoolwarden uninstall --purge`, which also deletes its data and its backups.
-3. Download `spoolwarden-0.8.2.tar.gz` from the [0.8.2 release](https://github.com/thompsonfabco/Spoolwarden/releases/tag/v0.8.2), unpack it with `tar xzf`, and in that folder run `sudo ./install.sh --restore BACKUP` (add `--password-file FILE` for an encrypted backup).
+3. Download `spoolwarden-0.8.2.tar.gz` from the [0.8.2 release](https://github.com/thompsonfabco/Spoolwarden/releases/tag/v0.8.2), unpack it with `tar xzf`, and in that folder run `sudo ./install.sh --mode hub`, answer its questions, then `sudo spoolwarden restore BACKUP` and type `restore` (add `--password-file FILE` for an encrypted backup). Do not use `install.sh --restore` with 0.8.2: it stops with "Could not stop the native inventory service".
 
 On a computer with another name, pair phones and Slicer Sync again. With Enterprise on, these steps are not enough: the database and the master key are brought back by hand (not possible where PostgreSQL 16 is not offered, as on Ubuntu 26.04), as in the [0.8.2 Enterprise guide](https://github.com/thompsonfabco/Spoolwarden/blob/v0.8.2/docs/enterprise.md#8-backup-restore-and-disaster-recovery).
 

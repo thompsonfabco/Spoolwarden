@@ -37,7 +37,7 @@ For backup and database recovery, see [Enterprise administration](enterprise.md)
 
 ## End a drain
 
-Run `sudo spoolwarden print-management end-drain` on the Hub, or press **End drain** under Production on the Hub page. It is refused, with the reason, while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. A switched-off Print Management keeps its drain: switch it on first. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`; queued jobs wait until then.
+Run `sudo spoolwarden print-management end-drain` on the Hub, or press **End drain** under Production on the Hub page (it asks for the setup code). It is refused, with the reason, while a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. A switched-off Print Management keeps its drain: switch it on first. Job intake stays closed until you run `sudo spoolwarden print-management admission-anchor --open-intake`; queued jobs wait until then.
 
 ## Historical maintainer record
 
