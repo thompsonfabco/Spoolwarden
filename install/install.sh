@@ -193,6 +193,20 @@ with tempfile.TemporaryDirectory() as new:    # this release, not yet installed;
 sys.exit(not goes)' "$WHEEL" "$AUTHORITY_DIR" "$OPT/installing-release" 2>/dev/null
 }
 
+# The installed program's Python is gone (a newer Ubuntu), so it cannot start: this release is set up in a folder of its
+# own, with the database driver, to be asked instead. Nothing of the installed program or the Hub is touched.
+ask_with_this_release() {
+    (    # $1: the empty folder to set it up in; a subshell, so that `set -e` holds inside it
+        set -e
+        VENV="$1/venv"
+        python3 -m venv "$VENV"
+        install_program || exit 1
+        "$VENV/bin/python" -I -c 'import subprocess, sys
+from spoolwarden.apply import egress
+sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)'
+    ) >&2
+}
+
 # An unfinished database restore holds the Hub: nothing is installed over it (the words of datastore_mode).
 refuse_held_restore() {
     local traces="" words="" record="$AUTHORITY_DIR/datastore-mode.xml"
@@ -200,10 +214,33 @@ refuse_held_restore() {
     [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] || traces=1
     grep -qs '<reason>restore_interrupted</reason>' "$record" && traces=1
     if [ -x "$VENV/bin/python" ]; then    # the installed program knows which word goes on, and asks the databases
-        if words=$("$VENV/bin/python" -I -c 'from spoolwarden import datastore_mode as d; print(getattr(d, "restore_held_text", str)())' 2>/dev/null); then
-            [ -z "$words" ] || held_for_an_unasked_database || die "$words"
+        local asks="$VENV/bin/python" made="" python_now="" answered=1 past=1
+        local folder="${asks%/bin/python}"
+        # its Python now; the program lies under the number it was installed with
+        if compgen -G "$folder/lib/python*/site-packages/spoolwarden/datastore_mode.py" >/dev/null; then
+            python_now=$("$asks" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || python_now=""
+        fi
+        if [ -n "$python_now" ] && [ ! -f "$folder/lib/python$python_now/site-packages/spoolwarden/datastore_mode.py" ]; then
+            made=$(mktemp -d "$OPT/.asking.XXXXXX") || die "no scratch folder could be made; nothing was changed"
+            set +e
+            ask_with_this_release "$made"
+            answered=$?
+            set -e
+            if [ "$answered" -ne 0 ]; then
+                rm -rf "$made"
+                die "Ubuntu's Python changed, so the installed program no longer starts, and the program that asks about an unfinished restore could not be set up (the reason is above); nothing was changed. It needs a network and the package python3-venv. Then run the install command again: $AGAIN"
+            fi
+            asks="$made/venv/bin/python"
+        fi
+        answered=1
+        words=$("$asks" -I -c 'from spoolwarden import datastore_mode as d; print(getattr(d, "restore_held_text", str)())' 2>/dev/null) && answered=0
+        [ "$answered" -ne 0 ] || [ -z "$words" ] || { VENV="${asks%/bin/python}" held_for_an_unasked_database && past=0; }
+        [ -z "$made" ] || rm -rf "$made"
+        if [ "$answered" -eq 0 ]; then
+            [ -z "$words" ] || [ "$past" -eq 0 ] || die "$words${made:+ The installed program no longer starts with this Python, so that command cannot run here: put this computer back as it was before Ubuntu was upgraded, finish the restore there, then upgrade again.}"
             return 0
         fi
+        [ -z "$made" ] || die "It cannot be told whether a database restore is unfinished, so nothing is installed or changed: the program of this release could not answer. Put right what stops it (df -h, journalctl -p err), then run the install command again: $AGAIN"
         ! grep -qsE 'ENTERPRISE_PG|RECOVERY_REQUIRED' "$record" || traces=1
     fi
     # A release from before the database (no datastore_mode) put over such a Hub, as its get.sh does without refusing.
@@ -1384,6 +1421,21 @@ rebuild=0    # 1: no whole program of this Python is here, so the venv is made a
 venv_stays || rebuild=1
 # What a half-written program cannot answer, kept beside it while it is whole: the oldest release a PostgreSQL Hub's
 # database allows (get.sh reads it) and the release now being put in place (status names it in its repair).
+# BEGIN kept folder driver
+# A kept program folder that lost the driver gets it while the installed marker still stands: a run without a network
+# then ends with the Hub as it was, and the next one keeps the folder again (D1111).
+if [ "$rebuild" -eq 0 ] && [ -x "$VENV/bin/python" ] && ! "$VENV/bin/python" -I -c 'import psycopg' 2>/dev/null; then
+    "$VENV/bin/python" -I -c 'import subprocess, sys, tempfile, zipfile
+with tempfile.TemporaryDirectory() as new:    # the pins of this release, not yet installed
+    zipfile.ZipFile(sys.argv[1]).extractall(new)
+    sys.path.insert(0, new)
+    from spoolwarden import config, datastore_mode as dm
+    from spoolwarden.apply import egress
+    if dm._enterprise_installed() and not config.files_say_enterprise_off():
+        sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)' "$WHEEL" \
+        || die "the PostgreSQL driver could not be fetched (a network is needed), and this Hub needs its database; nothing was changed. Run the install command again: $AGAIN"
+fi
+# END kept folder driver
 if [ -f "$FK_MARKER" ]; then
     rm -f "$OPT/oldest-release"
     if grep -qE '<mode>(ENTERPRISE_PG|MIGRATING|RECOVERY_REQUIRED)</mode>' "$AUTHORITY_DIR/datastore-mode.xml" 2>/dev/null; then
@@ -1406,6 +1458,25 @@ if ! { sync /usr/local/bin/spoolwarden.new && mv -f /usr/local/bin/spoolwarden.n
 fi
 rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 sync "$OPT" || die "the disk did not take the removal of the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
+# BEGIN timers on the way out
+# A run that stops with an error starts the timers it stopped, or names them while the driver is missing (D1111).
+HELD_TIMERS=()
+timers_on_the_way_out() {
+    local timer
+    [ "${#HELD_TIMERS[@]}" -gt 0 ] || return 0
+    if "$VENV/bin/python" -I -c 'import sys
+from spoolwarden import config, datastore_mode as dm
+from spoolwarden.enterprise.store import datastore_probe
+sys.exit(dm._enterprise_installed() and not config.files_say_enterprise_off() and datastore_probe.driver_missing())' 2>/dev/null; then
+        for timer in "${HELD_TIMERS[@]}"; do
+            systemctl start "$timer" || echo "warning: $timer did not start again (see journalctl -u $timer)" >&2
+        done
+    else
+        echo "these timers were stopped and stay stopped, the daily backup among them if listed: ${HELD_TIMERS[*]}. They start at the next good run of the install command, or when this computer is restarted" >&2
+    fi
+}
+trap timers_on_the_way_out EXIT
+# END timers on the way out
 # BEGIN timers held
 # D1106: a rebuilt venv has no database driver until the block below, so no timer may start a job in between. Those
 # that run are stopped and started again once the driver and the record are there; a run that dies leaves them to the
@@ -1470,6 +1541,16 @@ if [ "$DB_MODE" = ENTERPRISE_PG ]; then
     done
 fi
 # END database driver
+# BEGIN marks asked again
+# The gate could not ask a database without the driver: with it in, a restore marked there stops the run before any step
+# that could write or migrate that database (D1111).
+"$VENV/bin/python" -I -c 'from spoolwarden import config, datastore_mode as dm
+if dm._enterprise_installed() and not config.files_say_enterprise_off():
+    from spoolwarden.enterprise.store.restore import situation
+    if situation.database_trace() == "restore":
+        raise SystemExit(f"{dm.REASONS[dm.RESTORE_INTERRUPTED]} {situation.advice()}")' \
+    || die "a database restore is unfinished, or it could not be asked (the reason is above), so no database step is run: the new program is installed, the data is as it was"
+# END marks asked again
 # A hold gone past above (D936) is ended here: the boot check that ends it runs once per boot, and it has run.
 [ "$DB_MODE" != RECOVERY_REQUIRED ] || "$VENV/bin/spoolwarden" datastore check-start
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
@@ -1478,6 +1559,7 @@ fi
 for timer in ${HELD_TIMERS[@]+"${HELD_TIMERS[@]}"}; do
     systemctl start "$timer" || echo "warning: $timer did not start again (see journalctl -u $timer)"
 done
+HELD_TIMERS=()
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
 fi
