@@ -14,7 +14,7 @@ Applies to the [next release](../release-notes/next.md).
 - **Exporting a moved Hub:** Not everything goes into the files, and they hold passwords and keys in clear. See [Exporting a PostgreSQL Hub as local files](enterprise.md#exporting-a-postgresql-hub-as-local-files).
 - **Windows:** The Hub runs on Ubuntu; there is no Hub for Windows. The Hub in Ubuntu inside Windows is possible but [not supported](install-server.md#running-the-server-in-wsl).
 - **Orca Slicer only:** On a PC without Bambu Studio, Slicer presets for Bambu Lab printers need `presets_orca` turned on at the Hub.
-- **Ubuntu 26.04:** Enterprise of 0.8.2 cannot be installed there. From 0.9.0 it can, with PostgreSQL 18. An Enterprise Hub on 26.04 cannot go back to 0.8.2, neither with `update --rollback`, which refuses, nor with a fresh install.
+- **Ubuntu 26.04:** Enterprise of 0.8.2 cannot be installed there. From 0.9.0 it can, with PostgreSQL 18. Going back to 0.8.2 with Enterprise on is refused there while the PostgreSQL 16 package is missing; adding the PostgreSQL project's package source brings it, but going back that way has not been tried.
 - **Restore onto a mounted folder:** A restore is refused when a folder it replaces is a disk or bind mount of its own, or has one inside it. The refusal names the steps that work; see [Backup and restore](user-guide.md).
 - **Klipper usage held by Moonraker:** It is kept in Moonraker's memory only. If Moonraker restarts while the Hub is away, it is lost: correct the spool by hand. See [Filament usage](klipper.md#filament-usage).
 - **Translations:** English is reviewed. German and Russian are provided but have not been human-reviewed.

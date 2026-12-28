@@ -11,7 +11,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **A tag reader admitted only by its address now just looks up tags.** After the update a reader that changed spools is refused (403). Checks names the addresses. A registered Klipper printer at the same address keeps its rights, and `sudo spoolwarden config set inventory_reader_only off` lets these readers change spools again.
 - **The administrator address list also applies without multi-user login.** If the list is set, then while multi-user login is off the phone page on the Hub and older pairings with full rights are refused from addresses that are not on it. `sudo spoolwarden enterprise clear-allowlist` clears the list.
 - **Update Slicer Sync on each PC, then install the PrusaSlicer and SuperSlicer presets again.** With presets that 0.8.2 installed, these slicers print the first layer at their own 200 °C on a cold bed. After the Hub, update Slicer Sync, close the slicer and run `spoolwarden-sync exports --target prusa --install` (or `--target superslicer`). A preset you changed in the slicer is not replaced: set its two first-layer temperatures yourself.
-- **Klipper printers: Moonraker is no longer restarted without Klipper.** Where the Hub or the printer add-on restarts Moonraker on an idle printer (for example when a printer is moved to this Hub), it restarts Klipper first, so the printer has to home again. After any other restart of Moonraker (v0.10.0 and v0.11.0), also after an update, restart Klipper (`RESTART` in the console) before you choose another spool; otherwise that spool is charged for all filament fed since Klipper started.
+- **Klipper printers: on an idle printer, Moonraker is no longer restarted without Klipper.** Where the Hub or the printer add-on restarts Moonraker on an idle printer (for example when a printer is moved to this Hub), it restarts Klipper first, so the printer has to home again. After any other restart of Moonraker (v0.10.0 and v0.11.0), also after an update, restart Klipper (`RESTART` in the console) when no print is running and before you choose another spool; otherwise that spool is charged for all filament fed since Klipper started.
 - **An old label that carries only a spool number, of a number an earlier spool had, opens nothing now.** Find the spool in your hand under **Spools** and print it a new label.
 - **The old importers stay until 0.10.0.** 0.8.0 said they would be removed in 0.9.0: `sudo spoolwarden inventory import --from-url` and `--from-file` still work in this release.
 - **Emergency override files no longer work.** `break-glass.xml` and `setup_code_fallback` change no sign-in or network rule, and Checks names a leftover file that would have. `enterprise disable-login` is refused. To get back in, use `sudo spoolwarden enterprise reset-password <username>` or `sudo spoolwarden enterprise create-admin <username>` at the Hub.
@@ -85,7 +85,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 **Before you update**, make a backup and copy it off the Hub computer: `sudo spoolwarden backup create`. Keep the backup password with it if you set one. With Enterprise on, also save the master key, which is in no backup: `sudo spoolwarden enterprise key-export --out FILE`.
 
-**A Hub on PostgreSQL cannot go back to 0.8.2.** Neither can a Hub with Enterprise on where PostgreSQL 16 is neither installed nor offered by Ubuntu (Ubuntu 26.04). Any other Hub goes back in one of two ways.
+**A Hub on PostgreSQL cannot go back to 0.8.2.** With Enterprise on, 0.8.2 needs PostgreSQL 16, which Ubuntu 26.04 does not offer: there the command refuses, and going back has not been tried. Any other Hub goes back in one of two ways.
 
 ### With the rollback command
 
@@ -95,9 +95,10 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - while a printer that is neither Bambu nor Klipper is registered: remove that printer, and add it again after you update;
 - while a rule with `hub.send_alert` is saved: remove such rules (also before installing an older release by hand);
 - while a printer is mapping slots or loading a spool, or print work is running: wait until it has ended;
+- while a printer is switched off or not connected, because the Hub cannot see whether it prints: switch it on, or remove it from the Hub's printers and add it again afterwards;
 - when the disk is too full: free space (`df -h`);
 - when no earlier version is kept: only a fresh install helps;
-- with Enterprise on, when 0.8.2 needs a PostgreSQL package that is neither installed nor offered by this Ubuntu: nothing helps, a fresh install cannot set Enterprise up there either.
+- with Enterprise on, when 0.8.2 needs a PostgreSQL package that is neither installed nor offered by this Ubuntu: the message names the PostgreSQL project's own package source, which has it. Going back that way has not been tried; a fresh install of 0.8.2 needs the same package.
 
 ### With a fresh install of 0.8.2
 
