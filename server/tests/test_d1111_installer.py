@@ -115,7 +115,8 @@ def test_a_kept_folder_gets_the_driver_before_the_marker_goes(tmp_path, wheel, n
         _TEXT.index('rm -f "$' + 'FK' + '_MARKER"')
 
 
-def _moved_python(tmp_path: Path, wheel: Path, *, setup: bool = True, asks: bool = True) -> subprocess.CompletedProcess:
+def _moved_python(tmp_path: Path, wheel: Path, *, setup: bool = True, asks: bool = True,
+                  gone: bool = False) -> subprocess.CompletedProcess:
     """install.sh's refusal on a Hub whose venv was made with a Python that is gone: its program cannot start."""
     old = tmp_path / "venv" / "lib" / "python3.0" / "site-packages" / "spoolwarden"
     old.mkdir(parents=True)
@@ -124,6 +125,9 @@ def _moved_python(tmp_path: Path, wheel: Path, *, setup: bool = True, asks: bool
     program.parent.mkdir()
     program.write_text(_GONE, encoding="utf-8")    # another Python now: no module is found
     program.chmod(0o755)
+    if gone:    # the link to a Python that was removed
+        program.unlink()
+        program.symlink_to(tmp_path / "no-such-python")
     (tmp_path / "opt").mkdir()
     made = tmp_path / "made"    # what stands for the program set up to ask
     _stand_in(made, _AS_THIS_ACCOUNT.replace("\n    ", "\n") + "\nfrom spoolwarden import datastore_mode as dm\n"
@@ -142,7 +146,7 @@ def _moved_python(tmp_path: Path, wheel: Path, *, setup: bool = True, asks: bool
 
 
 @pytest.mark.datastore_record    # the record is this test's own
-@pytest.mark.parametrize("case", ["moved", "journal", "no setup", "cannot ask"])
+@pytest.mark.parametrize("case", ["moved", "journal", "no setup", "cannot ask", "python gone"])
 def test_a_moved_hub_whose_python_changed_is_asked_by_this_release(tmp_path, wheel, case):    # noqa: F811
     authority = tmp_path / "authority"
     authority.mkdir()
@@ -150,16 +154,18 @@ def test_a_moved_hub_whose_python_changed_is_asked_by_this_release(tmp_path, whe
     dm.write_record(dm.transition(None, dm.LEGACY_SPLIT), authority / dm.RECORD_NAME)
     record = authority / dm.RECORD_NAME
     record.write_text(record.read_text(encoding="utf-8").replace(dm.LEGACY_SPLIT, dm.ENTERPRISE_PG), encoding="utf-8")
-    if case == "journal":
+    gone = case == "python gone"    # with a restore unfinished
+    if case == "journal" or gone:
         (authority / "restore-journal.xml").write_text("x", encoding="utf-8")
     before = record.read_bytes()
-    done = _moved_python(tmp_path, wheel, setup=case != "no setup", asks=case != "cannot ask")
+    done = _moved_python(tmp_path, wheel, setup=case != "no setup", asks=case != "cannot ask", gone=gone)
     assert (done.returncode == 0 and "went-on" in done.stdout) == (case == "moved"), done.stderr
-    if case == "journal":
+    assert "datastore verify" not in done.stderr, done.stderr
+    if case == "journal" or gone:
         assert dm.REASONS[dm.RESTORE_INTERRUPTED] in done.stderr and "Ubuntu was upgraded" in done.stderr
     elif case == "no setup":
         assert "network" in done.stderr and "nothing was changed" in done.stderr
     elif case == "cannot ask":
-        assert "run the install command again" in done.stderr and "datastore verify" not in done.stderr
+        assert "run the install command again" in done.stderr
     assert record.read_bytes() == before and list((tmp_path / "opt").iterdir()) == []
-    assert (tmp_path / "venv" / "bin" / "python").read_text(encoding="utf-8") == _GONE
+    assert gone or (tmp_path / "venv" / "bin" / "python").read_text(encoding="utf-8") == _GONE
