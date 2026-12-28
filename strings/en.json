@@ -1028,6 +1028,7 @@
   "slot_count": "{loaded} of {total} loaded",
   "slot_count_unknown": "{loaded} of {total} loaded, {unknown} not known",
   "slot_in_use": "In use",
+  "slot_sensor_empty": "Sensor reads empty",
   "slot_list_label": "AMS slots of {name}",
   "slot_load_disabled": "Available when the printer is connected.",
   "slot_waiting": "Waiting for the spool to load",

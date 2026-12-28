@@ -1046,6 +1046,7 @@
   "slot_count": "Загружено {loaded} из {total}",
   "slot_count_unknown": "Загружено {loaded} из {total}, неизвестно: {unknown}",
   "slot_in_use": "Используется",
+  "slot_sensor_empty": "Датчик не видит филамент",
   "slot_list_label": "Слоты AMS: {name}",
   "slot_load_disabled": "Доступно, когда принтер подключён.",
   "slot_waiting": "Ожидание загрузки катушки",

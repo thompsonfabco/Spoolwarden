@@ -68,7 +68,8 @@ export function slotSr(sl) {
   if (sl.present === false) return t("printers_slot_sr_empty", { slot: sl.label });
   if (unknownSlot(sl) && !sl.reading) return t("printers_slot_sr_unknown", { slot: sl.label });
   const g = grams(sl), name = slotName(sl), hex = hexOf(sl);
-  return g != null ? t("printers_slot_sr_grams", { slot: sl.label, name, hex, grams: g }).replace(/\s+,/, ",") : `${sl.label} ${name} ${hex}`.trim();
+  const said = g != null ? t("printers_slot_sr_grams", { slot: sl.label, name, hex, grams: g }).replace(/\s+,/, ",") : `${sl.label} ${name} ${hex}`.trim();
+  return sl.sensor_empty ? `${said}, ${t("slot_sensor_empty")}` : said;
 }
 
 export function slotStrip(s) {

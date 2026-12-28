@@ -163,7 +163,7 @@ internal object LenientPending : KSerializer<SlotPending?> {
 
 /**
  * [say] is how the slot is spoken (`["external", "left"]`); [present] / [reading] are null when unknown. Older
- * servers send none of the three. [pending] is a spool waiting to load into this empty slot.
+ * servers send none of the three. [sensorEmpty]: a spool is set and the printer's sensor reads empty. [pending] is a spool waiting to load into this empty slot.
  */
 @Serializable
 data class AmsSlot(
@@ -176,6 +176,7 @@ data class AmsSlot(
     @Serializable(with = SayWords::class) val say: List<String> = emptyList(),
     @Serializable(with = LenientNullableBool::class) val present: Boolean? = null,
     @Serializable(with = LenientNullableBool::class) val reading: Boolean? = null,
+    @SerialName("sensor_empty") @Serializable(with = LenientBool::class) val sensorEmpty: Boolean = false,
     @Serializable(with = LenientPending::class) val pending: SlotPending? = null,
     /** The Hub can see a spool go into this slot, so Auto may choose it; older servers send none (false). */
     @Serializable(with = LenientBool::class) val watchable: Boolean = false,

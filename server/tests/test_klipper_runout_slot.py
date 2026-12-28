@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,7 @@ from spoolwarden.bridge.klipper import hardware as kh
 from spoolwarden.bridge.klipper.adapters.single import Single
 from spoolwarden.bridge.klipper.manager import KlipperFamily
 from spoolwarden.cli import cmd_printers
+from spoolwarden.web import slots as web_slots
 from test_watch import SENSOR, kinds, klipper, printing, sv08, wait_for  # noqa: F401 (klipper is a fixture)
 from test_watch import env, sink, store  # noqa: F401 (fixtures)
 
@@ -151,3 +153,56 @@ console.log(JSON.stringify(unitNode({{ slots: [{json.dumps(slot)}] }})));
     for page in (phone, setup):
         text = json.dumps(page)
         assert "common_empty" in text and '"unload"' in text and ('"clear"' in text or '"clear-slot"' in text)
+
+
+SEEN_EMPTY = {"label": "T0", "type": "", "color_hex": "", "present": None, "sensor_empty": True, "active": False,
+              "spool_id": 7, "spool": {"id": 7, "name": "Blue PLA", "remaining_weight": 612.0}}    # the Hub's answer
+OLD_ANSWER = {key: value for key, value in SEEN_EMPTY.items() if key != "sensor_empty"}              # without the field
+
+
+def test_a_spool_with_an_empty_sensor_stays_shown_and_says_so(klipper):
+    fake, fam, _wt, pid = klipper
+    conn = fam._conn(pid)
+    with conn.lock:
+        conn.spool_id = 7
+    fake.push({SENSOR: {"filament_detected": False}})
+    assert wait_for(lambda: _slot(fam, pid).get("sensor_empty") is True)
+    assert _slot(fam, pid)["present"] is None and _slot(fam, pid)["spool_id"] == 7
+    with conn.lock:
+        conn.spool_id = None
+    assert _slot(fam, pid)["present"] is False and "sensor_empty" not in _slot(fam, pid)
+
+
+@pytest.mark.parametrize("slot, said", [(SEEN_EMPTY, True), (OLD_ANSWER, False)])
+def test_the_command_line_and_the_connector_say_that_the_sensor_reads_empty(slot, said):
+    row = cmd_printers._slot_rows([{"slots": [slot]}])[0]
+    assert row[1] == "Blue PLA" + (" (sensor reads empty)" if said else "") and row[3] == "612 g"
+    lines = "\n".join(klipper_cli._snapshot({"status": {"ams": [{"slots": [slot]}]}, "printer": {"name": "P"}}))
+    assert "Blue PLA" in lines and ("sensor reads empty" in lines) is said
+    kit = SimpleNamespace(get=lambda path: {"status": {"ams": [{"slots": [slot]}]}} if path.count("/") > 2
+                          else {"printers": [{"id": "p", "name": "P", "family": "klipper", "configured": True}]})
+    assert web_slots.bridge_slots(kit)["printers"][0]["slots"][0]["sensor_empty"] is said
+
+
+@pytest.mark.parametrize("slot, said", [(SEEN_EMPTY, True), (OLD_ANSWER, False)])
+def test_both_pages_show_the_spool_its_grams_and_that_the_sensor_reads_empty(slot, said):
+    stubs = """const h = (tag, attrs, ...rest) => rest, E = h, X = h, hx = h, plE = h, HEX = /^[0-9A-Fa-f]{6}$/;
+const t = (key, vars) => key + JSON.stringify(vars || {}), needsHub = (x) => x, disabled = () => {};
+const SW = { t, btn: (label, o) => ({ action: o.action, dataset: {} }), swatch: () => null, disable: () => {} };
+const hooks = {}, stateWord = () => "connected", up = () => true, lineOf = () => null, slotLine = () => null;
+const spoolName = (s) => s.name, printerName = () => "P", plhexOf = () => "";
+"""
+    helpers = _cut("web/static/printers-helpers.js", "export const slotsOf", "export function sheetAsk")
+    phone = _node(stubs + helpers + _cut("web/static/printers-slots.js", "function slotRowNode", "export function paintSlots")
+                  + f"const slot = {json.dumps(slot)};\nconsole.log(JSON.stringify([slotRowNode({{}}, slot, true), slotSr(slot)]));")
+    setup = (_cut("setup_static/setup_printers_actions.js", "export const hexOf", "export function stateWord")
+             + _cut("setup_static/setup_printers_actions.js", "export function slotStrip", "function testResult"))
+    listed = _node(stubs + setup + f"hooks.slotsOf = () => [{json.dumps(slot)}];\n"
+                   + 'console.log(JSON.stringify([slotStrip({}), slotLines({ name: "P" })]));')
+    live = _node(stubs + _cut("setup_static/setup_printer_live_slots.js", "const unitNode", "units.replaceChildren")
+                 + f"console.log(JSON.stringify(unitNode({{ slots: [{json.dumps(slot)}] }})));")
+    for seen in (phone[0], phone[1], listed[0], listed[1], live):
+        text = json.dumps(seen)
+        assert "Blue PLA" in text and ("slot_sensor_empty" in text) is said and "common_empty" not in text, text
+    for seen in (phone[0], listed[1], live):
+        assert "612" in json.dumps(seen)

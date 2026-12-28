@@ -559,6 +559,8 @@ def _snapshot(r: dict) -> list[str]:
         for s in u.get("slots") or []:
             spool = s.get("spool") or {}
             what = spool.get("name") or s.get("type") or ("empty" if s.get("present") is False else "unknown")
+            if s.get("sensor_empty"):
+                what += " (sensor reads empty)"
             if s.get("pending"):
                 what += f" (waiting: spool {s['pending'].get('spool_id')})"
             rows.append([s.get("label", ""), what,

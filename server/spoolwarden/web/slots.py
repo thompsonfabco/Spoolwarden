@@ -402,13 +402,15 @@ def bridge_slots(kit, printer: str | None = None) -> dict:
         st = kit.get(printer_path(p["id"])).get("status") or {}
         slots = [{"slot": sl.get("label"), "unit": sl.get("unit"), "kind": sl.get("kind"), "type": sl.get("type"),
                   "color_hex": sl.get("color_hex"), "present": sl.get("present"),
+                  "sensor_empty": bool(sl.get("sensor_empty")),
                   "feeding_now": bool(sl.get("active")), "spool": sl.get("spool"),
                   "pending": (sl.get("pending") or {}).get("text")}
                  for sl in status_slots(st)]
         out.append({"id": p["id"], "name": p.get("name"), "model": p.get("model"), "state": p.get("state"),
                     "printer_state": st.get("gcode_state"), "job": st.get("job") or None, "slots": slots})
     return {"printers": out, "note": "spool = the Spoolman spool whose location is that slot; present = filament "
-                                     "in the slot (null: the printer does not say)"}
+                                     "in the slot (null: the printer does not say); sensor_empty = a spool is set "
+                                     "and the printer's filament sensor reads empty"}
 
 
 def bridge_set_slot(kit, spool_id: int, slot: str, dry_run: bool, printer: str | None = None, *,

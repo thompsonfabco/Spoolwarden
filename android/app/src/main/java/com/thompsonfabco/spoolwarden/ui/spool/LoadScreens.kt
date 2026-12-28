@@ -193,6 +193,7 @@ private fun slotLine(s: AmsSlot): String = listOfNotNull(
     else if (PrinterHelp.slotEmpty(s)) stringResource(R.string.common_empty)
     else s.type.ifBlank { null } ?: stringResource(R.string.printer_slot_unknown).takeIf { s.spool == null },
     s.spool?.name?.ifBlank { null }?.takeUnless { PrinterHelp.slotEmpty(s) },
+    stringResource(R.string.slot_sensor_empty).takeIf { s.sensorEmpty },
     stringResource(R.string.spool_load_in_use).takeIf { s.active },
 ).joinToString(DOT)
 

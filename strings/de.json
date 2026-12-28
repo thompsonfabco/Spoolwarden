@@ -1028,6 +1028,7 @@
   "slot_count": "{loaded} von {total} geladen",
   "slot_count_unknown": "{loaded} von {total} geladen, {unknown} unbekannt",
   "slot_in_use": "In Verwendung",
+  "slot_sensor_empty": "Sensor meldet leer",
   "slot_list_label": "AMS-Slots von {name}",
   "slot_load_disabled": "Verfügbar, wenn der Drucker verbunden ist.",
   "slot_waiting": "Warten auf das Laden der Spule",
