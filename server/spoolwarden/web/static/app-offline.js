@@ -16,7 +16,7 @@ async function migrateAlerts() {
     const pad = "=".repeat((4 - (key.length % 4)) % 4), raw = atob((key + pad).replace(/-/g, "+").replace(/_/g, "/"));
     const fresh = await cur.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) });
     await api("printers/push/subscribe", { method: "POST", body: { subscription: fresh.toJSON() } });
-    await api("printers/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+    await api("printers/push/unsubscribe", { method: "POST", body: { subscription: sub.toJSON() } });
     await sub.unsubscribe();
   }
   await old.unregister();
@@ -75,6 +75,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
   document.querySelector(".topbar__tools").prepend(chip);
   let down = false, lanRefused = false, banner = null, timer = 0, probing = false, answered = Date.now(), tick = 0;
   let dbDown = false, dbBanner = null, dbMessage = "", dbReason = "";
+  let dbSince = 0;     // when the database was last told down (performance.now)
   const sentence = () => (lanRefused ? SW.t("common_offline_text") : navigator.onLine === false ? SW.t("shell_banner_no_network") : `${SW.t("shell_banner_offline")} ${SW.t("shell_banner_retrying")}`);
   const reasonOf = (b) => SW.t(b.dataset.needsHub === "reach" ? "shell_hub_cannot_be_reached" : "shell_needs_hub");
 
@@ -93,8 +94,8 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     dbBanner.classList.add("ent-db-banner");
     document.getElementById("main").prepend(dbBanner);
   }
-  function dbUnavailable(msg, reason = "") { if (down) hubUp(); dbDown = true; dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
-  function dbRestored() { if (!dbDown) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
+  function dbUnavailable(msg, reason = "") { if (down) hubUp(); dbDown = true; dbSince = performance.now(); dbReason = reason; paintDbDown(msg); later(); }     // the Hub answered (with its database error): no "offline" banner beside this one
+  function dbRestored(began) { if (!dbDown || began < dbSince) return; dbDown = false; dbMessage = ""; if (dbBanner) dbBanner.remove(); dbBanner = null; if (!down) refreshPlace(); }
   const seen = new MutationObserver(() => marks());
   function marks() {
     seen.disconnect();
@@ -116,6 +117,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
     if (probing) return;
     probing = true;
     const stop = new AbortController(), cut = setTimeout(() => stop.abort(), 8000);
+    const began = performance.now();     // as in api(): this answer does not end a "database down" told after it was asked for
     try {
       const resp = await fetch(BASE + "/api/vendors", { credentials: "same-origin", cache: "no-store", signal: stop.signal });
       if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
@@ -127,7 +129,7 @@ export function initOffline({ getPlace, getTabEnter, pageTitle }) {
         let isLan = false; try { const d = await resp.clone().json(); isLan = !!(d && d.error === "home network only"); } catch {}
         if (isLan) { lanRefused = true; if (!down) hubDown(); else paintOffline(); later(); return; }
       }
-      lanRefused = false; dbRestored(); hubUp();
+      lanRefused = false; dbRestored(began); hubUp();
     } catch { lanRefused = false; if (down) later(); else hubDown(); }
     finally { clearTimeout(cut); probing = false; }
   }

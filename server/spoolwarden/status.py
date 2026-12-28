@@ -13,6 +13,7 @@ import contextvars
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -35,6 +36,10 @@ _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks
 BUILD_UNIT = "filament-kit-build.service"  # the preset build's unit, asked how its last run ended
 LIBRARY_UNIT = "filament-kit-library.service"  # the catalog update's unit, asked the same
 LIBRARY_TIMER = "filament-kit-library.timer"   # its timer: when the next try is
+# uninstall.sh's mark of a full removal under way; its folder is TRUST_DIR of enterprise/store/reverse_export.py
+_REMOVAL_MARK = Path("/etc/spoolwarden-export-trust/database-removed")
+_REMOVAL_MARK_LIMIT = 64 * 1024  # a mark above this is not read
+_ROOT_UID = 0                    # whose mark names a command; tests stand in for root
 # unit -> what systemd said of it, held while one `collect` runs
 _ASKED_UNITS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = contextvars.ContextVar("asked_units", default=None)
 UNITS_KEEP_S = 15.0    # how long the Hub keeps the job units' answer that holds no failed unit
@@ -915,6 +920,28 @@ def _cut_apply_rows() -> Iterator[Row]:
                   group="Hub", key="hub.apply-cut")
 
 
+def _removal_rows() -> Iterator[Row]:
+    """A full removal that was cut off, by the mark it keeps. The command is named only from a mark that is root's
+    own plain file."""
+    try:
+        seen = os.lstat(_REMOVAL_MARK)
+    except OSError:     # no mark
+        return
+    command = ""
+    if stat.S_ISREG(seen.st_mode) and seen.st_uid == _ROOT_UID and seen.st_size <= _REMOVAL_MARK_LIMIT:
+        try:
+            fd = os.open(_REMOVAL_MARK, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as mark:
+                lines = mark.read(_REMOVAL_MARK_LIMIT).decode("utf-8").split("\n")
+            named = [line.removeprefix("finish with: ") for line in lines if line.startswith("finish with: ")]
+            if named and named[-1].isprintable():
+                command = named[-1]
+        except (OSError, UnicodeDecodeError):
+            pass
+    yield Row(FAIL, catalogue_text("check_removal_unfinished", "A full removal of {product} did not finish"),
+              command, group="Hub", key="hub.removal-unfinished")
+
+
 _STOPPED_BY_A_RUN = ("hub.service.", "hub.api", "hub.inventory", "hub.apply-cut")  # rows a run's stops turn red
 _STARTS = tuple(" ".join(words) for words in (("systemctl", "start"), ("systemctl", "restart"),
                                               ("features", "apply"), ("modules", "apply")))    # in a fix that starts services
@@ -948,7 +975,7 @@ def _restoring() -> bool:
 def _busy() -> str:
     """What is stopping and starting the Hub's services just now, as the words to say ("" = nothing is)."""
     from . import cli, updates
-    from .enterprise.store import audit_spool
+    from .enterprise.store import admin_ops, audit_spool
 
     if cli._no_systemd():
         return ""
@@ -958,6 +985,9 @@ def _busy() -> str:
     if updates.install_lock_held():
         return catalogue_text("check_busy_update", "An install, update or setup run is going on. Wait for it to end, "
                               "then look again.")
+    if admin_ops.upgrade_running():
+        return catalogue_text("check_busy_upgrade", "The database is being upgraded. Wait for it to end, then look "
+                              "again.")
     if datastore_status.is_running():
         return catalogue_text("check_busy_move", "The Hub's data is being moved. Wait for it to end, then look again.")
     return ""
@@ -1015,6 +1045,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiting, master_key) -> Iterator[Row]:
     """`rows`, as each part finds it."""
     from . import cli
+    yield from _removal_rows()      # before anything that asks the database
     cfg = cfg if cfg is not None else checks_settings()[0]
     p = config.paths()
     on = modules.enabled(cfg)
@@ -1033,10 +1064,15 @@ def _rows(cfg, client_factory, *, live_key, station_pairing, device_names, waiti
                       group="Hub", key=f"hub.service.{svc}")
             yield _unread(row) if database_ask.short() else row
         if "server" in on:
-            ok, url = cli._api_answers(cfg["port"])
+            answer = cli._api_answers(cfg["port"])
+            ok, url = answer
             api_up = ok
             row = Row(OK if ok else FAIL, f"Spoolwarden API {'answering' if ok else 'not answering'} at {url}",
                       f"sudo journalctl -u {hostlayout.HUB_UNIT.removesuffix('.service')} -n 50", group="Hub", key="hub.api")
+            if getattr(answer, "busy", False):      # it did answer: nothing is wrong with the service
+                row = UnreadRow(FAIL, catalogue_text("ent_db_busy", "Enterprise database is busy. Try again."),
+                                catalogue_text("datastore_app_action_busy", "try again in a moment"),
+                                group="Hub", key="hub.api")
             yield _unread(row) if database_ask.short() else row
 
     yield from _marked(datastore_rows())
@@ -1168,6 +1204,11 @@ def _reads_rows(cfg: dict) -> Iterator[Row]:
                   key="label-reader.reads-today")
 
 
+def _db_fix_key() -> str:
+    """The catalogue key of what to do about a database that does not answer."""
+    return "ent_db_check_unreachable_local_fix" if database_ask.hubs_own_database() else "ent_db_check_unreachable_fix"
+
+
 def waiting_rows() -> Iterator[Row]:
     """The row of a refused new connection, and the one row that says alerts wait; asked for after every row whose
     reading could make them wait."""
@@ -1212,7 +1253,10 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
             yield _refusal_row(denied, "hub.inventory", "Hub")
         else:
             why = "it could not be reached" if re.fullmatch(r"[a-z]+(_[a-z]+)+", str(e)) else e     # not a code word
-            yield Row(FAIL, f"inventory service not answering: {why}", f"sudo systemctl start {NATIVE_UNIT}",
+            fix = f"sudo systemctl start {NATIVE_UNIT}"
+            if database_ask.hubs_own_database() and not database_ask.answers():    # it waits for its database
+                fix = database_ask.START_FIX
+            yield Row(FAIL, f"inventory service not answering: {why}", fix,
                       group="Hub", key="hub.inventory")
     except ValueError as e:     # a config that still names the old backend: the client refuses; the unfinished-update row says why
         refused = str(e)
@@ -1251,6 +1295,8 @@ def inventory_rows(cfg: dict, on: frozenset | set) -> Iterator[Row]:
         elif state.get("port_holder") != "other":
             yield Row(INFO, catalogue_text("check_klipper_port_on", "Klipper compatibility port open to {count} printers and clients", count=str(n)),
                       group="Printers", key="printers.klipper-port")
+    if state is not None and state["on"] and state.get("readers"):
+        yield from _tag_reader_rows(state["readers"], state["printer_edits"])
     pending = inv.printers_pending()
     if pending:
         yield Row(FAIL, catalogue_text("check_klipper_pending", "{count} Klipper printers still report to another address", count=str(len(pending))),
@@ -1287,6 +1333,44 @@ def _unwritten_rows(inv) -> Iterator[Row]:
     yield from station_save_rows()
 
 
+def _tag_reader_rows(readers: dict, edits: bool) -> Iterator[Row]:
+    """D369.3: what the tag readers admitted by address may do (`readers`: `moonraker_takeover.reader_rights`), and a
+    registered printer whose usage reports their limit refuses."""
+    said = []
+    if readers["open"]:
+        said.append(catalogue_text("check_tag_readers_open", "Tag readers at {addresses} may change spools: Tag readers only look up tags is off",
+                                   addresses=", ".join(readers["open"])))
+    if readers["limited"]:
+        said.append(catalogue_text("check_tag_readers_limited", "Tag readers at {addresses} can look up tags and change nothing",
+                                   addresses=", ".join(readers["limited"])))
+    said += [catalogue_text("check_tag_reader_listed", "{address} may change spools, because it is listed as a read-and-write client",
+                            address=address) for address in readers["listed"]]
+    if said:
+        yield Row(INFO, ". ".join(said), group="Printers", key="printers.tag-readers")
+    shared = []
+    for address, names in readers["shared"]:
+        printer = ", ".join(names) or catalogue_text("check_tag_reader_a_printer", "a printer")
+        if edits:
+            shared.append(catalogue_text("check_tag_reader_shared", "The tag reader at {address} shares it with {printer}, so it can report usage and edit spools like the printer; the certificate setup in docs/klipper.md separates them",
+                                         address=address, printer=printer))
+        else:
+            shared.append(catalogue_text("check_tag_reader_shared_usage", "The tag reader at {address} shares it with {printer}, so it can report usage like the printer; the certificate setup in docs/klipper.md separates them",
+                                         address=address, printer=printer))
+    if shared:
+        yield Row(INFO, ". ".join(shared), group="Printers", key="printers.tag-readers-shared")
+    if not readers["limited"]:
+        return
+    from . import moonraker_takeover
+    try:
+        refused = moonraker_takeover.reader_refused(readers["limited"])
+    except Exception:  # noqa: BLE001 - a registry that cannot be read is no row
+        return
+    if refused:
+        yield Row(FAIL, catalogue_text("check_tag_reader_refused", "Usage reports of {printer} are refused: the Hub has not confirmed its address",
+                                       printer=", ".join(refused)),
+                  f"sudo {address_texts.COMMAND} features apply", group="Printers", key="printers.tag-readers-refused")
+
+
 NOT_SENT_KEY = "hub.inventory-not-sent"         # the row of the changes kept before a restore and never sent (D457)
 NOT_SENT_ACTION = "inventory_not_sent_seen"     # the Overview's button for it: POST inventory/not-sent/seen
 
@@ -1302,7 +1386,7 @@ def _why_unknown(exc: Exception) -> tuple[str, str, type[Row]]:
     if not reason:      # not a refusal of the store: whatever it is, the database is not said to be away
         return (type(exc).__name__, "check the database: sudo spoolwarden enterprise db status", Row)
     why, fix = database_ask.say_unread(reason)
-    if reason in ("connect_failed", "no_answer") and not database_ask.answers():
+    if reason in ("connect_failed", "no_answer") and not database_ask.hubs_own_database() and not database_ask.answers():
         fix = catalogue_text("check_not_sent_unknown_fix", "the Hub's database did not answer; look again when it answers")
     return why, fix, UnreadRow
 
@@ -1420,7 +1504,7 @@ def alerts_rows(cfg: dict | None = None, disks: list[dict] | None = None) -> Ite
     elif why == "away":
         from .station.page import say as page_say     # these settings are in the database: no file is at fault
         yield Row(FAIL, page_say("ent_db_unavailable_banner"),
-                  page_say("ent_db_check_unreachable_fix", command="spoolwarden"), group="Hub",
+                  page_say(_db_fix_key(), command="spoolwarden"), group="Hub",
                   key="hub.alerts-settings")
     elif why:
         yield _unread_row("Alert settings", "hub.alerts-settings", "Hub")
@@ -1670,7 +1754,7 @@ def enterprise_db_rows(cfg: dict | None = None, master_key: str | None = None) -
             yield Row(FAIL, fields["message"], fields["action"], group="Hub", key="hub.enterprise-db")
             return
         yield Row(FAIL, say("ent_db_unavailable_banner"),
-                  say("ent_db_check_unreachable_fix", command="spoolwarden"),
+                  say(_db_fix_key(), command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
     for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it

@@ -438,7 +438,7 @@ def test_f051_saml_first_users_pending_login_survives_1000_starts_from_50_client
     assert nonce and req_id
     _flood("/auth/saml/login", {"redirect_uri": "http://127.0.0.1:9998/cb", "code_challenge": _s256("x" * 43)})
     assert enterprise_tab._pop_sso_ui_meta(nonce).get("pkce") is not None     # its PKCE binding is still there
-    assert saml_auth._consume_request_id(req_id, time.time()) is True   # and the ACS would still accept its reply
+    assert saml_auth._consume_request_id(req_id) is True   # and the ACS would still accept its reply
 
 
 def test_f051_one_client_at_its_cap_is_refused_and_evicts_nobody():
@@ -461,9 +461,9 @@ def test_f051_one_client_at_its_cap_is_refused_and_evicts_nobody():
     assert statuses == [302] * cap + [429] * 5                       # refused at the cap, never a 500
     assert ids[cap:] == [ids[cap - 1]] * 5                           # a refused start sets no new request
     now = time.time()
-    assert saml_auth._consume_request_id(other_id, now) is True
-    assert saml_auth._consume_request_id(ids[0], now) is True       # the flooder's own oldest was kept
-    assert saml_auth._consume_request_id(ids[-1], now) is True
+    assert saml_auth._consume_request_id(other_id) is True
+    assert saml_auth._consume_request_id(ids[0]) is True       # the flooder's own oldest was kept
+    assert saml_auth._consume_request_id(ids[-1]) is True
 
 
 def test_f051_a_client_at_its_cap_is_refused_and_no_other_clients_flow_is_evicted(oidc_endpoint):
@@ -477,10 +477,10 @@ def test_f051_a_client_at_its_cap_is_refused_and_no_other_clients_flow_is_evicte
     with pytest.raises(oidc_auth.PendingLimit):                               # client-0 holds its 20: refused
         oidc_auth._store_flow("over", "n", "v", "r", now + 5, "client-0")
     oidc_auth._store_flow("late", "n", "v", "r", now + 5, "client-new")       # a newcomer still gets in
-    assert oidc_auth._pop_flow("late", now) is not None
-    assert oidc_auth._pop_flow("first", now) is not None
-    assert oidc_auth._pop_flow("s0", now) is not None                         # the flooder's own oldest was kept
-    assert oidc_auth._pop_flow("over", now) is None
+    assert oidc_auth._pop_flow("late") is not None
+    assert oidc_auth._pop_flow("first") is not None
+    assert oidc_auth._pop_flow("s0") is not None                         # the flooder's own oldest was kept
+    assert oidc_auth._pop_flow("over") is None
     assert saml_auth.pending_victim([(1.0, "a", "x"), (2.0, "b", "y"), (3.0, "c", "y")], "z") == "b"
     # a tie with the caller: another top holder pays; only a caller that alone holds the most is refused
     assert saml_auth.pending_victim([(1.0, "a", "y"), (2.0, "b", "x"), (3.0, "c", "x"), (4.0, "d", "y")], "y") == "b"
@@ -500,9 +500,9 @@ def test_f051_fifty_flooding_addresses_cannot_stop_a_new_sign_in(flow, oidc_endp
     newcomer = _client("192.168.1.77")
     assert newcomer.get(path, follow_redirects=False).status_code == 302
     if flow == "saml":
-        assert saml_auth._consume_request_id(first_req, time.time()) is True
+        assert saml_auth._consume_request_id(first_req) is True
     else:
-        assert oidc_auth._pop_flow(first_id, time.time()) is not None
+        assert oidc_auth._pop_flow(first_id) is not None
 
 
 def test_f051_an_ipv6_host_counts_once_per_64(pg_role_conn):
@@ -531,7 +531,7 @@ def test_f051_an_ipv6_host_counts_once_per_64(pg_role_conn):
     assert len(in_net) <= pending_cap.MAX_PENDING_PER_NETWORK
     assert in_net and max(in_net.count(o) for o in set(in_net)) <= saml_auth.MAX_PENDING_PER_CLIENT
     assert _client("192.168.1.77").get("/auth/saml/login", follow_redirects=False).status_code == 302
-    assert saml_auth._consume_request_id(first_id, time.time()) is True
+    assert saml_auth._consume_request_id(first_id) is True
 
 
 def test_f051_oidc_first_users_callback_still_succeeds_after_the_flood(oidc_endpoint, monkeypatch):
@@ -543,7 +543,7 @@ def test_f051_oidc_first_users_callback_still_succeeds_after_the_flood(oidc_endp
     _flood("/auth/oidc/login")
 
     def exchange(code, st, cfg, **kw):
-        flow = oidc_auth._pop_flow(st, time.time())      # the real single-use state the IdP reply is checked against
+        flow = oidc_auth._pop_flow(st)      # the real single-use state the IdP reply is checked against
         if flow is None:
             raise oidc_auth.OidcError("invalid or expired OIDC state")
         return {"issuer": "https://idp.example.com", "subject": "sub-1", "username": "first_user", "groups": [],

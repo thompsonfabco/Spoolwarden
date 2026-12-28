@@ -52,6 +52,8 @@
     <string name="prod_status_unavailable">The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.</string>
     <!-- 1=pending 2=admitted 3=uncertain -->
     <string name="prod_drain_counts">Pending: %1$s, Admitted: %2$s, Uncertain: %3$s.</string>
+    <!-- 1=runs -->
+    <string name="prod_drain_runs">Open print runs, assigned plates included: %1$s.</string>
     <string name="prod_drain_end">End drain</string>
     <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
     <string name="prod_drain_end_running">Ending the drain…</string>
@@ -172,6 +174,8 @@
     <string name="prod_sub_none">No unresolved submissions.</string>
     <string name="prod_sub_resolve_title">Resolve submission</string>
     <string name="prod_sub_resolution">Resolution</string>
+    <string name="prod_sub_conflict">This answer cannot be recorded. If the job already has an answer, that one stands. If a print of the job is not settled, open the job, reconcile its print, then record the resolution.</string>
+    <string name="prod_conflict">Nothing was changed: this does not fit what the Hub has recorded now. Reload the page, check the job or the setting and any print still open, then try again.</string>
     <string name="prod_new_order_title">Explicit new order</string>
     <string name="prod_new_order_artifact">Artifact ID</string>
     <string name="prod_new_order_context_hint">Request an explicit admission context before submitting a new order.</string>
@@ -387,6 +391,7 @@
     <string name="guide_inventory">Check that the configured inventory address matches the inventory service. Review its service log for startup or connection errors.</string>
     <string name="guide_fields">Check the selected inventory service and its extra fields. Compare the missing field names shown by this check before changing the schema.</string>
     <string name="guide_storage">Open the storage breakdown for this check. Compare the free space and the directories that account for the most use.</string>
+    <string name="guide_locations">Do the step this check names. Then open Settings, Storage locations, compare the list with your shelves and boxes, and save it again.</string>
     <string name="guide_certificate">Check the Hub clock, certificate expiry and configured host name. Compare them with the address the client uses.</string>
     <string name="guide_reader">Check the reader connection and its last reported status in Devices. Compare the last read time with the last known tag scan.</string>
     <string name="guide_presets">Open Presets and compare the most recent build and sync results. Check which client and target the failure affects.</string>
@@ -513,6 +518,8 @@
     <string name="env_battery_summary">%1$s. Last report: %2$s. Last reported low: %3$s. Detector policy: %4$s.</string>
     <!-- 1=day 2=valid 3=count 4=min 5=max -->
     <string name="env_daily_samples">%1$s UTC: %2$s of %3$d readings valid; observed humidity range %4$s–%5$s%% RH.</string>
+    <!-- 1=day 2=count -->
+    <string name="env_daily_unchecked">%1$s UTC: %2$d readings, none of them checked, so no humidity range is worked out.</string>
     <string name="ops_title">Operations diagnostics and history</string>
     <string name="ops_unknown">Unknown</string>
     <!-- 1=reason -->
@@ -804,6 +811,7 @@
     <!-- 1=hub -->
     <string name="settings_hub_forget_title">Forget %1$s?</string>
     <string name="settings_hub_forget_body">This phone stops using it until you pair again. Drafts stay on this phone.</string>
+    <string name="settings_hub_forget_failed">This phone could not forget the Hub: its storage could not be written. Free some space, then try again.</string>
     <string name="settings_updates_this_app">This app</string>
     <string name="settings_updates_on_hub">On the Hub</string>
     <string name="settings_updates_check">Check for updates</string>
@@ -812,10 +820,20 @@
     <!-- 1=app_version -->
     <string name="settings_updates_unchecked">App %1$s</string>
     <string name="settings_app_security_this_phone">This phone</string>
+    <string name="settings_app_security_on_hub">On the Hub</string>
+    <string name="settings_app_security_hub_names">Other names for the Hub page</string>
+    <string name="settings_app_security_hub_unreachable">The Hub cannot be reached or refuses requests now.</string>
+    <string name="settings_app_security_hub_not_told">The Hub does not tell these settings to this phone. Look on the Hub page.</string>
+    <string name="settings_app_security_hub_unreadable">The Hub\'s answer could not be read.</string>
     <string name="settings_app_security_update_check">Look for app updates by itself</string>
     <string name="settings_app_security_update_check_help">The app checks when it starts, when it reaches the Hub again and once a day; off, it checks only when you tap Check for updates.</string>
     <string name="settings_app_security_update_github">Use GitHub when the Hub can\'t answer</string>
     <string name="settings_app_security_update_github_help">Off: the app gets updates only from your Hub and never contacts GitHub.</string>
+    <string name="settings_app_security_open">Open Security</string>
+    <string name="settings_app_security_moved_check">The fingerprint check is under Security.</string>
+    <string name="settings_app_security_moved_updates">This phone\'s update switches are under Security.</string>
+    <string name="settings_app_security_summary_on">Fingerprint check on</string>
+    <string name="settings_app_security_summary_off">Fingerprint check off</string>
     <string name="settings_licences_line">Spoolwarden is free software under GPL-3.0-or-later. It comes with no warranty.</string>
     <string name="settings_licences_show">Show the GPL-3.0 text</string>
     <string name="settings_licences_hide">Hide the GPL-3.0 text</string>
@@ -1244,9 +1262,17 @@
     <string name="unlock_text_chip">Viewing needs nothing. Every change needs the 8-digit setup code.</string>
     <string name="unlock_text_view">To view this, enter the 8-digit setup code.</string>
     <string name="unlock_title">Enter the setup code</string>
-    <string name="unlock_toast_trusted">Unlocked. This computer is trusted for 90 days.</string>
+    <!-- 1=count -->
+    <plurals name="unlock_toast_trusted">
+        <item quantity="one">Unlocked. This computer is trusted for %1$d day.</item>
+        <item quantity="other">Unlocked. This computer is trusted for %1$d days.</item>
+    </plurals>
     <string name="unlock_toast_unlocked">Unlocked. Changes are allowed in this browser.</string>
-    <string name="unlock_trust">Trust this computer (no code needed here for 90 days)</string>
+    <!-- 1=count -->
+    <plurals name="unlock_trust">
+        <item quantity="one">Trust this computer (no code needed here for %1$d day)</item>
+        <item quantity="other">Trust this computer (no code needed here for %1$d days)</item>
+    </plurals>
     <string name="common_bambu_lab">Bambu Lab</string>
     <!-- 1=count -->
     <string name="common_count_connected">%1$d connected</string>
@@ -1380,7 +1406,11 @@
     <string name="devices_trusted_empty">No computer is trusted.</string>
     <!-- 1=reason -->
     <string name="devices_trusted_error">Could not read the trusted computers. %1$s</string>
-    <string name="devices_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</string>
+    <!-- 1=count -->
+    <plurals name="devices_trusted_explain">
+        <item quantity="one">A trusted browser needs no setup code for %1$d day after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</item>
+        <item quantity="other">A trusted browser needs no setup code for %1$d days after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</item>
+    </plurals>
     <string name="devices_trusted_hub_itself">the Hub itself</string>
     <string name="common_list_locked">The list is shown once the page is unlocked.</string>
     <string name="devices_trusted_off">Trusted computers are off: every change needs the setup code.</string>
@@ -1627,7 +1657,7 @@
     <string name="hub_bad_origin">The Hub refused this change because the page was opened under a different address. Reload the page and try again.</string>
     <string name="hub_settings_busy">Another change is still being saved, so the Hub gave up waiting. Reload the page to see what was saved, then try again.</string>
     <!-- 1=address -->
-    <string name="hub_forbidden_name">Open the Hub page by the Hub\'s own name or address, for example %1$s. Other names can be added in Settings > Network and addresses.</string>
+    <string name="hub_forbidden_name">Open the Hub page by the Hub\'s own name or address, for example %1$s. Other names can be added in Settings > Security.</string>
     <string name="hub_forbidden_network">This Hub page only opens from the home network.</string>
     <string name="hub_nav_switched_off">switched off</string>
     <string name="job_title_unknown">Working</string>
@@ -2326,19 +2356,83 @@
     <string name="settings_security_devices_see">See paired devices</string>
     <string name="settings_security_enterprise">Sign-in, roles, MFA, certificates and audit are set in the Enterprise tab.</string>
     <string name="settings_security_enterprise_open">Open Enterprise</string>
+    <string name="settings_security_at_home">See this at home.</string>
+    <string name="settings_security_governed">Set by Enterprise policy</string>
+    <string name="ent_security_open">Open Settings > Security</string>
     <string name="settings_security_hosts_explain">Other names this page answers to, separated by spaces. The Hub\'s own names and addresses, and a local name that points at this Hub, always work. Empty: only those.</string>
     <string name="settings_security_hosts_label">Names for this page</string>
     <string name="settings_security_lan_explain">Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.</string>
     <string name="settings_security_lan_label">Home network ranges</string>
-    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. It cannot be turned off: without a passphrase no connector can be approved.</string>
+    <string name="settings_security_new_code_confirm">Use this code</string>
+    <string name="settings_security_new_code_current">Current setup code</string>
+    <string name="settings_security_new_code_done">The new setup code is in use. Trusted computers stay trusted.</string>
+    <string name="settings_security_new_code_explain">Replaces the current setup code. Trusted computers stay trusted. If you have forgotten the code, make one at the Hub with sudo spoolwarden setup-code --new.</string>
+    <string name="settings_security_new_code_label">Make a new setup code</string>
+    <string name="settings_security_new_code_lost">The Hub\'s answer was lost. Try the new code first, then the old one.</string>
+    <string name="settings_security_new_code_title">Your new setup code</string>
+    <string name="settings_security_new_code_warn">Write it down. The old code works until you press Use this code.</string>
+    <string name="settings_security_mdns_explain">On, the apps find the Hub by themselves. Off, they no longer do: scan the QR code or type the Hub\'s address. The Hub\'s .local name goes on working.</string>
+    <string name="settings_security_mdns_label">Announce the Hub on the home network</string>
+    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. Needed there unless the passphrase is switched off above.</string>
     <string name="settings_security_passphrase_label">Web passphrase</string>
-    <string name="settings_security_public_changes_explain">Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.</string>
-    <string name="settings_security_public_changes_label">Allow printer changes from the public address</string>
+    <string name="settings_security_private_only_confirm_title">Allow public addresses?</string>
+    <string name="settings_security_private_only_enterprise">Enterprise is on and keeps this on.</string>
+    <string name="settings_security_private_only_explain">On, the Hub exchanges data only with your home network and the AI service. Off, the Hub may send to and receive from any address.</string>
+    <string name="settings_security_private_only_label">Private addresses only</string>
+    <string name="settings_security_private_only_warn">Any address your router lets through can reach the Hub\'s sign-in and pairing. The Hub page and the web app stay limited to the home network ranges.</string>
+    <string name="settings_security_public_changes_explain">Off: the web app at the public address shows printers, alerts and voice but changes none of them. At home it always can.</string>
+    <string name="settings_security_public_changes_label">Allow changes from the public address</string>
+    <string name="settings_security_public_printers_only">On for printers only</string>
+    <string name="settings_security_public_printers_only_explain">Alerts and voice stay off at the public address until you agree. On the Hub page you can allow them too, or turn it off.</string>
+    <string name="settings_security_public_allow_all">Allow alerts and voice too</string>
+    <string name="settings_security_push_confirm_title">Turn on alerts through the internet?</string>
+    <string name="settings_security_push_explain">Sends printer alerts through the browser makers\' push services on the internet. The Hub also needs the push package and permission for the web service to reach them; the user guide gives both steps under Claude connector and phone web app. Saving restarts the web service.</string>
+    <string name="settings_security_push_label">Alerts to phones while the web app is closed</string>
+    <string name="settings_security_device_idle_days_label">Remove devices not used for (days)</string>
+    <string name="settings_security_device_idle_days_explain">A paired phone, computer or Weigh Station that is not used on this many days of the Hub running is removed and must be paired again. 0 is off; otherwise 7 to 730.</string>
+    <string name="settings_security_device_idle_days_warn">Devices not used on that many days are removed and must be paired again. The days are counted from the moment this is turned on, and days the Hub is off do not count. With a shorter number, devices already counted past it are removed within minutes.</string>
+    <string name="settings_security_device_idle_days_confirm_title">Remove devices that are not used?</string>
+    <string name="settings_security_device_idle_days_error">Type 0 (off) or a whole number from 7 to 730.</string>
     <string name="settings_security_reach">Who can reach the Hub</string>
     <string name="settings_security_save">Save security settings</string>
     <string name="settings_security_state_trusted_off">Trusted computers off</string>
     <string name="settings_security_state_trusted_on">Trusted computers on</string>
-    <string name="settings_security_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
+    <string name="settings_security_update_schedule_daily">Every day</string>
+    <string name="settings_security_update_schedule_explain">How often the Hub looks for a new signed release.</string>
+    <string name="settings_security_update_schedule_label">How often to check for updates</string>
+    <string name="settings_security_update_schedule_weekly">Every week</string>
+    <!-- 1=count -->
+    <plurals name="settings_security_trusted_explain">
+        <item quantity="one">A trusted browser needs no setup code for %1$d day after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</item>
+        <item quantity="other">A trusted browser needs no setup code for %1$d days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</item>
+    </plurals>
+    <string name="settings_security_trusted_row_explain">A trusted browser needs no setup code until the set number of days has passed since its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
+    <string name="settings_security_trusted_days_label">Days a computer stays trusted</string>
+    <string name="settings_security_trusted_days_explain">Counted from its last use, 1 to 365. Fewer days count at once; more count from the computer\'s next use.</string>
+    <string name="settings_security_require_code_label">Ask for the setup code</string>
+    <string name="settings_security_require_code_explain">Changes on the Hub page need the setup code. While this is off, anyone who reaches the page from your home network can change this Hub without signing in.</string>
+    <string name="settings_security_require_code_confirm_title">Turn off the setup code?</string>
+    <string name="settings_security_require_code_warn">Anyone who reaches this page from your home network will be able to change settings, printers and backups and see printer addresses without a code. A computer or app given access meanwhile keeps it after you turn the code on again.</string>
+    <string name="settings_security_require_code_warn_open">This Hub can also be reached from beyond your home network: whoever gets there needs no code either.</string>
+    <string name="settings_security_require_code_unused">Not used while the setup code is off</string>
+    <string name="settings_security_require_code_off_done">The setup code is off.</string>
+    <string name="settings_security_require_code_on_done">The setup code is on.</string>
+    <string name="settings_security_require_code_on_note">Whoever used the Hub while the code was off may know it. To make a new one, run: sudo spoolwarden setup-code --new</string>
+    <string name="settings_security_require_code_policy">Set by Enterprise policy</string>
+    <string name="settings_security_code_tries_label">Wrong setup codes before a wait</string>
+    <string name="settings_security_code_tries_explain">How many wrong codes one address may try in 10 minutes: 3 to 20, or 0 for no limit per address. After 30 wrong codes from all addresses together, everybody still waits.</string>
+    <string name="settings_security_code_tries_warn">With 0, one address can go on guessing until 30 wrong codes from all addresses together make everybody wait.</string>
+    <string name="settings_security_code_tries_confirm_title">Remove the limit for one address?</string>
+    <string name="settings_security_passphrase_required_label">Ask for the passphrase to allow a connector</string>
+    <string name="settings_security_passphrase_required_explain">On: allowing a connector on the sign-in page takes the web passphrase. Off: the Allow button is enough.</string>
+    <string name="settings_security_passphrase_required_warn">Without it, anyone on your home network can allow a connector, also by opening a link someone sent. A connector can read and change your spool inventory and slicer presets.</string>
+    <string name="settings_security_passphrase_required_confirm_title">Stop asking for the passphrase?</string>
+    <string name="settings_security_login_tries_label">Wrong passphrases before a wait</string>
+    <string name="settings_security_login_tries_explain">How many wrong passphrases the sign-in page takes in 10 minutes, from all addresses together: 1 to 20, or 0 for no limit.</string>
+    <string name="settings_security_login_tries_warn">With 0, the passphrase can be guessed without any wait, and refused administrator sign-ins on that page are not limited there either. The Hub\'s own account lockout still applies to administrators.</string>
+    <string name="settings_security_login_tries_confirm_title">Remove the limit on wrong passphrases?</string>
+    <string name="settings_security_connector_days_label">Days a connector stays allowed without use</string>
+    <string name="settings_security_connector_days_explain">1 to 365 days without use, then it has to be allowed again. Fewer days count at once; more count from the connector\'s next renewal.</string>
     <string name="settings_security_trusted_label">Trusted computers</string>
     <string name="settings_security_trusted_see">See trusted computers</string>
     <string name="settings_security_trusted_unknown">Could not read whether trusted computers are on.</string>
@@ -2353,15 +2447,9 @@
     <string name="settings_local_remove_body">It leaves this machine, and Label Reader: On this Hub is switched off. Its settings are kept.</string>
     <string name="settings_local_remove_title">Remove the local label reader?</string>
     <string name="settings_network_certificate">Get the certificate</string>
-    <string name="settings_network_changes">Allow printer changes from the public address</string>
-    <string name="settings_network_changes_hint">Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.</string>
-    <string name="settings_network_desc">How the Hub is reached from the web, by the Weigh Station, and by name.</string>
+    <string name="settings_network_desc">How the Hub is reached from the web and by the Weigh Station.</string>
     <string name="settings_network_firewall">Show the firewall rules</string>
-    <string name="settings_network_hosts">Names for this page</string>
-    <string name="settings_network_hosts_hint">Separate them with spaces. The Hub\'s own names and addresses always work, and so does a local name from your network (one word, .local, .lan, .home.arpa or your network\'s own domain) that points at this Hub. Add any other name here.</string>
     <string name="settings_network_hosts_placeholder">hub.example</string>
-    <string name="settings_network_lan">Local network ranges</string>
-    <string name="settings_network_lan_hint">CIDR ranges treated as local home access, separated by spaces.</string>
     <string name="settings_network_lan_placeholder">192.168.0.0/16 10.0.0.0/8</string>
     <string name="settings_network_public">Public address</string>
     <string name="settings_network_public_hint">The https address of the web app and Claude\'s connector.</string>
@@ -2375,14 +2463,10 @@
     <string name="settings_network_station_hint">Where this Hub reads a Weigh Station on another computer. Leave empty for none.</string>
     <string name="settings_network_station_placeholder">http://station.local:5003</string>
     <string name="settings_passphrase_again">New passphrase again</string>
-    <string name="settings_passphrase_desc">Approves Claude\'s connector on the web access sign-in page.</string>
-    <string name="settings_passphrase_done">Passphrase set.</string>
     <string name="settings_passphrase_new">New passphrase</string>
     <!-- 1=count -->
     <string name="settings_passphrase_new_error">Use at least 12 characters. This one has %1$d.</string>
     <string name="settings_passphrase_new_hint">At least 12 characters.</string>
-    <string name="settings_passphrase_replace">Replace passphrase</string>
-    <string name="settings_passphrase_set">Set passphrase</string>
     <string name="settings_passphrase_web_off">Web access is switched off; the passphrase is used once it is on.</string>
     <!-- 1=reason -->
     <string name="settings_read_error">Could not read the settings. %1$s</string>
@@ -2983,8 +3067,6 @@
     <!-- 1=left -->
     <string name="printer_slot_left">%1$s g left</string>
     <string name="printer_stopped_line">Stopped.</string>
-    <!-- 1=name 2=current 3=target -->
-    <string name="printer_temperature">%1$s %2$s / %3$s °C</string>
     <!-- 1=hours 2=minutes -->
     <string name="printer_time_hours">%1$s h %2$s min</string>
     <!-- 1=minutes -->
@@ -3054,6 +3136,7 @@
     <string name="printer_set_not_pinned">Not pinned</string>
     <string name="printer_set_readonly">Read-only here: printer changes from the public address are off. Open this page on the home address to add, change or forget a printer, or allow them on the Hub page under Settings.</string>
     <string name="settings_alerts_blocked">Notifications are blocked for this site. Allow them in the phone\'s settings.</string>
+    <string name="settings_alerts_forgotten">The Hub no longer knows this browser\'s notifications. Switch them on again.</string>
     <string name="settings_alerts_default_title">Printer</string>
     <string name="settings_alerts_on">On: this phone gets alerts.</string>
     <string name="settings_alerts_sent">Sent.</string>
@@ -3102,7 +3185,7 @@
     <!-- 1=name -->
     <string name="signin_heading">Allow %1$s?</string>
     <string name="signin_hide">Hide passphrase</string>
-    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
+    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Security, Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
     <string name="signin_outside">Sign-in is only available from the home network.</string>
     <string name="signin_passphrase">Passphrase</string>
     <string name="signin_show">Show passphrase</string>
@@ -3116,6 +3199,7 @@
     <string name="signin_admin_code">Authenticator code (if the account has one)</string>
     <string name="signin_admin_code_needed">Enter the code from the administrator\'s authenticator app.</string>
     <string name="signin_admin_wrong">The Hub did not accept that administrator sign-in.</string>
+    <string name="hub_admin_ip_denied">This computer\'s address is not on the Hub\'s admin allow-list. Use a computer on the list, or clear the list on the Hub: sudo spoolwarden enterprise clear-allowlist</string>
     <string name="signin_admin_ip_denied">This administrator may not sign in from this computer\'s address (the Hub\'s admin allow-list).</string>
     <string name="signin_admin_not_admin">Only an administrator of this Hub may allow this.</string>
     <string name="signin_admin_unreachable">The Hub did not answer. Try again in a moment.</string>
@@ -3606,6 +3690,7 @@
     <string name="presets_wait_orca_off">Slicer Sync found no Bambu Studio on its PC, and Orca Slicer presets are off on this Hub. For Bambu Lab printers, run on the Hub: sudo spoolwarden config set presets_orca on. For other printers, list them in a file and run: sudo spoolwarden config set slicer_printers --file printers.json (the user guide shows the file). Slicer Sync then sends Orca Slicer\'s presets at its next run</string>
     <string name="presets_wait_orca">Slicer Sync found no Bambu Studio on its PC. Waiting for it to send Orca Slicer\'s presets</string>
     <string name="presets_slot_needs_studio">Slicer Sync found no Bambu Studio on its PC, so there is no preset to set a Bambu AMS slot with. Install Bambu Studio on that PC, or open it once if it is installed, and let Slicer Sync run.</string>
+    <string name="presets_wait_pc">No Bambu Studio presets yet. Set up Slicer Sync on your PC; it sends them at its first run</string>
     <string name="presets_wait_sync">Slicer Sync has not sent all its presets yet. Waiting for its next run; if this stays, see the Slicer Sync log on that PC</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
@@ -5344,6 +5429,29 @@
     <string name="settings_rule_pending">Pending</string>
     <string name="settings_rule_claimed">Claimed</string>
     <string name="settings_rule_denied">Denied</string>
+    <string name="settings_rule_reason_rule_changed">The rule was changed, switched off or removed.</string>
+    <string name="settings_rule_reason_event_gone">The event behind it was changed or is no longer kept.</string>
+    <string name="settings_rule_reason_too_old">The event was too old to act on.</string>
+    <string name="settings_rule_reason_not_allowed">The action was not allowed.</string>
+    <string name="settings_rule_reason_owner_missing">The rule\'s action or trigger is no longer there.</string>
+    <string name="settings_rule_reason_restored">It was still waiting when a backup was restored.</string>
+    <string name="settings_rule_reason_failed">Not finished. The action may have run and is not run again.</string>
+    <string name="settings_rule_reason_too_many">The limit of rule alerts for one hour was reached. Further alerts are not sent.</string>
+    <string name="settings_rule_reason_uncertain">No clear answer: the alert may have been sent. It is not sent again.</string>
+    <string name="settings_rule_discard">Discard</string>
+    <string name="settings_rule_discard_title">Discard this entry?</string>
+    <!-- 1=event 2=rule -->
+    <string name="settings_rule_discard_ask_claimed">Event %1$s, rule %2$s: the action may already have run. Discarding removes the entry only; it does not undo the action and does not run it again.</string>
+    <!-- 1=event 2=rule -->
+    <string name="settings_rule_discard_ask_denied">Event %1$s, rule %2$s: the action was denied and did not run. Discarding removes the entry; the action is not run.</string>
+    <string name="settings_rule_discard_waiting">This entry is still waiting to run and cannot be discarded.</string>
+    <string name="settings_rule_discard_running">The action may still be running, try again later.</string>
+    <string name="settings_rule_discard_busy">The rule queue is in use, try again later.</string>
+    <string name="settings_rule_discard_unrecorded">The entry stays: discarding it could not be recorded.</string>
+    <string name="cli_rule_discard_missing">There is no such entry in the rule queue.</string>
+    <string name="cli_rule_discard_file">On this Hub only the setup page can discard an entry: Settings > Alerts > Inspect rule queue.</string>
+    <!-- 1=event 2=rule -->
+    <string name="cli_rule_discarded">Discarded the entry for event %1$s, rule %2$s.</string>
     <string name="settings_alerts_recent">Recent alerts</string>
     <string name="settings_alerts_phone_hint">Android shows a small permanent notification while Spoolwarden watches the Hub.</string>
     <string name="alerts_watching_title">Watching the Hub for alerts</string>
@@ -6112,6 +6220,8 @@
     <string name="event_title_device_removed">Device removed: %1$s</string>
     <!-- 1=name -->
     <string name="event_text_device_removed">%1$s was removed.</string>
+    <!-- 1=name 2=days -->
+    <string name="event_text_device_removed_idle">%1$s was removed: not used for %2$s days.</string>
     <!-- 1=group -->
     <string name="event_title_settings_changed">Settings changed (%1$s)</string>
     <!-- 1=names -->
@@ -6552,7 +6662,7 @@
     <string name="station_voice_set_on_hub">Speaking and volume are set on the Hub.</string>
     <string name="voice_apps_readonly">Change the voice on the Hub page.</string>
     <string name="voice_busy">The Weigh Station is in use. Try again when it is idle.</string>
-    <string name="voice_change_at_home">Change this at home.</string>
+    <string name="public_changes_off">Changes from the public address are off. You can allow them on the Hub page, under Security.</string>
     <string name="voice_no_answer">The Weigh Station did not answer.</string>
     <string name="voice_no_station">This Hub has no Weigh Station.</string>
     <string name="voice_not_saved">The voice settings could not be saved.</string>
@@ -7210,7 +7320,7 @@
     <string name="voice_test_no_answer">The Weigh Station did not answer.</string>
     <string name="voice_test_busy">The Weigh Station is in use. Try again when it is idle.</string>
     <string name="voice_test_off">Speaking is switched off.</string>
-    <string name="voice_at_home">Change this at home.</string>
+    <string name="public_changes_printers_only">On for printers only. Alerts and voice cannot be changed here until you allow them on the Hub page, under Security.</string>
     <string name="topbar_hub_page">Hub page</string>
     <string name="hub_screen_title">Hub</string>
     <string name="hub_only_at_home">Only at home.</string>
@@ -7404,6 +7514,8 @@
     <string name="hook_help">Each delivery includes its ID, event kind, event ID and timestamp. Verify the HMAC-SHA256 signature over the exact request body. Use the idempotency key to recognize retries.</string>
     <!-- 1=key -->
     <string name="hook_key">Save this signing key now: %1$s</string>
+    <!-- 1=unit -->
+    <string name="hook_blocked">This Hub\'s network block refuses this address, so nothing reaches it. To open it, on the Hub run sudo systemctl edit %1$s, add the lines [Service] and IPAddressAllow=any, save, and run sudo systemctl restart %1$s.</string>
     <string name="hook_disable">Disable subscription</string>
     <string name="hook_disabled">Subscription disabled</string>
     <string name="hook_save">Save subscription and generate signing key</string>
@@ -7513,6 +7625,9 @@
     <string name="adv_swap">Allow manual spool swaps</string>
     <string name="adv_rank">Find compatible spools</string>
     <string name="adv_stock">Advisory physical stock. Job commitments are unavailable.</string>
+    <string name="adv_stock_net">Stock without the filament reserved for print jobs.</string>
+    <!-- 1=grams -->
+    <string name="adv_reserved">%1$s g reserved for print jobs</string>
     <string name="adv_order">Ranked by exact product, opened-spool preference, earliest known expiry and age, preferred location, usable mass, then spool ID.</string>
     <!-- 1=expiry 2=age -->
     <string name="adv_dates">Expiry %1$s · Age reference %2$s</string>
@@ -7553,6 +7668,8 @@
     <string name="passport_delta">Weight change: %1$s g</string>
     <!-- 1=earliest -->
     <string name="passport_coverage">Earliest linked record: %1$s. Earlier history may be missing.</string>
+    <!-- 1=earliest -->
+    <string name="passport_coverage_complete">Records start when this spool was added: %1$s.</string>
     <string name="passport_unbound">Some older records have no inventory source and cannot be linked to this spool.</string>
     <string name="draft_defaults_invalid">Enter a positive net weight, a whole spool count and up to 100 characters for material.</string>
     <string name="draft_defaults_title">Defaults for new spools on this browser</string>
@@ -7603,6 +7720,12 @@
     <string name="alerts_type_humidity">High humidity</string>
     <string name="alerts_type_setup_code">Setup code used in place of a sign-in</string>
     <string name="alerts_type_admin_login_lost">No administrator can sign in any more</string>
+    <string name="alerts_type_rule">Alerts from your rules</string>
+    <!-- 1=rule 2=event -->
+    <string name="alert_text_rule">Rule %1$s, set off by event %2$s.</string>
+    <!-- 1=rule 2=event 3=subject -->
+    <string name="alert_text_rule_about">Rule %1$s, set off by event %2$s: %3$s.</string>
+    <string name="alert_text_rule_held">Further rule alerts are not sent for up to an hour.</string>
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>
@@ -7876,6 +7999,10 @@
     <!-- 1=reason -->
     <string name="ent_act_csv_failed">Could not export CSV: %1$s</string>
     <string name="ent_signin_mfa_required">Multi-factor authentication code required.</string>
+    <string name="ent_password_first">Change your password before you go on. The rest of the Hub opens after that.</string>
+    <string name="ent_invalid_enrol_code">That enrollment code is wrong, already used or expired. Ask an administrator for a new one.</string>
+    <string name="ent_enrol_code_required">This needs an enrollment code from an administrator.</string>
+    <string name="ent_invalid_mfa_code">That code is wrong or has expired. Enter the current one.</string>
     <string name="ent_enrol_first">Set up a second sign-in factor before you go on. The rest of the Hub opens after that.</string>
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
     <string name="ent_signin_second_step_required">This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page.</string>
@@ -7947,6 +8074,7 @@
     <string name="ent_mfa_disabled">MFA disabled.</string>
     <string name="ent_mfa_idp_handled">MFA: handled by your identity provider</string>
     <string name="ent_mfa_enrol_code">Enrollment code (from an administrator)</string>
+    <string name="ent_mfa_enrol_code_again">This step needs a one-time code from an administrator.</string>
     <string name="ent_mfa_enrol_code_text">A first enrollment needs a one-time code from an administrator.</string>
     <string name="ent_mfa_current_code_text">Enter a code from your authenticator app to enroll again.</string>
     <string name="ent_my_pw_title">Change Password</string>
@@ -8048,6 +8176,7 @@
     <!-- 1=since -->
     <string name="ent_db_check_unreachable">Enterprise database unreachable since %1$s</string>
     <string name="ent_db_check_unreachable_fix">Check the database service: sudo spoolwarden enterprise db status</string>
+    <string name="ent_db_check_unreachable_local_fix">Start the database: sudo spoolwarden enterprise db start</string>
     <string name="ent_db_check_unreachable_remote_fix">Check the database service: sudo spoolwarden enterprise db status. If the server\'s CA certificate was changed: sudo spoolwarden features apply</string>
     <!-- 1=actual 2=required -->
     <string name="ent_db_check_schema_old">Enterprise database schema (%1$s) is older than this Hub requires (%2$s)</string>
@@ -8134,6 +8263,7 @@
     <string name="ent_db_check_bloat">Enterprise database has %1$s%% dead tuples</string>
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
+    <string name="ent_db_recovery_hint">Emergency access requires a root terminal on the Hub. At its keyboard or over SSH, run sudo spoolwarden datastore verify. Once the database is available, recover access with sudo spoolwarden enterprise reset-password &lt;username> or, if no administrator exists, sudo spoolwarden enterprise create-admin &lt;username>.</string>
     <string name="ent_db_busy">Enterprise database is busy. Try again.</string>
     <string name="ent_web_unit_right_missing">Set the web unit\'s role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web</string>
     <string name="inventory_maintenance">The inventory is being maintained. Try again in a minute.</string>
@@ -8510,6 +8640,19 @@
     <string name="check_klipper_port_unconfirmed_fix">check the Hub system log; to see what uses the port: sudo ss -ltnp \'sport = :%1$s\'; then run: sudo spoolwarden features apply</string>
     <!-- 1=count -->
     <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers and clients</string>
+    <!-- 1=addresses -->
+    <string name="check_tag_readers_limited">Tag readers at %1$s can look up tags and change nothing</string>
+    <!-- 1=address -->
+    <string name="check_tag_reader_listed">%1$s may change spools, because it is listed as a read-and-write client</string>
+    <!-- 1=addresses -->
+    <string name="check_tag_readers_open">Tag readers at %1$s may change spools: Tag readers only look up tags is off</string>
+    <!-- 1=address 2=printer -->
+    <string name="check_tag_reader_shared">The tag reader at %1$s shares it with %2$s, so it can report usage and edit spools like the printer; the certificate setup in docs/klipper.md separates them</string>
+    <!-- 1=address 2=printer -->
+    <string name="check_tag_reader_shared_usage">The tag reader at %1$s shares it with %2$s, so it can report usage like the printer; the certificate setup in docs/klipper.md separates them</string>
+    <string name="check_tag_reader_a_printer">a printer</string>
+    <!-- 1=printer -->
+    <string name="check_tag_reader_refused">Usage reports of %1$s are refused: the Hub has not confirmed its address</string>
     <!-- 1=count -->
     <string name="check_klipper_pending">%1$d Klipper printers still report to another address</string>
     <!-- 1=count -->
@@ -8529,6 +8672,7 @@
     <string name="check_apply_cut_fix">finish it: sudo spoolwarden features apply</string>
     <string name="check_busy_restore">A restore is running on this Hub. Wait for it to end, then look again.</string>
     <string name="check_busy_update">An install, update or setup run is going on. Wait for it to end, then look again.</string>
+    <string name="check_busy_upgrade">The database is being upgraded. Wait for it to end, then look again.</string>
     <string name="check_busy_move">The Hub\'s data is being moved. Wait for it to end, then look again.</string>
     <!-- 1=service -->
     <string name="check_busy_service">service %1$s is stopped for now</string>
@@ -8566,6 +8710,7 @@
     <string name="check_damaged_records_slot_map">for a slot map, mapping that printer\'s slots again in the Hub is enough. Otherwise %1$s</string>
     <!-- 1=path 2=fix -->
     <string name="check_damaged_records_unfinished">a write to %1$s was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself at its next save: open the Hub\'s page or try again in a moment, and restore that file from a backup only if this stays. Otherwise %2$s</string>
+    <string name="check_removal_unfinished">A full removal of Spoolwarden did not finish</string>
     <!-- 1=reason -->
     <string name="check_damaged_unread">Damaged records could not be looked for (%1$s)</string>
     <!-- 1=reason -->
@@ -8713,6 +8858,10 @@
     <string name="inv_klipper_disable">Turn off</string>
     <string name="inv_klipper_write">Set it on the printer for me</string>
     <string name="inv_klipper_edits">Allow spool edits from printer web pages</string>
+    <string name="inv_klipper_reader_only">Tag readers only look up tags</string>
+    <string name="inv_klipper_reader_only_help">A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.</string>
+    <string name="inv_klipper_readers_only">Tag readers only look up tags: on.</string>
+    <string name="inv_klipper_readers_open">Tag readers only look up tags: off. They may change spools.</string>
     <string name="inv_klipper_started">The change is running.</string>
     <string name="inv_fields_title">Field definitions</string>
     <string name="inv_fields_key">Key</string>
@@ -8928,6 +9077,7 @@
     <string name="datastore_status_action_restore_pending">finish the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>
     <string name="datastore_status_action_write_unavailable">the database takes no writes: make it writable (a standby or a read-only setting)</string>
     <string name="datastore_status_action_database_unreachable">check the database connection and run `sudo spoolwarden datastore verify`</string>
+    <string name="datastore_status_action_database_unreachable_local">run `sudo spoolwarden enterprise db start`</string>
     <string name="datastore_status_action_database_binding_mismatch">run `sudo spoolwarden datastore verify` and follow what it says</string>
     <string name="datastore_status_action_listener_pending">wait a few seconds for the printer listener to restart with the new settings; if it stays pending, run `sudo spoolwarden modules apply`</string>
     <!-- 1=unit -->

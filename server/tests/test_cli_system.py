@@ -67,7 +67,7 @@ def test_config_show_prints_every_group_in_the_menus_order_and_secrets_as_set_or
     rc, out, _ = run(capsys, ["config", "show"])
     assert rc == 0
     heads = ["Appearance", "General", "Storage locations", "Label Reader", "Backups and restore",
-             "Network and addresses", "Web passphrase"]       # the Catalog has no item to show
+             "Network and addresses", "Security"]       # the Catalog has no item to show
     at = [out.index(f"\n{h}\n") if h != heads[0] else out.index(h) for h in heads]
     assert at == sorted(at)
     assert re.search(r"^  Theme for new devices +Console$", out, re.M)
@@ -200,8 +200,8 @@ def test_config_set_a_choice_by_its_word_and_a_bool_by_on_or_off(capsys):
     assert run(capsys, ["config", "set", "appearance.theme", "Workbench"])[0] == 0
     assert config.load()["appearance"]["theme"] == "workbench"
     modules_on("spoolman", "server", "web")
-    assert run(capsys, ["config", "set", "web.printer_changes", "on"])[:2] == (
-        0, "Saved: Allow printer changes from the public address is on.\n")
+    assert run(capsys, ["config", "set", "web.public_changes", "on"])[:2] == (
+        0, "Saved: Allow changes from the public address is on.\n")
     assert config.load()["web"]["printer_changes"] is True
 
 
@@ -769,7 +769,7 @@ def test_config_show_json_is_the_hubs_general_values(capsys):
     hub = general_tab._view()["values"]
     assert hub["appearance.theme"] == "console" and got == {**got, **hub}
     for key in ("model", "reads_per_day", "intake.reader", "local_intake.url", "local_intake.tier", "station.tts",
-                "web.printer_changes"):
+                "web.printer_changes", "web.public_changes"):
         assert key in got, key
     assert got["intake.history_keep"] is None and "backup.keep_days" in got
 

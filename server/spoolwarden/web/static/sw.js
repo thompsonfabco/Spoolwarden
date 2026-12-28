@@ -9,7 +9,7 @@ const SHELL = [BASE, BASE + "/", ...[
   "app.css", "app.js",
   "app-add-card.js", "app-add-helpers.js", "app-add.js", "app-alerts.js", "app-core.js",
   "app-hub.js", "app-inventory-clients.js", "app-inventory.js", "app-offline.js", "app-presets.js", "app-recent-corr.js", "app-recent-helpers.js",
-  "app-recent.js", "app-settings-groups.js", "app-spools-sheet.js", "app-spools.js",
+  "app-recent.js", "app-security.js", "app-settings-groups.js", "app-spools-sheet.js", "app-spools.js",
   "printers.js", "printers-add.js", "printers-helpers.js", "printers-live.js",
   "printers-mapping.js", "printers-slots.js", "printers-usage.js",
   "icon.png", "icon-512.png", "manifest-light.webmanifest", "manifest-dark.webmanifest",

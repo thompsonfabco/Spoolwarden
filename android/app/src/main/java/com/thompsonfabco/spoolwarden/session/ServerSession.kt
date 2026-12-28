@@ -47,7 +47,10 @@ sealed interface Connection {
  * Exactly one pinned client is built per stored fingerprint ([clientFor]) and rebuilt only when the fingerprint
  * changes; [api] is one [Api] over it (its client adds [SessionWatcher] in front, sharing the pinned client's pool).
  * The base URL is the first reachable endpoint ([Endpoints.firstReachable], then [discover]), cached, persisted
- * (winner first) through [save], and re-resolved whenever a call cannot reach the server.
+ * (winner first), and re-resolved whenever a call cannot reach the server.
+ *
+ * Every write goes through [changeStored]: it changes the stored pairing only while that is still the one the write is
+ * about, so nothing that arrives late brings a forgotten Hub back or overwrites a newer pairing.
  */
 class ServerSession(
     private val scope: CoroutineScope,
@@ -60,6 +63,8 @@ class ServerSession(
     private val localNetworkGranted: () -> Boolean = { true },
     private val trustWaitMs: Long = TRUST_WAIT_MS,
     private val now: () -> Long = System::currentTimeMillis, // the clock, epoch millis
+    /** The store's own check-and-change (`Settings.changeServer`); null: the config seen here is checked, then [save]d. */
+    private val change: (suspend ((ServerConfig) -> Boolean, (ServerConfig) -> ServerConfig) -> Boolean)? = null,
 ) {
     private val _config = MutableStateFlow<ServerConfig?>(null)
     val config: StateFlow<ServerConfig?> = _config.asStateFlow()
@@ -171,7 +176,7 @@ class ServerSession(
         revokedToken = sent
         val cfg = _config.value ?: return
         if (cfg.token != sent) return
-        save(cfg.copy(token = ""))
+        changeStored({ it.samePinAs(cfg) && it.token == sent }) { it.copy(token = "") }
     }
 
     /**
@@ -191,7 +196,7 @@ class ServerSession(
         if (token.isBlank()) return
         revokedToken = null
         _sessionExpired.value = false
-        save(cfg.copy(token = token))
+        changeStored({ it.samePinAs(cfg) }) { it.copy(token = token) }
         router.clear()
     }
 
@@ -205,7 +210,8 @@ class ServerSession(
     suspend fun trustCertificate(expected: String, actual: String): Boolean {
         val cfg = _config.value
         if (cfg == null || !cfg.canTrust(expected) || cfg.token == revokedToken) return false
-        save(cfg.copy(fingerprint = actual))
+        val pinned = changeStored({ it.canTrust(expected) && it.token != revokedToken }) { it.copy(fingerprint = actual) }
+        if (!pinned) return false
         val updated = withTimeoutOrNull(trustWaitMs) {
             _config.first { !it?.fingerprint.equals(expected, ignoreCase = true) }
         }
@@ -218,6 +224,16 @@ class ServerSession(
         }
         return false
     }
+
+    /** Stores [edit] of the pairing while it still [matches]; false when nothing was changed. */
+    private suspend fun changeStored(matches: (ServerConfig) -> Boolean, edit: (ServerConfig) -> ServerConfig): Boolean {
+        change?.let { return it(matches, edit) }
+        val cfg = _config.value?.takeIf(matches) ?: return false
+        save(edit(cfg))
+        return true
+    }
+
+    private fun ServerConfig.samePinAs(other: ServerConfig): Boolean = fingerprint.equals(other.fingerprint, ignoreCase = true)
 
     private fun apply(cfg: ServerConfig?) {
         var changed = false
@@ -275,7 +291,10 @@ class ServerSession(
             _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving, eps.stopped, eps.busy)
             val cfg = _config.value
             if (cfg != null && endpoints === eps && cfg.endpoints != eps.hosts) {
-                save(cfg.copy(endpoints = eps.hosts, token = if (cfg.token == revokedToken && !_sessionExpired.value) "" else cfg.token))
+                // the same token, or blank because that token was rejected meanwhile
+                changeStored({ it.samePinAs(cfg) && (it.token == cfg.token || (it.token.isEmpty() && cfg.token == revokedToken)) }) {
+                    it.copy(endpoints = eps.hosts, token = if (it.token == revokedToken && !_sessionExpired.value) "" else it.token)
+                }
             }
         } catch (e: CancellationException) {
             throw e

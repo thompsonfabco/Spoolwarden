@@ -209,6 +209,7 @@ def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict, imp
 
 def routes(page) -> list[tuple]:
     from ..setup_page import NEED_CODE, Refused
+    from .spools_tab import inventory_refusal
 
     g = page.guard
     w = lambda fn: page.guard(fn, write=True)  # noqa: E731
@@ -264,6 +265,9 @@ def routes(page) -> list[tuple]:
         except LookupError as e:
             raise Refused(404, str(e) or say("hub_no_such_event")) from None
         except InventoryError as e:
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
             if e.unsure:        # the change may be stored (D706)
                 raise Refused(500, say("ent_db_unconfirmed"), code=UNCONFIRMED_CODE) from None
             raise Refused(502, say("hub_undo_spoolman_down")) from None
@@ -376,10 +380,16 @@ def routes(page) -> list[tuple]:
         except ValueError as e:
             raise Refused(400, str(e)) from None
         except AddFailed as e:                  # some spools exist already: say which, so nobody imports them twice
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
             raise Refused(502, e.shown, code="inventory_error", partial_spool_ids=e.partial.spool_ids) from None
         except ProfileError as e:
             raise Refused(e.status, e.message, code=e.code, **e.extra) from None
         except InventoryError as e:             # the inventory's own refusal or silence (Spoolman or the built-in one)
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
             raise Refused(503 if e.status is None else 404 if e.status == 404 else 502, e.said or str(e),
                           code="inventory_unreachable" if e.status is None else "inventory_error") from None
         if not dry_run:
@@ -422,7 +432,7 @@ def routes(page) -> list[tuple]:
             return await _serve_report(request, "")
         credentials = {"code": request.headers.get("x-setup-code", "")}
         token = page._trusted_token(request, credentials)
-        if not credentials["code"].strip():
+        if not credentials["code"].strip() and await page._code_asked():
             raise Refused(403, NEED_CODE, field="code")
         resp = await _serve_report(request, credentials["code"])
         if token:

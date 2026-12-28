@@ -108,6 +108,29 @@ def test_enterprise_web_unit_keeps_nothing_and_says_when_the_hub_is_away(tmp_pat
     assert not (tmp_path / "web").exists()                # no file, no folder
 
 
+def test_a_hub_not_yet_updated_is_asked_by_address_after_the_auth_is_checked_here(monkeypatch):
+    monkeypatch.setattr(dm, "read_mode", lambda path=None: dm.ModeState(dm.ENTERPRISE_PG))
+    held = {sub("a")["endpoint"]: {"info": sub("a")}}  # what the old Hub keeps
+    removed: list = []  # the address lists it was asked to remove
+
+    class OldKit:
+        def post(self, path, body):
+            if path == push.HUB_PATHS["subs"]:
+                return {"subs": held}
+            if "endpoints" not in body:
+                raise SlotError("endpoints must be a list", code="invalid", http=400)
+            removed.append(body["endpoints"])
+            return {"ok": True}
+
+    store = push.HubStore(OldKit())
+    monkeypatch.setattr(store, "_guard", lambda: None)
+    store.unsubscribe(sub("a", {"p256dh": "other", "auth": "not-a1"}))
+    store.unsubscribe(sub("b"))
+    assert removed == []
+    store.unsubscribe(sub("a"))
+    assert removed == [[sub("a")["endpoint"]]]
+
+
 def test_routes_are_the_web_units_alone():
     paths = {p for _, p in middleware.PUSH_WEB_ROUTES}
     assert paths == {s.path for s in routes_push.ROUTES} == set(push.HUB_PATHS.values())
@@ -173,7 +196,7 @@ def test_a_phone_reaches_only_its_own_subscription(moved_pg, monkeypatch):
     assert c.post(push.HUB_PATHS["add"], json={"subscription": sub("b", {"p256dh": "k2", "auth": "a2"}),
                                                **page}).status_code == 200
     wrong = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("b"), "updates": {}, **page})  # a's keys
-    assert wrong.status_code == 400 and wrong.json()["error"] == "invalid"
+    assert wrong.status_code == 400 and wrong.json()["error"] == "unknown_subscription"
     mine = c.post(push.HUB_PATHS["preferences"], json={"subscription": sub("a"), "updates": {}, **page})
     assert mine.status_code == 200 and set(mine.json()) == {"schedule", "conditions"}
     assert c.post(push.HUB_PATHS["remove"], json={"endpoints": [sub("a")["endpoint"]], **page}).status_code == 200
@@ -189,10 +212,27 @@ def test_cap_and_key_rotation_as_in_the_file(moved_pg):
         hub.add(sub("eleven"))
     hub.add(sub("0"))                                     # the same phone again is not a new one
     hub.preferences(sub("0"), {"schedule": {}})
-    hub.add(sub("0", {"p256dh": "new", "auth": "new"}))    # rotated keys: fresh preferences
+    with pytest.raises(ValueError, match="unavailable"):
+        hub.add(sub("0", {"p256dh": "new", "auth": "new"}))    # another auth: not that browser
+    assert _hub().subs()[sub("0")["endpoint"]]["info"] == sub("0")
+    hub.add(sub("0", {"p256dh": "new", "auth": KEYS["auth"]}))    # a rotated key: fresh preferences
     got = _hub().subs()[sub("0")["endpoint"]]
-    assert got["info"]["keys"] == {"p256dh": "new", "auth": "new"} and "delivery" not in got
+    assert got["info"]["keys"] == {"p256dh": "new", "auth": KEYS["auth"]} and "delivery" not in got
     assert len(_rows()) == push.MAX_SUBS
+
+
+@pytest.mark.parametrize("token", [None, "tok-ann"])
+def test_only_the_phone_itself_removes_its_subscription(signed_in, monkeypatch, token):
+    """Without sign-in, and for a person's own row: the endpoint alone or another `auth` removes nothing."""
+    monkeypatch.setattr(middleware, "_auth_on", lambda: token is not None)
+    c, a = signed_in, sub("a")
+    assert _as(c, "add", token, subscription=a).status_code == 200
+    other = sub("a", {"p256dh": KEYS["p256dh"], "auth": "a9"})
+    assert _as(c, "add", token, subscription=other).status_code == 400
+    assert _as(c, "remove", token, subscription=other).json() == {"ok": True}
+    assert _hub().subs()[a["endpoint"]]["info"] == a
+    assert _as(c, "remove", token, subscription=a).status_code == 200
+    assert _rows() == []
 
 
 def test_delivery_retry_keeps_its_event_id(moved_pg, monkeypatch, tmp_path):

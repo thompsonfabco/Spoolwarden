@@ -179,7 +179,7 @@ def test_linked_nfc_uid_returns_only_identity_to_opted_in_printer(bridge):
         assert client.get(route, headers={"Origin": OLD}).status_code == 403
         assert client.patch("/api/v1/spool/7", json={"location": "Elsewhere"}).status_code == 403
         assert client.get("/api/v1/spool").status_code == 200
-        assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 200
+        assert client.put("/api/v1/spool/7/use", json={"use_length": 100}).status_code == 403      # a reader alone only looks up
     with TestClient(app, base_url=OLD, client=(other_ip, 1234)) as other:
         assert other.get(route, headers={"X-Forwarded-For": PRINTER}).status_code == 403
 
@@ -440,6 +440,21 @@ def test_enable_puts_the_old_settings_back_when_the_listener_does_not_start(list
     with pytest.raises(takeover.TakeoverError, match="did not start"):
         takeover.enable(LAN_CFG, ["a"], write_printer_config=False)
     assert "native_moonraker" not in listener.raw
+
+
+def test_enable_saves_nothing_when_the_settings_cannot_be_read_again(listener, monkeypatch):
+    from spoolwarden import config
+
+    _resolver(monkeypatch, {"a.test": ["192.168.50.18"]})
+    listener.printers = {"a": _klipper("a", "a.test")}
+
+    def unreadable():
+        raise OSError("read failed")
+
+    monkeypatch.setattr(config, "load", unreadable)
+    with pytest.raises(OSError, match="read failed"):
+        takeover.enable(LAN_CFG, ["a"], write_printer_config=False)
+    assert "native_moonraker" not in listener.raw and listener.actions == []
 
 
 class _Printer:

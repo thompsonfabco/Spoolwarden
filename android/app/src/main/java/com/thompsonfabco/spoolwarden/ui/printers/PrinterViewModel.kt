@@ -127,17 +127,25 @@ object PrinterHelp {
 
     const val ACCESS_CODE_HELP = "On the printer: Settings → Network/LAN → Access Code"
 
-    /** The printer says nothing is there, or it holds no setting and the inventory places no spool there. */
-    fun slotEmpty(slot: AmsSlot): Boolean = slot.present == false || (slot.type.isBlank() && slot.spool == null)
+    /** The printer says nothing is there, or does not say and holds no setting and no spool of the inventory. */
+    fun slotEmpty(slot: AmsSlot): Boolean = slot.present == false || (slot.present == null && slot.type.isBlank() && slot.spool == null)
+
+    /** Filament is there, and neither the printer nor the inventory says which. */
+    fun slotUnidentified(slot: AmsSlot): Boolean = slot.present == true && slot.type.isBlank() && slot.spool == null
+
+    private fun blankSlot(slot: AmsSlot): Boolean = slot.type.isBlank() && slot.spool == null    // nothing names what is in it
 
     /** The printer does not say whether anything is there and nothing is recorded: not known, not empty. */
     fun slotUnknown(slot: AmsSlot): Boolean = slot.present == null && slot.type.isBlank() && slot.spool == null
 
+    /** The printer is still reading what is in the slot: nothing names it yet, and it is not said to be empty. */
+    fun slotReading(slot: AmsSlot): Boolean = slot.reading == true && slot.present != false && blankSlot(slot)
+
     /** The colour a slot is drawn with: its own, else its spool's; none for a slot that is not known. */
     fun slotHex(slot: AmsSlot): String = if (slotUnknown(slot)) "" else slot.colorHex.ifBlank { slot.spool?.colorHex.orEmpty() }
 
-    /** An empty slot with a spool assigned that waits to load: not an ordinary empty slot. */
-    fun slotWaiting(slot: AmsSlot): Boolean = slot.pending != null && slotEmpty(slot)
+    /** A slot with no filament known, with a spool assigned that waits to load: not an ordinary empty slot. */
+    fun slotWaiting(slot: AmsSlot): Boolean = slot.pending != null && (slotEmpty(slot) || slotUnidentified(slot))
 
     fun stateLabel(state: String): String = when (state) {
         "connected" -> "Connected"

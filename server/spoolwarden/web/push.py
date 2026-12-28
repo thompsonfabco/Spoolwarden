@@ -14,6 +14,7 @@ import base64
 import copy
 import errno
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
 from .. import alert_delivery, config, datastore_mode, demo, events, moved_store
+from .errors import UnknownSubscription
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +56,12 @@ def endpoint_ok(endpoint) -> bool:
     u = urlparse(endpoint)
     host = (u.hostname or "").lower()
     return u.scheme == "https" and any(host == h or host.endswith("." + h) for h in PUSH_HOSTS)
+
+
+def _same_auth(stored: dict, given: dict) -> bool:
+    """True when both key sets carry one `auth` secret: only the subscribed browser has it."""
+    return hmac.compare_digest(stored["auth"].encode("utf-8", "surrogatepass"),
+                               given["auth"].encode("utf-8", "surrogatepass"))
 
 
 def state_dir() -> Path:
@@ -219,6 +227,8 @@ class Store:
             if info["endpoint"] not in d and len(d) >= MAX_SUBS:
                 raise ValueError(f"too many subscribed phones ({MAX_SUBS}); unsubscribe one first")
             old = d.get(info["endpoint"], {})
+            if old and not _same_auth(old["info"]["keys"], info["keys"]):
+                raise ValueError("Subscription is unavailable.")    # the endpoint alone does not take a phone over
             if old and old["info"]["keys"] != info["keys"]:
                 old = {}  # Rotated subscription keys get fresh preferences and no earlier journal.
             d[info["endpoint"]] = {**old, "info": {"endpoint": info["endpoint"], "keys": info["keys"]},
@@ -231,7 +241,7 @@ class Store:
             subs = self._load()
             sub = subs.get(info["endpoint"])
             if not sub or sub["info"]["keys"] != info["keys"]:
-                raise ValueError("Subscription is unavailable.")
+                raise UnknownSubscription("Subscription is unavailable.")
             state = sub.setdefault("delivery", {})
             if updates:
                 alert_delivery.change(state, updates, time.time())
@@ -305,6 +315,15 @@ class Store:
             for ep in endpoints:
                 d.pop(ep, None)
             self._save(d)
+
+    def unsubscribe(self, info: dict) -> None:
+        """A phone taking itself off: nothing happens unless its `auth` is the stored one."""
+        with self.lock:
+            d = self._load()
+            sub = d.get(info["endpoint"])
+            if sub and _same_auth(sub["info"]["keys"], info["keys"]):
+                del d[info["endpoint"]]
+                self._save(d)
 
 
 HUB_PATHS = {  # the Hub's routes that keep the subscriptions in ENTERPRISE_PG (api/routes_push.py), written out
@@ -381,6 +400,18 @@ class HubStore:
     def remove(self, *endpoints: str, person=UNIT) -> None:
         self._ask("remove", self._who(person, {"endpoints": list(endpoints)}))
 
+    def unsubscribe(self, info: dict, *, person=None) -> None:
+        from .slots import SlotError
+        try:
+            self._ask("remove", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}}))
+        except SlotError as e:
+            if e.http != 400:
+                raise
+            # a Hub not yet updated takes only addresses: the `auth` is checked here instead
+            sub = self.subs(person=person).get(info["endpoint"])
+            if sub and _same_auth(sub["info"]["keys"], info["keys"]):
+                self.remove(info["endpoint"], person=person)
+
 
 class Subscriptions:
     """What the web app uses: `push.xml` (`Store`) in HOME and LEGACY_SPLIT, the Hub (`HubStore`) in ENTERPRISE_PG,
@@ -413,6 +444,10 @@ class Subscriptions:
     def remove(self, *endpoints: str, person=UNIT) -> None:
         store = self.which()
         return store.remove(*endpoints, person=person) if store is self.hub else store.remove(*endpoints)
+
+    def unsubscribe(self, info: dict, *, person=None) -> None:
+        store = self.which()
+        return store.unsubscribe(info, person=person) if store is self.hub else store.unsubscribe(info)
 
 
 LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")

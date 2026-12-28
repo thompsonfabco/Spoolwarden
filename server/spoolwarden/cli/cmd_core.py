@@ -137,7 +137,7 @@ def cmd_web_status() -> int:
 
 def cmd_setup_code(new: bool, revoke_trusted: bool = False, yes: bool = False) -> int:
     """Show or regenerate the Hub setup code and manage trusted computers."""
-    from .. import setup_code, trusted
+    from .. import enterprise, security_limits, setup_code, trusted
 
     if not context._is_root():
         return output.need_sudo(context._sudo_command("sudo spoolwarden setup-code"))
@@ -154,11 +154,15 @@ def cmd_setup_code(new: bool, revoke_trusted: bool = False, yes: bool = False) -
         setup_code.write(code)
     else:
         code = setup_code.ensure()
-    url = setup_code.page_url(config.load())
+    cfg = config.load()
+    url = setup_code.page_url(cfg)
+    asked = security_limits.code_asked(enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg)), cfg)
     if output.json_mode():
         reply = {"ok": True, "address": url, "code": setup_code.shown(code)} if new else {"address": url, "code": {"set": True}}
         if revoke_trusted:
             reply = {"ok": True, **reply, "trusted_revoked": trusted.revoke_all()}
+        if not asked:
+            reply["code_asked"] = False
         output.emit(reply)
         return 0
     if new or context._tty():
@@ -166,6 +170,9 @@ def cmd_setup_code(new: bool, revoke_trusted: bool = False, yes: bool = False) -
     else:
         output.out(f"Open {url}")
         output.note("the setup code is shown at a terminal only.")
+    if not asked and not output.quiet():
+        print("The Hub page does not ask for the setup code at present: sudo spoolwarden config set "
+              "security.require_code on")
     if new and not output.quiet():
         print("The old setup code no longer works.")
     if revoke_trusted:

@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import hmac
 from http.client import HTTPException
+import ipaddress
 import json
 import os
 import secrets
@@ -19,13 +20,17 @@ import time
 
 import logging
 
-from . import config, datastore_mode, demo, event_sink, hostlayout, locks, moved_store, pairing, safe_fs, webhook_transport
+from . import (config, datastore_mode, demo, envnames, event_sink, hostaddr, hostlayout, locks, moved_store, pairing, safe_fs,
+               webhook_transport)
 
 KINDS = ("hub.started", "hub.updated", "backup.finished", "backup.failed")  # Public operational event types permitted for delivery.
 MAX_TRIES = 4  # Stop automatic delivery after this many network attempts.
 CATCH_UP_BATCH = 500  # ENTERPRISE_PG: most log events one catch-up pass reads
 CATCH_UP_PASSES = 20  # ENTERPRISE_PG: most batches one catch-up call works through before it returns
+LIST_LOOKUP_WAIT_S = 2.0  # seconds the list of rules waits for its name look-ups, all together
 log = logging.getLogger(__name__)  # this module's logger (the worker's refusal line)
+# the AI service's ranges, which the Hub's unit allows beside the home networks
+_SERVICE_NETWORKS = (ipaddress.ip_network("160.79.104.0/21"), ipaddress.ip_network("2607:6bc0::/48"))
 
 
 def _path():
@@ -233,7 +238,47 @@ def _configure_database(data, ent, issuer):
     return {"id": rid, "signing_key": key}
 
 
+def _reaches(address) -> bool:
+    """Whether the Hub's packaged unit lets it connect to `address`."""
+    return hostaddr.reachable(address) or address.is_link_local or any(address in net for net in _SERVICE_NETWORKS)
+
+
+def _unit_open() -> bool:
+    """Whether the Hub's unit lets it reach any address, however it was opened: what systemd has loaded; the saved
+    setting where systemd cannot be asked."""
+    if envnames.env_for_old("FK_NO_SYSTEMD") != "1":
+        try:
+            shown = subprocess.run(["systemctl", "show", hostlayout.HUB_UNIT, "--property=IPAddressAllow", "--value"],
+                                   capture_output=True, text=True, timeout=5, check=True).stdout.split()
+            if shown:
+                return "0.0.0.0/0" in shown
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return hostaddr._saved_open()
+
+
+def _blocked_by(url, wait: float = hostaddr.LOOKUP_WAIT) -> str | None:
+    """The Hub's unit when its network block refuses every address the host of `url` stands for; None when one is
+    reachable, when the unit is open, or when that cannot be known."""
+    try:
+        host = webhook_transport.destination(url).hostname
+        found = [ipaddress.ip_address(a) for a in hostaddr.addresses(host, timeout=wait)]
+    except (ValueError, OSError):
+        return None
+    if not found or any(_reaches(a) for a in found) or _unit_open():
+        return None
+    return hostlayout.HUB_UNIT.removesuffix(".service")
+
+
 def configure(data, *, ent=False, issuer=None):
+    """Save or disable a rule. A saved address the Hub's unit refuses is named in `blocked`."""
+    result = _configure(data, ent=ent, issuer=issuer)
+    if "signing_key" in result and (unit := _blocked_by(data.get("url"))):
+        result["blocked"] = unit
+    return result
+
+
+def _configure(data, *, ent, issuer):
     if demo.is_on():
         raise webhook_transport.Refusal("Webhook delivery is disabled in demo mode.")
     if moved_store.in_database("O20"):
@@ -288,6 +333,27 @@ def check_delivery(kind, subject) -> bool:
 
 
 def view():
+    """The rules and recent deliveries; `blocked` {rule id: unit} names the enabled rules the Hub's unit refuses."""
+    result = _view()
+    units: dict = {}
+
+    def judge(url) -> None:
+        units[url] = _blocked_by(url, LIST_LOOKUP_WAIT_S)
+
+    # beside each other, and given up together: a name server that does not answer must not hold the page
+    asked = [threading.Thread(target=judge, args=(url,), name="webhook-lookup", daemon=True)
+             for url in {r["url"] for r in result["rules"] if r["enabled"]}]
+    for thread in asked:
+        thread.start()
+    end = time.monotonic() + LIST_LOOKUP_WAIT_S
+    for thread in asked:
+        thread.join(max(0.0, end - time.monotonic()))
+    if blocked := {r["id"]: units[r["url"]] for r in result["rules"] if r["enabled"] and units.get(r["url"])}:
+        result["blocked"] = blocked
+    return result
+
+
+def _view():
     if moved_store.in_database("O20"):
         with moved_store.read() as tx:
             rules, deliveries = _outbox().listing(tx)

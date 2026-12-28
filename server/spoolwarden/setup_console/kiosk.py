@@ -129,6 +129,7 @@ def display_routes(page):
     )
     from ..setup_page.proxy import auth_settings
     from ..setup_page.refusal_log import log_refusal
+    from ..setup_page.shell_html import come_back
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
     def with_refusal_response(handler, *, html=False):
@@ -144,7 +145,7 @@ def display_routes(page):
                 reply_headers = headers  # the headers of the 503; a database outage or busy answer adds its own
                 if refused is not None:
                     fields = datastore_mode.refusal_fields(refused)
-                    hint = _root_recovery_hint()
+                    hint = _root_recovery_hint(exc)
                     fields["error"] = fields["message"] + hint
                     text = f"{fields['message']} {fields['action']}{hint}"
                 elif _is_store_unavailable(exc):
@@ -152,7 +153,7 @@ def display_routes(page):
                     reply_headers = {**headers, **db_unavailable_headers(exc)}
                 else:
                     raise
-                response = (HTMLResponse(f"<!doctype html><p>{escape(text)}</p>", 503, headers=reply_headers) if html
+                response = (HTMLResponse(f"<!doctype html>{come_back(request.url.query)}<p>{escape(text)}</p>", 503, headers=reply_headers) if html
                             else JSONResponse(fields, 503, headers=reply_headers))
                 log_refusal(request, response, fields["code"])
                 return response

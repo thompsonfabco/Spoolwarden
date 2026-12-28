@@ -1728,6 +1728,33 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   need('an empty list says so and that the console changes it', $('.inventory__api-clients [data-empty]').textContent === 'No other tools are listed. The list is changed in the Hub console.' && !$('.inventory__api-clients li'));
   need('the hand-off is still there', !!$('.inventory__api-clients [data-action="handoff-api_clients"]'));
 """,
+    "inventory_security": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const row = (id, kind, state, value) => ({ id, group: 'reach', kind, label: 'settings_security_' + id + '_label', explain: 'settings_security_' + id + '_explain', state, value });
+  stub(/^security$/, () => reply({ console_path: '#settings/security', rows: [
+    row('push', 'bool', 'ok', true), row('public_changes', 'bool', 'ok', false), row('lan', 'list', 'ok', { count: 2 }),
+    row('passphrase', 'action', 'ok', { set: false }), row('update_schedule', 'choice', 'ok', 'weekly'),
+    row('hosts', 'list', 'unknown'), row('trusted', 'bool', 'governed'),
+    row('mdns', 'dial', 'ok', 1), row('private_only', 'bool', 'later', true)] }));
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-security.js', src).href);
+  $('main').append(mod.securityGroup());
+  await until('the Security rows', () => $('.security [data-setting]'));
+  const got = Object.fromEntries($$('.security [data-setting]').map((r) => [r.dataset.setting, r.firstChild.textContent.split(' · ')[1]]));
+  need('each row says its state, an unknown kind or state is left out', JSON.stringify(got) === JSON.stringify({ push: 'On', public_changes: 'Off', lan: '2', passphrase: 'Not set', update_schedule: 'Every week', hosts: 'Not known', trusted: 'Set by Enterprise policy' }));
+  need('nothing can be switched or typed', !$('.security input, .security select, .security button, .security [role="switch"]'));
+""",
+    "inventory_security_absent": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-security.js', src).href);
+  for (const status of [404, 403]) {
+    stub(/^security$/, () => reply({ error: status === 403 ? 'home_only' : 'not_found' }, status));
+    const group = mod.securityGroup();
+    $('main').append(group);
+    await until('no group on ' + status, () => group.hidden);
+  }
+""",
 }
 SP_READY = {   # the Spools page states that run once the page has drawn (each is a script and the audit pass it gets)
     **SP_INVENTORY,
@@ -2470,8 +2497,44 @@ def test_a_phone_from_0_5_moves_its_alerts_to_the_registration_of_the_app_path(s
     base = out["base"]
     assert out["own"]                                           # the lookup for alerts picks the registration whose scope is the path
     assert out["subscribed"] == ["printers/push/key ", "subscribe 3", 'printers/push/subscribe {"subscription":{"endpoint":"new"}}',
-                                 'printers/push/unsubscribe {"endpoint":"old"}', "unsub old", f"unregister {base}/"]
+                                 'printers/push/unsubscribe {"subscription":{"endpoint":"old"}}', "unsub old", f"unregister {base}/"]
     assert out["quiet"] == [f"unregister {base}/"] and out["none"] == []     # no alerts on: only the stale one goes
+
+
+# the page script: the first subscription the browser makes is refused
+TAKEN = r"""
+const log = [], base = BASE;
+let held = null, made = 0;
+const fakeSub = (ep) => ({ endpoint: ep, unsubscribe: async () => { log.push("unsub " + ep); held = null; }, toJSON: () => ({ endpoint: ep }) });
+const reg = { scope: location.origin + base, active: {}, pushManager: { getSubscription: async () => held, subscribe: async () => (held = fakeSub("s" + ++made)) } };
+const real = window.fetch;
+window.fetch = async (u, o) => {
+  if (!String(u).includes("/api/printers/push/")) return real(u, o);
+  const path = String(u).split("/push/")[1], body = (o && o.body) || "";
+  if (path !== "preferences") log.push((path + " " + body).trim());
+  const no = path === "subscribe" && body.includes('"s1"');
+  return new Response(JSON.stringify(no ? { error: "Subscription is unavailable." } : { key: "AQID", ok: true, schedule: {}, conditions: [] }),
+    { status: no ? 400 : 200, headers: { "Content-Type": "application/json" } });
+};
+Notification.requestPermission = async () => "granted";
+Object.defineProperty(Notification, "permission", { get: () => "granted" });
+navigator.serviceWorker.register = async () => reg;
+navigator.serviceWorker.getRegistrations = async () => [reg];
+Object.defineProperty(navigator.serviceWorker, "ready", { get: () => Promise.resolve(reg) });
+const panel = (await import(base + "/printers.js")).alertsPanel();
+document.body.append(panel);
+panel.querySelector("input[type=checkbox], [role=switch]").click();
+for (let i = 0; i < 100 && log.filter((x) => x.startsWith("subscribe")).length < 2; i++) await new Promise((r) => setTimeout(r, 50));
+await new Promise((r) => setTimeout(r, 300));
+return { log };
+"""
+
+
+@pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
+def test_a_refused_subscription_is_dropped_and_made_once_more(served_web, tmp_path):
+    out = _drive(served_web.url, tmp_path, TAKEN, 1280, "light")
+    assert [x.split(' {')[0] for x in out["log"]] == ["key", "subscribe", "unsub s1", "subscribe"]
+    assert '"s2"' in out["log"][-1]
 
 
 @pytest.mark.parametrize("width", [375, 768])

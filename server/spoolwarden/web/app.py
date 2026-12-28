@@ -35,7 +35,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from .. import __version__, config, datastore_mode, event_sink
+from .. import __version__, config, datastore_mode, event_sink, security_limits
 from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..spoolman import Spoolman
 from . import auth, event_outbox, mcp_tools, slots
@@ -93,6 +93,19 @@ def _inventory_client(cfg, kit, transport):
     return sm
 
 
+def _refusal_in_one_line(record: logging.LogRecord) -> bool:
+    """The SDK logs a traceback for a sign-in request the Hub or the database mode refused; `_oauth_guard` answers
+    that request with the reason, so one line stands for it."""
+    said = auth.request_refusals.get() or auth.request_silences.get()
+    if not said:
+        return True
+    log.warning("a sign-in request was refused: %s", said[0])
+    return False
+
+
+logging.getLogger("mcp.server.auth.handlers.authorize").addFilter(_refusal_in_one_line)
+
+
 def _oauth_guard(app, store: auth.Store):
     """Inside the LAN and root-path checks, outside the SDK's OAuth and bearer handlers."""
     from .. import datastore_mode
@@ -134,7 +147,15 @@ def _oauth_guard(app, store: auth.Store):
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)
             elif silences and not started:
-                response = JSONResponse({"error": silences[0].code or "hub_unreachable", "message": str(silences[0])},
+                words = str(silences[0])
+                if "sudo " in words:    # the Hub's cure is for its administrator; these routes answer anyone
+                    if silences[0].http == 403:
+                        words = "The Hub refuses this web unit; its administrator finds why in the Hub's log."
+                    else:    # a 503 has its cause apart from the command: the database, say
+                        said = str((silences[0].body or {}).get("message") or "")
+                        words = said if said and "sudo " not in said else (
+                            "The Hub cannot answer now; its administrator finds why in the Hub's log.")
+                response = JSONResponse({"error": silences[0].code or "hub_unreachable", "message": words},
                                         silences[0].http or 503,
                                         headers={"Cache-Control": "no-store"})
                 await response(scope, receive, send)
@@ -160,11 +181,14 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     mcp = MCPServer("spoolwarden", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
                     version=__version__, auth_server_provider=auth.Provider(
                         store, public, admin_required=enterprise_login_required,
+                        connector_days=security_limits.connector_days,
                         approver_ok=functools.partial(hub_approver_ok, lambda: tools.kit())),
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
     routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
+                                 tries=security_limits.login_tries,
+                                 passphrase_needed=security_limits.passphrase_required,
                                  admin_required=enterprise_login_required,
                                  admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
               *IntakeApp(tools, public_url=public, lan_cidrs=lan,

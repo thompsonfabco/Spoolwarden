@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -153,6 +154,19 @@ def _holder(pid: int, proc_root: Path) -> str:
         return "gone"
 
 
+def _stop_holders(pids: list[int], proc_root: Path) -> str:
+    """The command that stops the services `pids` run in ("" when none runs in one): a unit the owner made by the
+    guide, such as the inventory's listener for printers on another host, is not among the ones the move stops."""
+    units = set()
+    for pid in pids:
+        try:
+            groups = (proc_root / str(pid) / "cgroup").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        units.update(re.findall(r"/system\.slice/(?:[^/\n]+/)*([A-Za-z0-9_@.-]+\.service)$", groups, re.MULTILINE))
+    return f". Stop first: sudo systemctl stop {' '.join(sorted(units))}" if units else ""
+
+
 def _unfinished(source: core.Source) -> list[str]:
     """What the preflight refuses as half-done, read again now that nothing writes, and prints that stopped before
     their amounts were known."""
@@ -204,7 +218,8 @@ def freeze(lock: dm.TransitionLock, source: core.Source, *, record: Path | None 
         holders = dm.open_handles_inside(source_folders(source), proc_root)     # other processes only
         if holders:
             raise FreezeRefused("holder", "; ".join(
-                f"process {pid} ({_holder(pid, proc_root)}) holds {path}" for pid, path in holders))
+                f"process {pid} ({_holder(pid, proc_root)}) holds {path}" for pid, path in holders)
+                + _stop_holders([pid for pid, _path in holders], proc_root))
         unfinished = _unfinished(source)
         if unfinished:
             raise FreezeRefused("unfinished", " ".join(unfinished))

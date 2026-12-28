@@ -62,6 +62,9 @@ Prepare the Hub first:
 5. Free disk space: at least 512 MiB, and at least four times the size of the data to convert.
 6. If the check names an unfinished rename or damaged records, run `sudo spoolwarden datastore discard-rename` or
    `sudo spoolwarden datastore discard-damaged`.
+7. If you made the [inventory listener for printers on another host](architecture/EXTENSIBILITY_FRAMEWORKS.md) (port
+   7914), stop it: `sudo systemctl stop spoolwarden-inventory-remote.service`. After the move, make it again with the
+   commands of that guide.
 
 For a remote database, its administrator is responsible for a supported PostgreSQL version, the expected database
 owner, encoding `UTF8` with the `C.UTF-8` collation, and the roles from `sudo spoolwarden enterprise db dba-script`.
@@ -585,6 +588,10 @@ database would be refused because `max_locks_per_transaction` is too low, and wh
 
 - **PostgreSQL server log (local):** `/var/log/postgresql/postgresql-<major>-spoolwarden.log`.
 - **Maintenance timer:** `filament-kit-db-maint.timer` runs `sudo spoolwarden enterprise db maintain` as root every 15 minutes. Each pass drains the root audit spool, calls `render.ensure_partitions()` (keeping 3 months ahead), applies monthly partition retention, batch-deletes expired flow rows and setup-code grants (<= 1,000 per batch), checks disk usage and dead-tuple bloat, runs weekly `ANALYZE` and runs the monthly restore drill.
+
+### Reserved filament in stock advice
+
+A print job that is assigned to a printer reserves filament on the spools it will use. The stock advice on the Hub page (**Spools** → **Spool recommendations**) subtracts the total reserved on each spool from its physical weight, including reservations marked `uncertain`, for everyone who may read the inventory. It does not show the job, owner, project or printer behind a total. A reservation belongs to one inventory and one registration of a spool number.
 
 ### Cleaning up old print files
 

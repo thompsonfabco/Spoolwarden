@@ -391,6 +391,31 @@ def strings_js(code: str) -> bytes:
     return script.encode("utf-8")
 
 
+def request_text(request, key: str, fallback: str) -> str:
+    """`key` in the language the browser asks for (cookie, then Accept-Language), for a page shown while the database is
+    away: no Hub language is read. `fallback` (with {product} and {command} to fill) where no pack has it."""
+    from .station.page import catalogue_text
+
+    cookies = getattr(request, "cookies", None) or {}
+    headers = getattr(request, "headers", None) or {}
+    accept = headers.get("accept-language") or ""
+    entries = catalog()
+    for want in [(cookies.get("spoolwarden_lang") or "").strip(), *(p.split(";")[0].strip() for p in accept.split(","))]:
+        want = want.lower()
+        entry = _find_entry(entries, want) or _find_entry(entries, want.split("-")[0])
+        if entry is None:
+            continue
+        path = _safe_strings_file(entry["file"]) if entry["code"] != "en" else None
+        if path is None:
+            break
+        try:
+            text = json.loads(path.read_text(encoding="utf-8"))[key]
+        except (OSError, ValueError, KeyError, TypeError):
+            break
+        return catalogue_text("", text)
+    return catalogue_text(key, fallback)
+
+
 def language_for(request) -> str:
     """Resolve the active language for a request: cookie -> Accept-Language -> Hub setting -> 'en'."""
     cookies = getattr(request, "cookies", None) or {}

@@ -135,10 +135,17 @@ def test_the_spool_check_does_not_double_the_api_prefix(monkeypatch):
 
 def test_a_fresh_hub_offers_the_two_ways_to_start(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
+    monkeypatch.setattr(demo, "MOUNTABLE", True)
     first = getting_started.view()["first_run"]
     assert [o["id"] for o in first["options"]] == ["add", "sample"]
     assert [o["line"] for o in first["options"]] == ["Add your first spool", "Try with sample data"]
     assert next(o for o in first["options"] if o["id"] == "sample")["command"] == "sudo {command} demo start"
+
+
+def test_the_sample_data_is_not_offered_while_the_demo_cannot_start(env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
+    monkeypatch.setattr(demo, "MOUNTABLE", False)
+    assert [o["id"] for o in getting_started.view()["first_run"]["options"]] == ["add"]
 
 
 def test_a_migrated_hub_has_no_first_run(env, monkeypatch):  # noqa: F811
@@ -660,3 +667,19 @@ def test_the_klipper_screen_shows_the_switch_as_the_policy_reads_it(app, monkeyp
         cfg["inventory_printer_edits"] = stored
     config.save(cfg)
     assert client(app).get("/setup/api/inventory/klipper").json()["listener"]["printer_edits"] is shown
+
+
+def test_the_reader_switch_goes_through_the_helper_and_the_screen_reads_it(app, rec, monkeypatch, tmp_path):
+    r = post(client(app), "inventory/reader-only", {"on": False})
+    assert r.status_code == 200 and r.json() == {"ok": True, "on": False}
+    sent = [q for q in rec.reqs if q.get("op") not in ("check",)]
+    assert [(q["op"], q["key"], q["value"]) for q in sent] == [("general", "inventory_reader_only", False)]
+    assert post(client(app), "inventory/reader-only", {"on": 1}).status_code == 400
+    _registry_of_klipper_printers(monkeypatch)
+    migrated(monkeypatch, tmp_path, listener=ON)
+    cfg = config.load()
+    cfg.update(inventory_backend="native", inventory_reader_only=False,
+               native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.18"], "nfc_readers": ["192.168.50.18"]})
+    config.save(cfg)
+    listener = client(app).get("/setup/api/inventory/klipper").json()["listener"]
+    assert len(listener["nfc_readers"]) == 1 and listener["reader_only"] is False

@@ -121,6 +121,7 @@ def test_windows_programs_start_by_their_full_path(monkeypatch):
 
     def system_directory(buffer, size):
         buffer.value = "C:\\Windows\\System32"
+        return len(buffer.value)
     kernel32 = SimpleNamespace(GetSystemDirectoryW=system_directory)
     monkeypatch.setattr(studio.ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
     monkeypatch.setattr(cli.sys, "platform", "win32")

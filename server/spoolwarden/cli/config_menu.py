@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts, alerts_api, config, datastore_mode, datastore_status, library, locations_cli, menu_ui, modules, moved_store, output, spools_cli, storage, storage_api, voice_cli
+from .. import alerts, alerts_api, config, datastore_mode, datastore_status, library, locations_cli, menu_ui, modules, moved_store, output, security_limits, spools_cli, storage, storage_api, voice_cli
 from ..bridge import registry
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
-from . import context
+from . import config_security, context
 from .cmd_station import _speaker_count
 from .common import KEY_FILE, WEB_PASSPHRASE, GroupMissing, _Ended, _Remove, _Sentence, _changes_word, _cli_text, _lower_first
 from .intake_corrections import _guard_corrections
 from .config_items import (
     _APPLY_KEYS,
     _GROUP_ITEMS,
+    _has_readers,
     _GROUPS,
     _ITEMS,
     FEATURES_ROW,
@@ -53,6 +54,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             return _alert_value(alerts.load(), it.alert)
         if it.voice:
             return (self.voice_view() or {}).get(it.voice)
+        if it.security:
+            return config_security.stored(it, self.cfg if cfg is None else cfg)
         return _general_value(self.cfg if cfg is None else cfg, it.key)
 
     def voice_view(self) -> dict | None:
@@ -74,6 +77,8 @@ class _ConfigMenu(_ConfigSaveMixin):
     def show(self, it: _Item, value) -> str:
         if it.kind == "secret":
             return "will be removed" if value is _Remove else "new value, not saved yet" if value else ""
+        if it.security and not config_security.known(it, value):
+            return config_security.words("unknown")
         if it.kind == "choice":
             return dict(it.choices).get(value, str(value))
         if it.kind == "bool":
@@ -98,6 +103,10 @@ class _ConfigMenu(_ConfigSaveMixin):
                 return "not read: the database does not answer"
             return text + ("  (will be removed)" if gone else "  (not saved)" if it.id in self.staged else "")
         v = self.value(it)
+        if self.printers_only(it):
+            return _cli_text("settings_security_public_printers_only")
+        if it.security and (state := config_security.state(it, v, self.cfg)) != "ok":
+            return config_security.words(state)
         text = self.show(it, v)
         if it.id in self.staged and it.kind != "secret":
             text += "  (not saved" + ("; restarts the Hub" if it.restarts else "") + ")"
@@ -173,10 +182,50 @@ class _ConfigMenu(_ConfigSaveMixin):
             self._delete_waiting = False
         return True
 
+    def printers_only(self, it: _Item) -> bool:
+        """The public-address switch with an earlier yes that covered printers only, and no change staged."""
+        return (it.id == "changes" and it.id not in self.staged
+                and security_limits.public_state(self.cfg) == "printers")
+
+    def _edit_printers_only(self, it: _Item) -> None:
+        """Both answers are offered: a plain switch could only turn the rest on."""
+        self.ui.say(_cli_text("settings_security_public_printers_only_explain"))
+        rows = [menu_ui.Row(_cli_text(key)) for key in ("settings_security_public_allow_all", "common_turn_off")]
+        sc = menu_ui.Screen(f"choice-{it.id}", it.label, rows, leave="back", empty_leaves=True, prompt="Number (Enter keeps it): ")
+        ev = self.ui.choose(sc, True)
+        if ev[0] == "eof":
+            raise _Ended
+        if ev[0] != "open":
+            self.ui.say("Unchanged.")
+            return
+        self.staged[it.id] = ev[1] == 0    # "off" reads like the stored value of this switch, and is a change all the same
+        self.ui.say("Changed, not saved yet.")
+
+    def _edit_security_switch(self, it: _Item) -> None:
+        if self.printers_only(it):
+            return self._edit_printers_only(it)
+        new = self.value(it) is not True
+        if new != self.stored(it) and (question := config_security.question(it, new)):
+            yes = self.ui.yesno(question)
+            if yes is None:
+                raise _Ended
+            if not yes:
+                self.ui.say("Unchanged.")
+                return
+        self.stage(it, new)
+
     def edit(self, it: _Item) -> None:
         ui = self.ui
         if it.kind == "secret":
             return self.edit_secret(it)
+        if it.security:
+            # A switch the policy decides, or may decide, is not changed here.
+            state = config_security.state(it, self.value(it), self.cfg)
+            if state == "governed" or (it.id == "trusted" and state != "ok"):
+                ui.say(config_security.words(state))
+                return
+            if it.kind == "bool":
+                return self._edit_security_switch(it)
         if it.kind == "bool":
             new = not bool(self.value(it))
             if it.id == "share_corrections" and not self._edit_share_corrections(new):
@@ -202,8 +251,10 @@ class _ConfigMenu(_ConfigSaveMixin):
             return
 
     def stage(self, it: _Item, value) -> None:
-        if value == self.stored(it) or (it.id in self.staged and self.staged[it.id] == value):
-            if value == self.stored(it):
+        # printers only reads as off too: an "off" chosen there is a change all the same
+        same = value == self.stored(it) and not (it.id == "changes" and security_limits.public_state(self.cfg) == "printers")
+        if same or (it.id in self.staged and self.staged[it.id] == value):
+            if same:
                 self.staged.pop(it.id, None)
             self.ui.say("Unchanged.")
         else:
@@ -318,8 +369,8 @@ class _ConfigMenu(_ConfigSaveMixin):
         if gid == "network":
             url = self.value(it["public"])
             return (f"Public address {url}" if url else "Public address not set"), False
-        if gid == "passphrase":
-            return ("set" if self.passphrase_set() else "not set"), False
+        if gid == "security":
+            return f"Web passphrase {'set' if self.passphrase_set() else 'not set'}", False
         if gid == "catalog":
             if "library" not in on:
                 return f"off: switch it on in Features ({FEATURES_ROW})", True
@@ -398,7 +449,9 @@ class _ConfigMenu(_ConfigSaveMixin):
             for iid in _GROUP_ITEMS[gid]:
                 if iid == "spoolman" and not ("server" in on and "spoolman" not in on):
                     continue
-                if iid == "changes" and "web" not in on:
+                if not config_security.applies(_ITEMS[iid], on):
+                    continue
+                if iid == "reader_only" and not _has_readers(self.cfg):
                     continue
                 if _ITEMS[iid].voice and self.voice_view() is None:
                     continue
@@ -409,6 +462,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             "backups": ["Back up now: sudo spoolwarden backup create", "Restore: sudo spoolwarden restore <zip>"],
             "catalog": ["Update now: sudo spoolwarden catalog update", "Catalog token: sudo spoolwarden catalog token"],
             "network": ["Firewall rules: spoolwarden remote firewall"],
+            "security": ["New setup code: sudo spoolwarden setup-code --new", "Backup password: sudo spoolwarden backup password",
+                         "API clients: sudo spoolwarden inventory api-clients list"],
             "voice": ["Test the voice: sudo spoolwarden weigh-station voice-test"],
         }.get(gid, [])
         if gid == "backups":

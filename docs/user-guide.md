@@ -127,7 +127,7 @@ See [Install the app](install-android-app.md). To pair a phone, install `spoolwa
 Releases page (or from your Hub at `https://<computer name>.local/app.apk`; `:8710` after the name on a Hub that kept that port), run `sudo spoolwarden pair`
 on the Hub, and scan the QR code it prints, or pick the Hub in the app, compare the fingerprint, tap
 **It matches** and type the 6-digit code. (If you type the address, leave **Port** empty: the app tries 443 and then 8710.) The code expires after about 10 minutes and works once;
-`sudo spoolwarden pair` makes a new one. The switch **Check the fingerprint when pairing by address** in the app's **Settings** is on by default. On Android 17 and newer the app needs **Local network** access.
+`sudo spoolwarden pair` makes a new one. The switch **Check the fingerprint when pairing by address** in the app's **Settings**, **Security**, is on by default. On Android 17 and newer the app needs **Local network** access.
 
 The app updates itself: after `sudo spoolwarden update` to a release with a newer app, the home screen offers
 it. `sudo spoolwarden devices` lists the paired phones; `sudo spoolwarden devices forget <device>` removes one. Using the app (printers, adding spools by hand or from label photos): [Using the app](android-app.md).
@@ -346,7 +346,8 @@ and the full list: [Install the Hub, The Hub page](install-server.md#the-setup-p
 `sudo spoolwarden setup-code` shows the page's address and its 8-digit setup code (at a Terminal);
 `sudo spoolwarden setup-code --new` makes a new one. Viewing needs no code; every change does, unless the computer
 is trusted: after the code works once, the page offers **Trust this computer** (v0.4.3), and that browser then needs
-no code for 90 days after its last use (a question like "Roll back?" is still asked). **Devices** lists the trusted
+no code for 90 days after its last use (**Settings > Security** changes the number, 1 to 365) (a question like "Roll back?" is still asked). **Settings > Security** can also turn the code off
+for the whole page: [Security settings](security-settings.md#changes-on-the-hub-page). **Devices** lists the trusted
 computers, with Rename, Revoke and Revoke all, and a switch that turns the feature off and forgets them all. A new
 setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revoke-trusted` forgets them, alone or
 with `--new`.
@@ -453,7 +454,8 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `alerts set running-low <grams>` | Running low under | Running low under |
 | `alerts set storage-warning <percent>` | Storage warning at | Storage warning at |
 | `alerts test` | Send a test alert | Send a test alert |
-| `alerts rules` | Show queued rule actions (root) | Command line only |
+| `alerts rules` | Show queued rule actions (root) | Settings > Alerts > Inspect rule queue |
+| `alerts rules discard <event> <rule> [--yes]` | Remove one claimed or denied entry; it is not run again (root; asks) | Discard |
 | `label-reader status` | Label Reader engines and their health | Settings > Label Reader |
 | `label-reader test <photo>... [--engine cloud\|local]` | Read label photos without adding anything | Test |
 | `catalog status` | Filament Catalog version and last check | Settings > Filament Catalog |
@@ -688,6 +690,8 @@ Station returns a spool too, when you scan its tag.
 - Loading a spool into a printer's slot checks it out (**Load into slot** on the Hub page, the same in the web app and
   the app (Android)). On a Klipper printer it also happens when the printer shows a new spool in a slot by itself (a tag
   tap, the touchscreen, a macro or a lane change): the Hub records it as if you had loaded it.
+- On a Klipper printer with one extruder, its slot reads empty or filled as its filament switch sensor says (**Filament
+  not identified** when no spool is recorded), and **Not known** without a switched-on sensor or when several disagree.
 - The home is the place the spool was in just before the load. A spool that came from no place is checked out as well,
   with **Home: not recorded**. A spool moved from one slot to another keeps the home and the time it already had.
 - It stays checked out until it is returned. **Unload slot** and **Clear slot** on the Hub page send it back the same
@@ -817,6 +821,7 @@ decides which of them are shown to you as alerts.
 | **High humidity** (`humidity`) | A printer or device reports humidity above the limit (55 % at the start). | On |
 | **Setup code used in place of a sign-in** (`setup_code`) | The setup code was used where an Enterprise sign-in would otherwise be needed. | On |
 | **No administrator can sign in any more** (`admin_login_lost`) | Enterprise is on and no administrator is left who can sign in. | On |
+| **Alerts from your rules** (`rule`) | A rule you saved sent an alert, see [Rules](#rules). | On |
 
 The Hub watches the Bambu Lab and Klipper printers you have added. It learns a printer's state when the Hub starts and
 alerts only on changes after that, and not for the Hub's own slot-mapping prints. The Weigh Station is watched only when the Hub
@@ -877,7 +882,7 @@ While the web app is open, a new alert also shows as a short message. The page a
 while it is hidden, so an alert that came meanwhile shows when you open it again.
 
 With the app closed, the phone gets a notification only through **Web Push**. It is off by default and works only at the `web`
-Feature's address, not at the Hub's own address. It needs `sudo spoolwarden config set web.push on`, `pip install 'spoolwarden[push]'` and a
+Feature's address, not at the Hub's own address. It needs **Settings > Security, Alerts to phones while the web app is closed** on the Hub page (or `sudo spoolwarden config set web.push on`), `pip install 'spoolwarden[push]'` and a
 way out to the browsers' push services for the web service (the steps are under
 [Claude connector and web app](#claude-connector-and-phone-web-app)). Then, in the web app's **Settings**, **Alerts on this
 phone**, switch on **Notify this phone** and allow notifications. On an iPhone this works only from the Home Screen:
@@ -901,15 +906,47 @@ Hub page and every Android phone that has the switch on. It says `Test alert sen
 seconds gets it.` The web app (with Web Push), the Hub page and the app (Android) also have their own **Send a test
 alert** buttons, as above.
 
+<a id="rules"></a>
+
+### Rules
+
+A rule does one thing when the Hub records an event. Rules are saved as one list, by root only:
+
+```
+sudo spoolwarden config set operational_rules '[{"key":"night-fail","trigger":"print.failed","action":"hub.send_alert","arguments":{"message":"Look at the print farm","severity":"bad"},"enabled":true}]'
+```
+
+The setting replaces the whole list; `[]` removes all rules. These two actions run with nobody signed in:
+
+- **`hub.send_alert`** sends an alert. `message` is its title: one line of 1 to 120 characters, without a blank at either
+  end, and `severity` is `info`, `warn` or `bad`. **Everyone who gets alerts reads the message**, so put no secret in it.
+  The message is not translated. A rule cannot be set off by a rule's alert.
+- **`print_management.recompute_schedule`** (Print Management, `scope` names what to recompute) asks for the schedule to
+  be computed again, with nobody signed in. **You see nothing change**: it writes an audit record and a wake-up signal
+  that nothing reads yet. It runs once in a round for a rule and scope.
+
+The Hub works through events about every five minutes, so an alert can come that much later, and an event that is an hour
+old or older is not acted on. For anything urgent use the alert types above. A rule sends at most 10 alerts in an hour
+and all rules together at most 60. The alert that reaches a limit says that further alerts are not sent. `sudo
+spoolwarden alerts rules` lists what is waiting or was refused, and why. An alert whose sending gave no clear answer is
+not sent again.
+
+The first rule you ever save starts at the Hub's next round: events recorded before that round, up to about five minutes
+after saving, send nothing.
+
+A release older than 0.8.90 does not know `hub.send_alert`: `update --rollback` and a nightly build's way back are
+refused while such a rule is saved. **Before you install an older release by hand over this one, remove such rules
+first.**
+
 <a id="which-alerts-are-on-and-the-limits"></a>
 
 ### Alert settings and thresholds
 
-On the Hub page, **Settings**, **Alerts** has a switch for each of the eleven alerts, in the order of the table above, and
+On the Hub page, **Settings**, **Alerts** has a switch for each of the twelve alerts, in the order of the table above, and
 under **Spool running low** a switch **Only when it is the last spool of that filament**. Below them are **Running low
 under** (grams, 10 to 2000) and **Storage warning at** (% used; it must be lower than the 95 % at which storage counts as
 full). **Save alerts** saves all of it at once, asking for the setup code like the other settings, and the heading shows
-how many of the eleven are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
+how many of the twelve are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
 
 At a Terminal on the Hub:
 
@@ -1360,6 +1397,12 @@ To recover an interrupted installation, close the slicer and inspect the receipt
 spoolwarden-sync recover --target prusa --reconcile
 ```
 
+The command says what is wrong and what `--apply` would do; with `--apply` it does that, and it never changes a preset.
+
+- A preset that was only partly written, or that you edited meanwhile, is left as it is and your other slicer presets install again. Delete an incomplete file and install again.
+- If you moved the slicer's preset folder, the receipt moves with it. If none of the installed slicer presets is there unchanged, or the receipt is damaged, the old receipt is renamed (`prusa.json.old-<time>`) and the next install starts an empty one; slicer presets already in the folder count as yours.
+- A receipt from a newer Slicer Sync stays; update Slicer Sync.
+
 To restore a previous managed preset, preview the recovery first (replace `PRESET` with its name):
 
 ```bash
@@ -1560,8 +1603,10 @@ says **Played on the Weigh Station.**
 
 - **The Hub page** needs the setup code, or a trusted computer, for each change and for **Test**. With the Weigh
   Station off on this Hub, the group says **The Weigh Station is switched off on this machine.**
-- **The web app** changes them on the home network. At the web app's public address the group is read only and says
-  **Change this at home.** Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
+- **The web app** changes them on the home network. At the web app's public address the group is read only unless
+  **Allow changes from the public address** is on (see [Security settings](security-settings.md)). With Enterprise roles on, the web app shows no voice group to a
+  signed-in person who may not change stations, such as a viewer or an operator, at home or away, and to nobody at the
+  public address when there is no sign-in. Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
   that has a Weigh Station, and the app's controls are disabled while the phone cannot reach the Hub.
 - **The command line** checks each value before it sends it and refuses one out of range, for example
   `volume must be a whole number from 0 to 100.` **Voice** there offers **Piper (natural; a 60-80 MB download)** and
@@ -1772,7 +1817,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   undo, and a re-map button. The camera is a picture stream on printers that have one and an HLS video on the
   rest (HLS plays in Safari on iPhone and Mac). The light button follows the printer's reported chamber light;
   the Hub switches both light nodes when a printer has two, as the old page did. Alerts to the phone
-  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `sudo spoolwarden config set web.push on` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
+  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; the Hub page (**Settings > Security**) or `sudo spoolwarden config set web.push on` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
   web service reach the browsers' push services on the internet, which must be configured separately: the web service's
   systemd limits allow only your home network, so run `sudo systemctl edit filament-kit-web`, add `[Service]` and
   `IPAddressAllow=any`, save, and `sudo systemctl restart filament-kit-web`. The phone's Test button says when the
@@ -1837,7 +1882,7 @@ The Printers tab's **Manage printers** section adds a printer the Hub has seen o
 or a Klipper printer, and renames, readdresses, re-keys, unpins or forgets one, as the Hub page's Printers section does.
 It asks for the Access Code again before trusting a new certificate (and for a new address when none is pinned yet),
 and for a Klipper printer's API key when it moves, so the Hub never sends a stored secret to a host it can't vouch
-for. At the `web` Feature's public address these changes are off unless **Allow printer changes from the public
+for. At the `web` Feature's public address these changes are off unless **Allow changes from the public
 address** is on (Hub page: Settings, Security); there the section only lists the printers.
 It answers by the Hub's own names, as the Hub page does. Alerts to the phone while the web app is closed come only through the `web`
 Feature's address. In Devices it shows as the built-in device ("This Hub's own pairing"):
@@ -1849,8 +1894,10 @@ The sign-in pages (`/authorize`, `/login`) and the whole web app answer only add
 network. Elsewhere they say that they only work on the home network. Claude's servers reach the connector itself
 (`/mcp` and the token exchange) from the internet, so sign Claude in from home once. The home network is the
 `192.168.0.0/16` and `10.0.0.0/8` by default (not `172.16.0.0/12`, where Docker's bridges live); set your own
-on the Hub page under **Settings > Security > Home network ranges** (each entry a network; a bad one is refused). Five wrong passphrases
-lock the connector's sign-in for 10 minutes.
+on the Hub page under **Settings > Security > Home network ranges**, or with `sudo spoolwarden config`, **Security**
+(each entry a network; a bad one is refused). Five wrong passphrases
+lock the connector's sign-in for 10 minutes; the number, whether the passphrase is asked at all and how long a
+connector stays allowed are under **Settings > Security** ([Security settings](security-settings.md#connector-sign-in)).
 
 ### The home network ranges (web.lan)
 
@@ -1868,6 +1915,8 @@ The ranges above are IPv4. A phone or computer that reaches the web address over
    ```
 
 3. Save. An entry that is not a network is refused.
+
+At a Terminal on the Hub the same is `sudo spoolwarden config set web.lan "192.168.0.0/16 10.0.0.0/8"`.
 
 ## Remote access
 
@@ -2051,13 +2100,27 @@ If an update fails, the previous version is put back and the daily timer does no
 a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
 PostgreSQL is in recovery or its database conversion is running, updates are refused.
 
+Before anything is stopped, an update or a rollback also checks that it can work. A refusal ends with "nothing was
+changed": the Hub keeps running, and the daily timer tries the same release again at its next turn.
+
+| Refused because | What to do |
+|---|---|
+| A package is not offered by the package index (the message names it) | If you use a package mirror or a proxy (`pip` settings), complete or fix it, then update again |
+| The package index does not answer | Check the Hub's network and name resolution (and the proxy, if you use one), then update again |
+| Not enough free space for the new program (free and needed MB, and the folder) | Free space on that disk, for example old files or backups you no longer need (`df -h`) |
+| Not enough free space for the database migration (free and needed MB) | Free space on the disk that holds the database, then update again |
+
+The database's free space is checked only when the release changes the database and the database is on the Hub. If it
+cannot be read (a database on another machine), one line says so and the update goes on. When you run `install.sh`
+yourself over an installed Hub, the packages and the program's space are checked the same way.
+
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
 [Update a Hub that still runs Spoolman (0.8.0)](update-from-spoolman.md). The way back to Spoolman afterwards is manual:
 [Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).
 
 Automatic updates: `sudo spoolwarden features on updates` (off by default) checks once a day and installs a
-new release on its own; it never reinstalls a version you rolled back from. For a weekly check, run
-`sudo spoolwarden config set updates.schedule weekly`. For a private repository, put a GitHub
+new release on its own; it never reinstalls a version you rolled back from. For a weekly check, choose it under
+**Settings > Security** on the Hub page, or run `sudo spoolwarden config set updates.schedule weekly`. For a private repository, put a GitHub
 token in a file only root can read and run `sudo spoolwarden config set updates.token_file /etc/filament-kit/github_token`.
 
 ### Updating Slicer Sync

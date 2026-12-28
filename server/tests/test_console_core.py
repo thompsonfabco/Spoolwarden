@@ -1153,7 +1153,7 @@ def test_helper_ops_are_the_closed_list():
     assert set(setup_helper.OPS) == {"check", "key_set", "key_remove", "passphrase_set",
                                      "datastore_copy_epoch", "datastore_mark_stale",
                                      "local_intake_token_set", "local_intake_token_remove", "module", "print_drain_end", "setting", "general", "general_group", "spoolman_url", "apply", "mode", "job", "journal", "backup_keep", "backup_list", "backup_last", "backup_open", "backup_assurance", "backup_password_set", "backup_password_remove", "restore_pin", "restore_password", "restore_forget", "station_pairing",
-                                     "trust_status", "trust_add", "trust_list", "trust_rename", "trust_revoke",
+                                     "trust_status", "trust_add", "setup_code_new", "setup_code_use", "trust_list", "trust_rename", "trust_revoke",
                                      "trust_revoke_all", "trust_enabled", "reader_usb", "port_change", "report_open",
                                      "enterprise_get", "enterprise_policy_set", "enterprise_user_op",
                                      "enterprise_role_op", "enterprise_secret_set",

@@ -217,7 +217,7 @@ COLUMNS = {
     "ops.price_currency": "authority_sha256 currency",
     "ops.drill_result": "singleton ok at duration_s failures_in_a_row reason removed_by_never_wider",
     "ops.rule_cursor": "singleton event_id",
-    "ops.rule_intent": "rule event_id action arguments status definition seq event_digest",
+    "ops.rule_intent": "rule event_id action arguments status definition seq event_digest reason",
     "ops.digest_schedule": "user_ref cadence quiet since period start_date inbox_ref",
     "ops.maintenance_attempt": "task_key revision attempted_at",
     "ops.assurance_setting": "singleton enabled",
@@ -520,3 +520,23 @@ def test_pg_an_existing_database_loses_the_web_units_production_views(pg_cluster
         with _superuser(pg_cluster, dbname) as db:
             assert db.execute("SELECT has_table_privilege('sw_web_r', 'v_self.production_left_over',"
                               " 'SELECT')").fetchone() == (False,)
+
+
+@pytest.mark.parametrize("start", [38, 88], ids=["from-0.8.2", "from-0.8.90"])
+def test_pg_the_sign_in_clock_goes_up_down_and_up_over_an_installed_schema(pg_cluster, pg_template_db, start):
+    mig = next(m for m in _above_base() if m.path.name == "0089_w01_signin_one_clock.sql")
+    body = "SELECT prosrc LIKE '%s.created_at >= p_since%' FROM pg_proc WHERE proname = '_signin_fresh'"
+    with _fresh_owner_db(pg_cluster) as (dbname, owner):
+        _up(owner, start)
+        assert migrate.run_migrations(owner, pre_dump=False) >= mig.version    # with grants, as an update runs it
+        owner.commit()
+
+        def one_clock() -> bool:
+            with _superuser(pg_cluster, dbname) as db:
+                return db.execute(body).fetchone()[0]
+
+        assert one_clock()
+        _down_one(pg_cluster, dbname, mig)
+        assert not one_clock()
+        _up(owner, mig.version)
+        assert one_clock()

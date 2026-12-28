@@ -275,8 +275,8 @@ class KitApi:
         """POST a CSV file as it is. `timeout`: seconds to wait, for a file that takes the Hub minutes to add."""
         return self._call("POST", path, data, {"Content-Type": "text/csv"}, timeout=timeout)
 
-    def patch(self, path: str, body: dict):
-        return self._call("PATCH", path, body)
+    def patch(self, path: str, body: dict, *, bearer: str | None = None, headers: dict | None = None):
+        return self._call("PATCH", path, body, headers, bearer=bearer)
 
     def put(self, path: str, body: dict):
         return self._call("PUT", path, body)

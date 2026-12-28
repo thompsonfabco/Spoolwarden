@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from .. import __version__, config, datastore_mode, datastore_status, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
+from .. import __version__, config, datastore_mode, datastore_status, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, security_limits, setup_code, shared_files, trusted
 from ..bridge import family as printer_family, onboarding, registry
 from ..bridge.klipper.moonraker import Moonraker, MoonrakerError, NotFound, Offline, Unauthorized
 from ..enterprise import policy, rbac, sessions
@@ -65,6 +65,7 @@ from .refusal_log import log_refusal
 from .shell_html import (
     BUILT_IN_DEVICES,
     CHECK_GAP,
+    come_back,
     HEADERS,
     KINDS,
     MAX_BODY,
@@ -376,6 +377,7 @@ class SetupPage:
             return
         request.state.setup_code_db_unavailable = bool(reply.get("db_unavailable"))
         request.state.setup_code_db_rights = bool(reply.get("db_rights"))
+        request.state.setup_code_db_unanswered = bool(reply.get("db_unanswered"))
         grant_ref = reply.get("grant_ref")
         if isinstance(grant_ref, str) and grant_ref:
             request.state.setup_code_grant_ref = grant_ref
@@ -389,6 +391,7 @@ class SetupPage:
         request.state.setup_code_grant_checked = None
         request.state.setup_code_db_unavailable = False
         request.state.setup_code_db_rights = False
+        request.state.setup_code_db_unanswered = False
         _SETUP_CODE_GRANT.reset(grant_tok)
 
     async def code_grant(self, request: Request) -> str | None:
@@ -402,8 +405,12 @@ class SetupPage:
             return grant
         if not grant or grant != getattr(state, "setup_code_grant_ref", None):
             if getattr(state, "setup_code_db_unavailable", False):
-                banner = _db_unavailable_banner(rights=getattr(state, "setup_code_db_rights", False))
-                raise Refused(503, banner, code="ent_db_unavailable")
+                unanswered = getattr(state, "setup_code_db_unanswered", False)
+                banner = _db_unavailable_banner(rights=getattr(state, "setup_code_db_rights", False),
+                                                unanswered=unanswered)
+                # the guard writes the text anew from the refusal: the reason in it keeps the database's start
+                raise Refused(503, banner, code="ent_db_unavailable",
+                              **({"reason": "database_unreachable"} if unanswered else {}))
             return await self._refuse_grant(request, "no grant for this request")
         if not getattr(state, "setup_code_admin_level", False):
             return await self._refuse_grant(request, "the grant is not administrator-level")
@@ -451,10 +458,21 @@ class SetupPage:
         except Exception:
             pass
 
+    async def _code_asked(self) -> bool:
+        """Whether the page asks for the setup code now (the switch in Settings > Security). The settings are read off
+        the event loop."""
+        try:
+            ent_on, _damaged = await anyio.to_thread.run_sync(sign_in_gate)
+        except Exception:  # noqa: BLE001 - nobody can say the switch counts: the code is asked
+            return True
+        return await anyio.to_thread.run_sync(security_limits.code_asked, ent_on)
+
     async def _code_ok(self, request: Request, body: dict) -> dict:
         code = body.get("code")
         if not isinstance(code, str) or not code.strip():
-            raise Refused(403, NEED_CODE, field="code")
+            if await self._code_asked():
+                raise Refused(403, NEED_CODE, field="code")
+            code = ""       # the switch is off: the helper still decides
         r = await self._helper({"op": "check", "code": code, "client": self._client_key(request)})
         self._capture_grant(request, r)
         return r
@@ -491,7 +509,7 @@ class SetupPage:
             _UNLOCK_CODE.set(explicit.strip())
             self._capture_grant(request, r)
             return True
-        if not setup_code.is_set():
+        if not setup_code.is_set() or not await self._code_asked():
             return True
         explicit_hdr = "" if (ent_on and not allow_explicit_in_enterprise) else request.headers.get("x-setup-code", "")
         has_explicit = isinstance(explicit_hdr, str) and bool(explicit_hdr.strip())
@@ -774,7 +792,7 @@ class SetupPage:
             if request.method in _MUTATING_METHODS and write:
                 token = self._trusted_token(request, body)
                 if write == "helper":
-                    if not isinstance(body.get("code"), str) or not body["code"].strip():
+                    if (not isinstance(body.get("code"), str) or not body["code"].strip()) and await self._code_asked():
                         raise Refused(403, NEED_CODE, field="code")
                 else:
                     await self._code_ok(request, body)
@@ -923,7 +941,7 @@ class SetupPage:
             body = (f"<p>{datastore_status.code_html(text)}</p><p>Mode: {_html.escape(mode)}</p>" if mode
                     else f"<p>{_html.escape(text)}</p>")
             response = HTMLResponse(f"<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'>"
-                                    f"<meta name=color-scheme content='light dark'>{body}", status,
+                                    f"<meta name=color-scheme content='light dark'>{come_back(request.url.query) if status == 503 else ''}{body}", status,
                                     headers={**HEADERS, **headers})
             log_refusal(request, response, reason)
             return response
@@ -944,13 +962,13 @@ class SetupPage:
                 stopped = datastore_status.stopped_move(fields["reason"])
                 if stopped:
                     fields["message"], fields["action"] = stopped
-                hint = "" if fields["reason"] == "migrating" and not stopped else _root_recovery_hint()    # a running move: wait
+                hint = "" if fields["reason"] == "migrating" and not stopped else _root_recovery_hint(exc, request=request)    # a running move: wait
                 text = f"{fields['message']} {fields['action']}{hint}"
                 held = datastore_mode.read_mode().mode
                 return refused_page(text, 503, datastore_mode.REFUSAL_CODE, **{"Cache-Control": "no-store"},
                                     mode=catalogue_text("datastore_mode_" + held.lower(), held))
             if _is_store_unavailable(exc):
-                return refused_page(db_unavailable_page_text(exc), 503, "ent_db_unavailable")
+                return refused_page(db_unavailable_page_text(exc, request), 503, "ent_db_unavailable")
             raise
         plugin_css, plugin_scripts = plugin_asset_urls()
         return render_page_html(cfg, self.shared, lang, plugin_css=plugin_css, plugin_scripts=plugin_scripts)
@@ -1124,6 +1142,7 @@ class SetupPage:
             "restore_database": restore_command.page_restore(),     # which restore the Backups group offers
             "address": setup_code.page_url(cfg),
             "code_set": setup_code.is_set(),
+            "code_asked": security_limits.code_asked(ent_on, cfg),
             "job_unit": helper.job_unit("*"),       # the unit of a background job; its name goes where the star is
             "enterprise": {
                 "enabled": ent_on,
@@ -1263,6 +1282,8 @@ class SetupPage:
         return await jobs.read(self, request, body)
 
     async def code_check(self, request: Request, body: dict):
+        if not await self._code_asked():
+            return {"ok": True}
         code = body.get("code")
         if not isinstance(code, str) or not code.strip():
             raise Refused(403, NEED_CODE, field="code")

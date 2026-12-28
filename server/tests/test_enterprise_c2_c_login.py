@@ -14,10 +14,14 @@ import time
 from pathlib import Path
 
 import enterprise_seal
+import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
+from test_camera import TickingSource, serve_app
 
+from spoolwarden.bridge import camera
+from spoolwarden.bridge.registry import Printer
 from spoolwarden import api, config, event_sink, pairing, setup_code, helper as setup_helper, setup_page, trusted
 from spoolwarden.helper import _auth_scim, access as helper_access
 from spoolwarden.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
@@ -264,7 +268,7 @@ NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, a
     "setup_console/inventory_preferences_tab.py:answer": "anonymous browser preferences profile only; cannot authorize inventory access",
     "setup_console/kiosk.py:mint": "five-minute single-use display pairing code, bound to the issuer and inventory generation",
     "setup_console/kiosk.py:exchange": "one-hour display-only credential; its issuer and current grant are checked by kiosk status",
-    "webhooks.py:configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
+    "webhooks.py:_configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
     "plugins/print_management/webhooks.py:_seal_secret": "AES-GCM nonce sealing outbound webhook signing secret at rest (never a Hub login credential)",
     "plugins/print_management/webhooks.py:create_subscription": "outbound webhook signing secret and subscription id; never accepted for Hub or Enterprise login",
     "plugins/print_management/webhooks.py:_pg_create_subscription": "the same in the database, sealed under O42; never accepted for a login",
@@ -1749,3 +1753,43 @@ def test_f116_console_mfa_verify_outside_the_allowlist_answers_a_right_code_as_a
                    json={"mfa_token": _make_pending_mfa(admin, kind="browser"), "code": _wrong_code(secret)})
     assert right.status_code == wrong.status_code == 401
     assert right.content == wrong.content
+
+
+# ---------------------------------------------------------------- an open camera stream ends with its sign-in
+
+@pytest.mark.parametrize("who", ["user", "service_account"])
+def test_an_open_camera_stream_ends_when_the_session_or_the_account_ends(tmp_path, monkeypatch, who):
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2, raising=False)
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True, "printers": True}})
+    user = users.create_user("op_cam", "operator", password=OP_PW)
+    _toggles()
+    if who == "user":
+        token, end = _session(user), sessions.revoke_all_sessions
+    else:
+        token, account = service_accounts.create_service_account("cam-bot", "operator", expires_in_days=30,
+                                                                 created_by="cli")
+
+        def end():
+            service_accounts.revoke_service_account(account["id"])
+
+    printer = Printer("P1", "Garage P1S", "C12", "127.0.0.1", "13572468", True)
+    hub = camera.Hub(lookup={"P1": printer}.get, runtime_dir=tmp_path / "cam", idle_stop=0.2,
+                     sources={"hls": TickingSource, "mjpeg": TickingSource})
+    server, t, base = serve_app(api.create_app(sm=object(), camera_hub=hub))
+    try:
+        with httpx.stream("GET", f"{base}/api/printers/P1/camera.mjpeg", headers=_h(token), timeout=10) as r:
+            assert r.status_code == 200, r.read()
+            chunks = r.iter_bytes()
+            started = time.monotonic()
+            for _ in chunks:                      # still signed in: it goes on over several checks
+                if time.monotonic() - started > 1:
+                    break
+            assert time.monotonic() - started > 1, "the stream of a signed-in caller ended"
+            end()
+            started = time.monotonic()
+            for _ in chunks:
+                assert time.monotonic() - started < 10, "the stream went on after the sign-in ended"
+    finally:
+        hub.shutdown()
+        server.should_exit = True
+        t.join(5)

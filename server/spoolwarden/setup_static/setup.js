@@ -26,7 +26,7 @@ import { spoolsTab, registerSpoolsHooks } from "./setup_spools.js";
 import { fleetVisible, productionTab, productionVisible } from "./setup_production.js";
 import { analyticsTab } from "./setup_analytics.js";
 import { flashTab, registerFlashHooks } from "./setup_flash.js";
-import { enterpriseTab, mustEnrol, enterpriseEnrolCard, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
+import { enterpriseTab, mustChangePassword, enterprisePasswordCard, mustEnrol, enterpriseEnrolCard, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
 import { registerEntAuthHooks } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
@@ -112,6 +112,11 @@ function render() {
     sections.replaceChildren(draw(enterpriseSignInCard, "signin"));
     return;
   }
+  if (mustChangePassword()) {
+    pageTitle.textContent = SW.t("nav_enterprise");
+    sections.replaceChildren(draw(enterprisePasswordCard, "password"));
+    return;
+  }
   if (mustEnrol()) {     // whatever the address says, also after a reload
     pageTitle.textContent = SW.t("nav_enterprise");
     sections.replaceChildren(draw(enterpriseEnrolCard, "enrol"));
@@ -159,7 +164,8 @@ function refresh(at, sent) {
         const restarting = applySent && (e.unreachable || e.timeout || [502, 503, 504].includes(e.status));
         applySent = false;
         if (restarting) return;       // the job strip says so, or reads again once the Hub answers
-        hubAway();
+        if (e.data?.error === "admin_ip_denied") hubName.replaceChildren(SW.t("app_name"));   // the Hub answered
+        else hubAway();
         if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
         return;
       }
@@ -268,7 +274,7 @@ function summaries() {
   const put = (s, text) => { const el = navEl.querySelector(`a[href="#${s}"] .nav__summary`); if (el) el.textContent = text || ""; };
   if (S.summaries) { for (const s of Object.keys(TABS)) put(s, hubHistorySummary[s] ?? S.summaries[s]); return; }
   const P = S.printers.on ? S.printers.list.filter((p) => p.configured) : [];
-  const up = P.filter((p) => p.state === "connected").length;
+  const up = P.filter((p) => ["connected", "unknown_model"].includes(p.state)).length;
   put("printers", P.length ? SW.t("nav_summary_printers", { connected: up, offline: P.length - up }) : "");
   put("devices", SW.t("nav_summary_devices", { paired: S.devices.length, count: S.readers.list.length }));
 }

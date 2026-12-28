@@ -51,6 +51,13 @@ def marker_set(tx: Tx, key: str, until: datetime) -> None:
     tx.cur.execute("SELECT api.marker_set(%s, %s)", (key, until_utc))
 
 
+def db_now(tx: Tx) -> datetime:
+    """The database's clock, the one a marker's `until` is compared with: a delay is set and read on it, so a Hub
+    clock that is behind or ahead neither ends it early nor stretches it. Handle: W."""
+    tx.cur.execute("SELECT statement_timestamp()")
+    return tx.cur.fetchone()[0]
+
+
 def marker_live(tx: Tx, key: str) -> datetime | None:
     """Return the expiry of a live marker via api.marker_live, or None. Handle: W."""
     tx.cur.execute("SELECT api.marker_live(%s)", (key,))

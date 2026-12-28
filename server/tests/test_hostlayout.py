@@ -143,6 +143,7 @@ def test_dropin_paths_match_the_code():
     assert f'"{key}"' in systemd_units
     assert f'"{hl.UNIT_DROPIN_TEMPLATE.format(unit="{unit}", name=hl.DB_DROPIN_NAME)}"' in systemd_units
     assert f'"{hl.UNIT_DROPIN_TEMPLATE.format(unit="{unit}", name=hl.DB_REMOTE_DROPIN_NAME)}"' in systemd_units
+    assert "hostlayout.unit_dropin(hostlayout.HUB_UNIT, hostlayout.HUB_OPEN_DROPIN_NAME)" in systemd_units
     assert hl.unit_dropin(hl.HUB_UNIT, "20-enterprise-egress.conf") == hl.HUB_EGRESS_DROPIN
     assert hl.unit_dropin(hl.LDAP_SYNC_UNIT, "20-enterprise-egress.conf") == hl.LDAP_SYNC_EGRESS_DROPIN
     assert hl.unit_dropin(hl.STATION_UNIT, "kit.conf") == hl.STATION_DROPIN

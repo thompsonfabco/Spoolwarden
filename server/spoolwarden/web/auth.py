@@ -11,6 +11,7 @@ Everything comes in as parameters (public URL, LAN ranges, file paths); the call
 from __future__ import annotations
 
 from contextvars import ContextVar
+import functools
 import hashlib
 import hmac
 import itertools
@@ -69,7 +70,7 @@ def _origin(public_url: str) -> str:
 # ---------- LAN (lan.py: the kit server's /setup page uses the same checks) ----------
 
 from ..lan import IPV6_HINT, Networks, is_lan, over_ipv6, parse_lan  # noqa: E402,F401  (re-exported)
-from .. import datastore_mode, moved_store, shared_files  # noqa: E402
+from .. import datastore_mode, http_body, moved_store, shared_files  # noqa: E402
 from ..profiles import statexml  # noqa: E402
 from . import oauth_hub, pages, slots  # noqa: E402
 
@@ -316,8 +317,9 @@ class Provider:
     approver's answer may be kept `APPROVER_TTL` seconds), off the event loop, so they hold across the toggle going off
     and on."""
 
-    def __init__(self, store: Store, public_url: str, admin_required=None, approver_ok=None):
+    def __init__(self, store: Store, public_url: str, admin_required=None, approver_ok=None, connector_days=None):
         self.store, self.public = store, public_url.rstrip("/")
+        self.connector_days = connector_days      # () -> the days without use now set; None: REFRESH_TTL
         self.admin_required = admin_required
         self.approver_ok = approver_ok
         self._approvers: dict[tuple[str, float], tuple[float, bool]] = {}
@@ -423,7 +425,7 @@ class Provider:
                                     if k not in ("code", "approved_by", "approved_at", "approval")})
 
     def _issue(self, client_id: str, scopes: list[str], resource: str | None, approved_by: str = "",
-               approved_at: float = 0.0, approval: str = "") -> OAuthToken:
+               approved_at: float = 0.0, approval: str = "", ttl: int = REFRESH_TTL) -> OAuthToken:
         st = self.store
         access, refresh, now = secrets.token_urlsafe(32), secrets.token_urlsafe(40), int(time.time())
         mark = ({"approved_by": approved_by, "approved_at": float(approved_at), "approval": approval}
@@ -431,16 +433,23 @@ class Provider:
         st.d["access"][_h(access)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
                                       "expires_at": now + ACCESS_TTL, **mark}
         st.d["refresh"][_h(refresh)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
-                                        "expires_at": now + REFRESH_TTL, "access": _h(access), **mark}
+                                        "issued_at": now, "expires_at": now + ttl, "access": _h(access), **mark}
         st.save()
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=ACCESS_TTL, refresh_token=refresh,
                           scope=" ".join(scopes))
+
+    async def _refresh_ttl(self) -> int:
+        """The seconds without use a connector lasts, as set now; read off the event loop."""
+        if self.connector_days is None:
+            return REFRESH_TTL
+        return await anyio.to_thread.run_sync(self.connector_days) * 86400
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
         self.store.guard()
         peek = self.store.d["codes"].get(_h(authorization_code.code))
         ok = peek is not None and await self._grant_ok(peek)       # the Hub is asked outside the store's lock
+        ttl = await self._refresh_ttl()
         with self.store.edit():
             c = self.store.d["codes"].pop(_h(authorization_code.code), None)
             if c is None:
@@ -451,7 +460,7 @@ class Provider:
                 raise TokenError("invalid_grant", "an administrator must approve this connector")
             return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource,
                                str(c.get("approved_by") or ""), float(c.get("approved_at") or 0),
-                               str(c.get("approval") or ""))
+                               str(c.get("approval") or ""), ttl)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         st, key = self.store, _h(refresh_token)
@@ -468,6 +477,11 @@ class Provider:
         if r["client_id"] != client.client_id or r["expires_at"] < time.time():
             log.debug("oauth refresh refused: mismatch_or_expired")
             return None
+        # fewer days count at once: the token's age is held against the days set now (one from before 0.8.3 has no
+        # issue time and was issued REFRESH_TTL before its end)
+        if r.get("issued_at", r["expires_at"] - REFRESH_TTL) + await self._refresh_ttl() < time.time():
+            log.debug("oauth refresh refused: expired_by_setting")
+            return None
         if not await self._grant_ok(r):
             return None
         return RefreshToken(token=refresh_token, client_id=r["client_id"], scopes=r["scopes"],
@@ -479,6 +493,7 @@ class Provider:
         self.store.guard()
         peek = st.d["refresh"].get(_h(refresh_token.token))
         ok = peek is not None and await self._grant_ok(peek)       # the Hub is asked outside the store's lock
+        ttl = await self._refresh_ttl()
         with st.edit():
             old = st.d["refresh"].pop(_h(refresh_token.token), None)  # rotate
             if old is None:
@@ -492,7 +507,7 @@ class Provider:
                 raise TokenError("invalid_grant", "an administrator must approve this connector")
             return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource,
                                str(old.get("approved_by") or ""), float(old.get("approved_at") or 0),
-                               str(old.get("approval") or ""))
+                               str(old.get("approval") or ""), ttl)
 
     def _end_client(self, client_id: str) -> None:
         """Revoke every token of a client whose rotated-out refresh token came back (the copy leaked)."""
@@ -561,8 +576,8 @@ def check_passphrase(text: str, file: Path | str) -> bool | None:
 
 
 class Lockout:
-    """At most LOCK_MAX wrong passphrases per LOCK_WINDOW seconds, counted over the whole web module (one shared
-    instance for /login). Global, not per IP: only the LAN can reach the forms anyway.
+    """At most LOCK_MAX (or the limit attempt() is given) wrong passphrases per LOCK_WINDOW seconds, counted over the
+    whole web module (one shared instance for /login). Global, not per IP: only the LAN can reach the forms anyway.
 
     A sign-in calls attempt() before the (slow) passphrase check: the attempt is counted at once, under the lock,
     so parallel guesses cannot all pass the check-then-count gap (A-M1); a right passphrase release()s it."""
@@ -576,12 +591,14 @@ class Lockout:
         now = time.time()
         self.fails[:] = [f for f in self.fails if f[0] > now - self.window]
 
-    def attempt(self) -> int | None:
+    def attempt(self, limit: int | None = None) -> int | None:
         """Count one sign-in attempt; None (and nothing counted) when locked out. Pass the result to release()
-        when the passphrase was right, or the check could not run."""
+        when the passphrase was right, or the check could not run. `limit`: the number now set (None: `max`);
+        0 refuses nothing but still counts, so a limit set again sees the earlier failures."""
+        limit = self.max if limit is None else limit
         with self._lock:
             self._prune()
-            if len(self.fails) >= self.max:
+            if limit and len(self.fails) >= limit:
                 return None
             n = next(self._ids)
             self.fails.append((time.time(), n))
@@ -654,21 +671,24 @@ def _admin_fields() -> str:
                     "inputmode=numeric autocomplete=one-time-code autocapitalize=off spellcheck=false"))
 
 
-def _form(rid: str, error: str | None = None, admin: bool = False) -> str:
-    """The passphrase form: the field with its Show button (signin.js wires it) and the Allow button; with `admin`,
-    an administrator's sign-in before it."""
+def _form(rid: str, error: str | None = None, admin: bool = False, passphrase: bool = True) -> str:
+    """The sign-in form and its Allow button: with `passphrase`, the field with its Show button (signin.js wires
+    it); with `admin`, an administrator's sign-in before it."""
     label, e = _say("signin_passphrase"), html.escape
     err = f"<p class=field__error id=pass-error role=alert>{e(error)}</p>" if error else ""
-    return (f"<form method=post class=standalone__form><input type=hidden name=req value='{e(rid)}'>"
-            + (_admin_fields() if admin else "") +
+    start = (f"<form method=post class=standalone__form><input type=hidden name=req value='{e(rid)}'>"
+             + (_admin_fields() if admin else ""))
+    allow = f"<button class='btn btn--primary standalone__wide' type=submit>{e(_say('common_allow'))}</button></form>"
+    if not passphrase:
+        return start + err + allow
+    return (start +
             f"<div class='field field--secret'><label class=field__label for=pass>{e(label)}</label>"
             "<div class=field__box><input class=field__control id=pass type=password name=passphrase required autofocus "
             f"autocomplete=current-password autocapitalize=off spellcheck=false{' aria-describedby=pass-error aria-invalid=true' if error else ''}>"
             "<button class='btn btn--ghost field__action' type=button aria-controls=pass aria-pressed=false hidden "
             f"data-show='{e(_say('common_show'))}' data-hide='{e(_say('common_hide'))}' "
             f"data-show-name='{e(_say('signin_show'))}' data-hide-name='{e(_say('signin_hide'))}'>"
-            f"{e(_say('common_show'))}</button></div>{err}</div>"
-            f"<button class='btn btn--primary standalone__wide' type=submit>{e(_say('common_allow'))}</button></form>")
+            f"{e(_say('common_show'))}</button></div>{err}</div>" + allow)
 
 
 def _lan_path(path: str) -> bool:
@@ -762,10 +782,13 @@ def _admins_local_only_text() -> str:
 
 
 def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, lan_cidrs: Iterable[str] = (),
-                 lockout: Lockout, admin_required=None, admin_check=None) -> list[Route]:
+                 lockout: Lockout, admin_required=None, admin_check=None, tries=None,
+                 passphrase_needed=None) -> list[Route]:
     """The /login page that turns a pending /authorize request into a code. It checks the LAN itself too (with no
     lan_cidrs only loopback counts as home). `lockout` is the web module's one Lockout, which counts every wrong passphrase
-    (and every refused administrator sign-in). `admin_required()` True (the Enterprise module's multi-user login is on):
+    (and every refused administrator sign-in). `tries()` is the number of them now allowed (0: no limit; None:
+    LOCK_MAX) and `passphrase_needed()` whether allowing asks for the passphrase (None: it does); both are asked
+    at each use, so a saved setting counts without a restart. `admin_required()` True (the Enterprise module's multi-user login is on):
     the approval also needs an administrator's sign-in, `admin_check(username, password, code, client)` -> None when
     the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
     or `{"id": <account id>}` for the same with the approver's identity (recorded on the grant, F-069), else the
@@ -790,6 +813,12 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         if request.method == "POST" and request.headers.get("origin") != origin:  # another site posting via a browser
             log.debug("login refused: bad_origin")
             return _page(_say("signin_elsewhere"), 403)
+        if request.method == "POST":
+            try:    # the limit is checked while the body arrives, before it is parsed
+                request._body = await http_body.read_bytes(request, http_body.DEFAULT_JSON_CAP)
+            except http_body.BodyTooLarge:
+                log.debug("login refused: body_too_large")
+                return _page([http_body.too_large_text()], 413)
         form = await request.form() if request.method == "POST" else {}
         rid = str(form.get("req") or request.query_params.get("req", ""))
         pend = store.pending.get(rid)
@@ -809,20 +838,26 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 return _db_page(request.url.path, exc)
             raise
         intro = [_say("signin_text")] + ([_say("signin_admin_text")] if admin else [])
+        needed = True if passphrase_needed is None else await anyio.to_thread.run_sync(passphrase_needed)
+        page_form = functools.partial(_form, rid, passphrase=needed)
         if request.method == "GET":
-            return _page(intro, **ask, form=_form(rid, admin=admin))
-        attempt = lockout.attempt()             # counted before the check (A-M1)
-        if attempt is None:
-            log.debug("login refused: lockout")
-            return _page(_say("signin_too_many"), 429)
-        ok = await anyio.to_thread.run_sync(check_passphrase, str(form.get("passphrase", "")), passphrase_file)
-        if ok is None:
-            lockout.release(attempt)
-            log.debug("login refused: passphrase_not_set")
-            return _page(_say("signin_not_set"), 503)
-        if not ok:
-            log.debug("login refused: wrong_passphrase")
-            return _page(intro, 401, **ask, form=_form(rid, _say("signin_wrong"), admin=admin))
+            return _page(intro, **ask, form=page_form(admin=admin))
+        attempt = None                          # nothing to guess: neither a passphrase nor an administrator's sign-in
+        if needed or admin:
+            limit = None if tries is None else await anyio.to_thread.run_sync(tries)
+            attempt = lockout.attempt(limit)    # counted before the check (A-M1)
+            if attempt is None:
+                log.debug("login refused: lockout")
+                return _page(_say("signin_too_many"), 429)
+        if needed:
+            ok = await anyio.to_thread.run_sync(check_passphrase, str(form.get("passphrase", "")), passphrase_file)
+            if ok is None:
+                lockout.release(attempt)
+                log.debug("login refused: passphrase_not_set")
+                return _page(_say("signin_not_set"), 503)
+            if not ok:
+                log.debug("login refused: wrong_passphrase")
+                return _page(intro, 401, **ask, form=page_form(_say("signin_wrong"), admin=admin))
         approved_by, approved_at, approval = "", 0.0, ""
         if admin:
             refused = "signin_admin_wrong"
@@ -852,7 +887,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             if refused == "ent_db_unconfirmed":    # not a wrong sign-in: it may have gone through
                 lockout.release(attempt)
                 log.warning("login: the Hub did not confirm a change of the administrator sign-in")
-                return _page(intro, 500, **ask, form=_form(rid, _say(refused), admin=True))
+                return _page(intro, 500, **ask, form=page_form(_say(refused), admin=True))
             if refused == "ent_db_busy":
                 lockout.release(attempt)
                 log.warning("login: Enterprise database busy reported by Hub")
@@ -867,8 +902,8 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             if refused is not None:
                 log.debug("login refused: administrator sign-in (%s)", refused)
                 if refused == "ent_auth_admins_local_only_denied":
-                    return _page(intro, 403, **ask, form=_form(rid, _admins_local_only_text(), admin=True))
-                return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
+                    return _page(intro, 403, **ask, form=page_form(_admins_local_only_text(), admin=True))
+                return _page(intro, 401, **ask, form=page_form(_say(refused), admin=True))
         lockout.release(attempt)
         p, now = pend["params"], time.time()
         code = secrets.token_urlsafe(32)

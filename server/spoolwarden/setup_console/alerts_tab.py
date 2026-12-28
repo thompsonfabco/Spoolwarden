@@ -17,13 +17,14 @@ from spoolwarden.inventory_backends import configured_client
 
 import anyio
 
-from .. import alert_delivery, alerts_api, audit_read, config, demo, enterprise, events
+from .. import alert_delivery, alerts_api, audit_read, config, demo, enterprise, events, rule_execution
 from ..spoolman import Spoolman, SpoolmanError
 
 
 
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
+    from .spools_tab import inventory_refusal
 
     def number(q, name, kind=int):
         raw = q.get(name)
@@ -116,11 +117,29 @@ def routes(page) -> list[tuple]:
         except (OSError, ValueError, events.EventError):
             raise Refused(503, "The rule queue could not be read.") from None
 
+    async def rule_discard(request, body):
+        rule, event_id = body.get("rule"), body.get("event_id")
+        if not isinstance(rule, str) or type(event_id) is not int:
+            raise Refused(400, "give rule and event_id")
+        journal = request.app.state.ctx.rule_journal
+        try:
+            outcome = await anyio.to_thread.run_sync(rule_execution.discard, journal, rule, event_id)
+        except (OSError, ValueError, events.EventError):
+            raise Refused(503, "The rule queue could not be read.") from None
+        if outcome in alerts_api.DISCARD_REFUSALS:
+            raise Refused(503 if outcome == "unrecorded" else 409, alerts_api.say(alerts_api.DISCARD_REFUSALS[outcome]))
+        if outcome == "discarded":                     # a row that is gone already is no error
+            page.audit(request, f"rule entry discarded, rule {rule}, event {event_id}")
+        return {"ok": True}
+
     async def low(request, body):
         def run() -> dict:
             try:
                 return alerts_api.low_view(configured_client(config.load(), default=Spoolman))
             except SpoolmanError as e:
+                refused = inventory_refusal(e)
+                if refused is not None:
+                    raise refused from None
                 raise Refused(502, str(e)) from None
         return await anyio.to_thread.run_sync(run)
 
@@ -152,5 +171,6 @@ def routes(page) -> list[tuple]:
     return [("/events", page.guard(events_get), "GET"), ("/alerts", page.guard(alerts_get), "GET"),
             ("/alerts/delivery", page.guard(delivery, write=True), "POST"),
             ("/alerts/rules", page.guard(rule_queue, write=True), "POST"),
+            ("/alerts/rules/discard", page.guard(rule_discard, write=True), "POST"),
             ("/spools/low", page.guard(low), "GET"), ("/storage-use", page.guard(storage_use), "GET"),
             ("/settings/alerts", page.guard(save, write=True), "POST"), ("/alerts/test", page.guard(test), "POST")]

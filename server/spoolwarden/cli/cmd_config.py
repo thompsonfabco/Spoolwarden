@@ -9,17 +9,17 @@ import stat
 import sys
 from pathlib import Path
 
-from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, setting_keys, storage, storage_api
+from .. import apply, config, library, locations_cli, menu_ui, modules, output, secret_input, security_limits, setting_keys, storage, storage_api
 from ..spoolman import SpoolmanError
-from . import common, context
-from .common import GroupMissing, _Ended, _Sentence, _changes_word, _lower_first
-from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item
+from . import common, config_security, context
+from .common import GroupMissing, _Ended, _Sentence, _changes_word, _cli_text, _lower_first
+from .config_items import _APPLY_KEYS, _GROUP_ITEMS, _GROUPS, _ITEMS, _Item, _has_readers
 from .config_menu import _ConfigMenu
 from .registry import ArgSpec, CommandSpec
 
 _FILE_LIMIT = 1_000_000   # the most bytes `config set --file` reads
 _KEY_ALIASES = {"backups.keep_days": "backup.keep_days"}
-_SECRET_WHERE = {"apikey": "Label Reader", "passphrase": "Web passphrase"}
+_SECRET_WHERE = {"apikey": "Label Reader", "passphrase": "Security"}  # the menu group that sets each secret
 _OLD_STORAGE_KEYS = (
     "locations",
     "placement.pla_location",
@@ -94,7 +94,9 @@ def _menu_items(cfg: dict) -> list[tuple[str, list[_Item]]]:
         for iid in _GROUP_ITEMS[gid]:
             if iid == "spoolman" and not ("server" in on and "spoolman" not in on):
                 continue
-            if iid == "changes" and "web" not in on:
+            if not config_security.applies(_ITEMS[iid], on):
+                continue
+            if iid == "reader_only" and not _has_readers(cfg):
                 continue
             if gid == "reader" and iid in ("apikey", "model", "reads") and "ai_intake" not in on:
                 continue
@@ -154,12 +156,24 @@ def cmd_config_show(sm_factory=None) -> int:
                 rows.append({"label": it.label, "key": None, "value": value})
                 lines.append(f"  {it.label}{' ' * (label_width - len(it.label) + 2)}{menu.show(it, value)}")
                 continue
+            if it.security and it.kind != "secret":
+                value = menu.stored(it)
+                state = config_security.state(it, value, cfg)
+                shown = menu.show(it, value) or "not set" if state == "ok" else config_security.words(state)
+                if menu.printers_only(it):
+                    shown = _cli_text("settings_security_public_printers_only")
+                if it.key:
+                    doc["values"].setdefault(it.key, value)
+                rows.append({"label": it.label, "key": it.key, "value": value if state == "ok" else None, "state": state})
+                gap = " " * (label_width - len(it.label) + 2)
+                lines += output.wrap(f"{it.label}{gap}{shown}", indent=2 + label_width + 2, first=2)
+                continue
             if it.kind == "secret":
                 is_set = menu.is_set(it)
                 doc["secrets"][it.key] = {"set": is_set}
                 shown = "set" if is_set else "not set"
             else:
-                if it.id == "printer_edits":
+                if it.id in ("printer_edits", "reader_only"):
                     doc["values"][it.key] = menu.stored(it)       # as the policy reads it: absent is on
                 value = doc["values"].setdefault(it.key, menu.stored(it))
                 text = value
@@ -181,6 +195,7 @@ def _set_keys() -> list[str]:
         it.key
         for it in _ITEMS.values()
         if it.kind not in ("secret", "storage") and not it.alert and not it.voice and it.id != "spoolman"
+        and it.key and it.key not in setting_keys.KEYS     # no key: no `config set`; the others are listed once, below
     ]
     return menu + list(setting_keys.KEYS) + [_KEEP_DAYS_KEY]
 
@@ -317,11 +332,13 @@ def _set_database_key(key: str, raw: str) -> int:
     context._hub_audit(f"setting {key} changed")
     _changed_event(key)
     after = spec.off_after if value is False and spec.off_after else spec.after
-    warning = {"warning": setting_keys.WARNING} if spec.warn and value not in (None, False) else {}
+    said = setting_keys.WARNING if (spec.warn and value not in (None, False)) or (
+        spec.warn_off and value is False) else spec.off_warning if value is False else ""
+    warning = {"warning": said} if said else {}
     output.emit({"ok": True, "key": key, "changed": True, "next": after, **warning})
     output.result(f"Saved: {key}. Read it back with: spoolwarden config get {key}")
     if warning:
-        output.result(setting_keys.WARNING)
+        output.result(said)
     output.result(after)
     return 0
 
@@ -400,6 +417,8 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
         return _root_needed(words) or _set_keep_days(raw)
     if key in setting_keys.KEYS:
         return _root_needed(words) or _set_database_key(key, raw)
+    if key == security_limits.PRINTER_CHANGES_KEY:
+        return _root_needed(words) or _set_printer_changes(raw)
     item, rc = _refuse_key(key)
     if item is None:
         return rc
@@ -422,6 +441,34 @@ def cmd_config_set(key: str, raw: str | None, file: str | None = None) -> int:
         saved()
 
 
+def _set_printer_changes(raw: str) -> int:
+    """`config set web.printer_changes`, the old name, taken for one release: on is printers only, off is both off."""
+    key = security_limits.PRINTER_CHANGES_KEY
+    try:
+        on = _config_set_value(_ITEMS["changes"], raw)
+    except (_Sentence, ValueError) as e:
+        output.error(str(e))
+        return output.USAGE
+    from ..enterprise.store.errors import StoreError
+    try:
+        with config.editing():
+            cfg = config.load()
+            before = copy.deepcopy(cfg)
+            security_limits.put_public_changes(cfg, key, on)
+            config.save(cfg)
+    except (GroupMissing, ValueError, library.LibraryError, OSError, StoreError) as e:
+        _not_saved(e, key)
+        return 1
+    changed = security_limits.public_state(before) != security_limits.public_state(cfg)
+    if changed:
+        context._hub_audit(f"setting {key} changed")
+        _changed_event(key)
+    now = "on for printers only" if on else "off for printers, alerts and voice"
+    output.result(f"Saved: changes from the public address are {now}; {key} is now {security_limits.PUBLIC_CHANGES_KEY}.")
+    output.emit({"ok": True, "key": key, "changed": changed, "restarts": False, "applies": False})
+    return 0
+
+
 def _set_menu_item(item: _Item, raw: str, saved) -> int:
     """Change a setting the menu has too; `saved` releases the settings for the next change."""
     try:
@@ -431,17 +478,27 @@ def _set_menu_item(item: _Item, raw: str, saved) -> int:
         output.error(str(e))
         return output.USAGE
     if item.id == "station" and "station" not in modules.enabled(config.load()):
-        output.error('the "Weigh Station" Feature is off.', "turn it on first:", cmd="sudo spoolwarden features on weigh-station")
+        output.error('the "Weigh Station" Feature is off.',
+                     "for a station on its own device, set its address in the web page under Settings > Network; to run "
+                     "the station on this Hub, turn the Feature on:", cmd="sudo spoolwarden features on weigh-station")
         return output.FAILED
     session = _ConfigMenu(config.load(), None)
     shown = session.show(item, value).split(" (")[0] if item.kind == "choice" else session.show(item, value)
     sentence = f"Nightly backups are kept for {shown} days." if item.id == "days" else f"{item.label} is {shown}."
     station_policy = item.key in ("station.page_from", "station.allow")
     refresh_station = station_policy and "station" in modules.enabled(session.cfg) and not context._no_systemd()
-    if value == session.stored(item):
+    if value == session.stored(item) and not session.printers_only(item):
         saved()             # the apply may save too
         if refresh_station and not _refresh_station_policy(session.cfg):
             return output.FAILED
+        if item.key == "inventory_reader_only":      # a rewrite that failed before is made now
+            from ..helper import ops_storage
+            from ..helper.protocol import Refused
+            try:
+                ops_storage._rewrite_listener_policy(session.cfg, value, value, item.key)
+            except Refused as e:
+                output.error(str(e))
+                return output.FAILED
         output.emit({"ok": True, "key": item.key, "changed": False})
         output.result(f"Unchanged: {sentence}")
         return 0
@@ -468,11 +525,11 @@ def _commit_config_set(session: _ConfigMenu, item: _Item, value, sentence: str, 
     saved()                                 # before the apply and the restart, which may save too
     context._hub_audit(f"setting {item.key} changed")
     _changed_event(item.key)
-    if item.key == "inventory_printer_edits":
+    if item.key in ("inventory_printer_edits", "inventory_reader_only"):
         from ..helper import ops_storage
         from ..helper.protocol import Refused
         try:
-            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value))
+            ops_storage._rewrite_listener_policy(new, session.cfg.get(item.key), bool(value), item.key)
         except Refused as e:
             output.error(str(e))
             return output.FAILED
@@ -515,14 +572,19 @@ def cmd_config_get(key: str) -> int:
     key = _KEY_ALIASES.get(key, key)
     if key == _KEEP_DAYS_KEY:
         return _get_keep_days()
-    if key in setting_keys.KEYS or key in setting_keys.READ_ONLY:
+    if key in (security_limits.PUBLIC_CHANGES_KEY, security_limits.PRINTER_CHANGES_KEY):
+        cfg = config.load()
+        value = (security_limits.public_changes(cfg) if key == security_limits.PUBLIC_CHANGES_KEY
+                 else setting_keys.value_of(cfg, key))
+    elif key in setting_keys.KEYS or key in setting_keys.READ_ONLY:
         value = setting_keys.value_of(config.load(), key)
     else:
         item, rc = _refuse_key(key)
         if item is None:
             return rc
         cfg = config.load()
-        value = _ConfigMenu(cfg, None).stored(item)
+        # a Security key reads as stored, not with the default the menu shows for it
+        value = setting_keys.value_of(cfg, key) if item.security else _ConfigMenu(cfg, None).stored(item)
         if item.id == "keep" and value is None:
             from .. import intake_history
             value = intake_history.keep(cfg)

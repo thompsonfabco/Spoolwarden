@@ -173,7 +173,8 @@ def _replace(tmp: Path, f: Path) -> None:
 
 _cache_lock = threading.Lock()
 _parse_state = threading.local()
-_cache: dict[str, tuple[tuple[int, int, int], bool, bytes, list[dict]]] = {}  # month file -> (sig, clean, sentinel, events)
+_cache: dict[str, tuple] = {}  # month file -> (sig, clean, sentinel, events, time of the read in ns, sha256 of the content)
+_RACY_NS = 2_000_000_000  # an edit this close to a read can leave size and time as they were (file times move in steps)
 
 
 def _iso(t) -> str | None:
@@ -335,7 +336,7 @@ def _parse(raw: bytes) -> list[dict]:
 
 def _read_file(d: "_Dir", name: str) -> list[dict]:
     """The events of a month file, parsed again only when its size or time changed (a month is read often, and
-    only the newest one changes)."""
+    only the newest one changes). A file written just before it was read is compared by content instead."""
     key = str(d.path / name)
     try:
         st = d.lstat_name(name)
@@ -344,8 +345,9 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
         sig = (st.st_size, st.st_mtime_ns, st.st_ino)
         with _cache_lock:
             hit = _cache.get(key)
-        if hit is not None and hit[0] == sig:
+        if hit is not None and hit[0] == sig and hit[4] - sig[1] > _RACY_NS:
             return hit[3]
+        read_ns = time.time_ns()
         fd = d.open_name(name, _READ)
         try:
             fh = os.fdopen(fd, "rb")
@@ -356,7 +358,11 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
             st = os.fstat(fh.fileno())
             new_sig = (st.st_size, st.st_mtime_ns, st.st_ino)
             if hit is not None:
-                prev_sig, hit_clean, sentinel, prev_evs = hit
+                prev_sig, hit_clean, sentinel, prev_evs, _read_ns, prev_hash = hit
+                if new_sig == prev_sig and hashlib.sha256(fh.read()).digest() == prev_hash.digest():
+                    with _cache_lock:      # written just before the last read: the content says it is unchanged
+                        _cache[key] = (new_sig, hit_clean, sentinel, prev_evs, read_ns, prev_hash)
+                    return prev_evs
                 prev_size, _prev_mtime, prev_ino = prev_sig
                 if hit_clean and st.st_size > prev_size and (prev_ino == 0 or st.st_ino == prev_ino):
                     fh.seek(prev_size - len(sentinel))
@@ -368,8 +374,10 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
                                 tail_evs = [ev for ev in (_event(el) for el in root.iter("event")) if ev]
                                 evs = prev_evs + tail_evs
                                 new_sentinel = (sentinel + tail)[-64:]
+                                whole = prev_hash.copy()
+                                whole.update(tail)
                                 with _cache_lock:
-                                    _cache[key] = (new_sig, True, new_sentinel, evs)
+                                    _cache[key] = (new_sig, True, new_sentinel, evs, read_ns, whole)
                                 return evs
                             except ET.ParseError:
                                 pass
@@ -379,7 +387,7 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
         evs = _parse(raw)
         clean = bool(getattr(_parse_state, "clean", False) and raw.endswith(_END))
         with _cache_lock:
-            _cache[key] = (new_sig, clean, raw[-64:], evs)
+            _cache[key] = (new_sig, clean, raw[-64:], evs, read_ns, hashlib.sha256(raw))
         return evs
     except (OSError, EventError):
         with _cache_lock:

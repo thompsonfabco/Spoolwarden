@@ -9,7 +9,7 @@ own session token (None on a page without sign-in), as `/api/auth/approver` carr
 verifies it itself (`enterprise.sessions.validate_session`); no user id from the body is trusted. With sign-in on, a
 person call without a valid token is refused (403 `session_expired`: a 401 would end the unit's pairing), and `add`, `preferences`, `remove` and `subs` reach only that
 person's rows (`owner_user_id`); a new subscription records them as owner. Without sign-in every row is reached, as
-today. `add` and `preferences` also need the endpoint and its keys. A call without `session` is the web unit's own
+today. `add`, `preferences` and a phone's own `remove` also need the endpoint and its keys. A call without `session` is the web unit's own
 sender (`subs`, `remove` of dead endpoints, `recipients`, `confirmed`, `digest`): it serves every phone and opens the
 sealed endpoints and keys for it, so these routes are the web unit's alone."""
 from __future__ import annotations
@@ -19,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .. import moved_store
+from ..web.errors import UnknownSubscription
 from .middleware import _device_kind, _err, _json
 from .router import route
 
@@ -105,6 +106,9 @@ def _preferences(store, body: dict) -> dict:
 
 
 def _remove(store, body: dict) -> dict:
+    if "subscription" in body:                  # a phone taking itself off: its endpoint and its keys
+        store.unsubscribe(_info(body))
+        return {"ok": True}
     eps = body.get("endpoints")
     if not isinstance(eps, list) or len(eps) > MAX_ENDPOINTS or not all(isinstance(e, str) for e in eps):
         raise ValueError(f"endpoints must be a list of at most {MAX_ENDPOINTS} addresses")
@@ -167,6 +171,8 @@ def _handler(work):
             return _err(403, "session_expired", EXPIRED)
         except _Unpaired:
             return _err(403, "forbidden", "this route is for the web unit only")
+        except UnknownSubscription as e:
+            return _err(400, e.code, str(e))
         except ValueError as e:
             return _err(400, "invalid", str(e))
         if out is None:

@@ -43,6 +43,8 @@ MAX_ATTEMPTS = 5
 LAST_SEEN_STALE = 60
 SPENT_KEEP = max(3600, TOKEN_TTL)   # how long a spent code is remembered, to tell "used up" from "never issued"
 CODE_TRIES = 50   # draws made to find a pairing code no live or recently spent pairing has
+IDLE_LOOK = 24 * 60 * 60   # seconds between two counted looks at one device (security.device_idle_days)
+_IDLE_KEYS = ("idle_days", "idle_seen", "idle_at")   # what expire_idle keeps in a device's record
 _lock = threading.Lock()
 
 
@@ -1151,8 +1153,19 @@ def pc_sync_binding(session_id: str, legacy_owner: str | None) -> tuple[str, str
                 continue
             scope = _authorization_scope(device)
             if scope == PC_SYNC_SCOPE or (scope is None and device["id"] == legacy_owner):
-                return device["id"], scope
-    return None
+                break
+        else:
+            return None
+    now = time.time()
+    if device["last_seen"] is None or now - device["last_seen"] > LAST_SEEN_STALE:
+        with _locked():         # read again: the list may have changed since the read above
+            devs = _load_devices()
+            seen = next((d for d in devs if d["id"] == device["id"] and d.get("claimed") is not None), None)
+            if seen is None:
+                return None
+            seen["last_seen"] = now         # a PC that works by session only is in use
+            _write("devices.json", devs)
+    return device["id"], scope
 
 
 def check(token: str) -> str | None:
@@ -1160,8 +1173,13 @@ def check(token: str) -> str | None:
     return got[0] if got else None
 
 
+def _removed_events(gone: list, **data) -> list[tuple]:
+    """The `device.removed` events for the claimed devices among `gone`, each with the values of `data`."""
+    return [("device.removed", {"type": "device", "id": d["id"], "name": d.get("name", "")},
+             {"kind": device_type(d) or d.get("role") or "phone", **data}) for d in gone if d.get("claimed") is not None]
+
+
 def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
-    to_emit = []
     _guard_lists("devices.json")
     if cancel_pending:
         _guard_lists("pending.json", "spent.json")
@@ -1183,14 +1201,58 @@ def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
         if len(kept) == len(devs):
             return False
         _write("devices.json", kept)
-        for d in gone:
-            if d.get("claimed") is not None:
-                kind = device_type(d) or d.get("role") or "phone"
-                to_emit.append(("device.removed", {"type": "device", "id": d["id"], "name": d.get("name", "")},
-                                {"kind": kind}))
+        to_emit = _removed_events(gone)
     for args in to_emit:
         event_sink.emit(*args)
     return True
+
+
+def expire_idle(limit: int) -> None:
+    """One look at the paired devices for `security.device_idle_days` (`limit` days; 0 is off, which drops the counts).
+    Days are counted, never worked out from times: a device gets one look in IDLE_LOOK, which adds a day when its
+    `last_seen` is the one of the look before and starts again when it is not. So a Hub that was off, a clock that jumped
+    or an old backup adds one day at most. A device at the limit is removed. The Hub's own pairings are not counted."""
+    from .web import slots
+    own = (slots.INTAKE_DEVICE, slots.CLI_DEVICE)
+    to_emit = []
+    _guard_lists("devices.json")
+    with _locked():
+        now = time.time()
+        kept, dirty = [], False
+        for d in _load_devices():
+            kept.append(d)
+            if not limit:
+                for key in _IDLE_KEYS:
+                    if key in d:
+                        del d[key]
+                        dirty = True
+                continue
+            if d.get("claimed") is None or d.get("role") == WEB_ROLE or d.get("name") in own:
+                continue
+            seen, at = d.get("last_seen") or 0, d.get("idle_at")
+            # a second of room: the database keeps `last_seen` to the microsecond only
+            used = at is None or abs(seen - (d.get("idle_seen") or 0)) >= 1
+            # seen later than now: the clock went back, and `authorize` leaves `last_seen` until the clock passes it
+            ahead = seen - now > LAST_SEEN_STALE
+            if at is None or now < at:
+                d.update(idle_days=d.get("idle_days", 0), idle_seen=d.get("idle_seen", seen), idle_at=now)
+                dirty = True
+            elif now - at >= IDLE_LOOK:
+                if used:
+                    d.update(idle_days=0, idle_seen=seen)
+                elif not ahead:
+                    d["idle_days"] = d.get("idle_days", 0) + 1
+                d["idle_at"] = now
+                dirty = True
+                used = False
+            if not used and not ahead and d.get("idle_days", 0) >= limit:
+                kept.pop()
+                to_emit += _removed_events([d], reason="idle", days=d["idle_days"])
+                dirty = True
+        if dirty:
+            _write("devices.json", kept)
+    for args in to_emit:
+        event_sink.emit(*args)
 
 
 PC_SYNC_SCOPE = "pc-sync"  # Server-issued device scope for the PC sync API.

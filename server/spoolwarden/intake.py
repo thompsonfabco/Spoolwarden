@@ -42,6 +42,7 @@ from .profiles import builds, lines, statexml
 log = logging.getLogger(__name__)  # this module's logger
 
 MAX_PHOTOS, MAX_PHOTO_BYTES = 8, 3 * 1024 * 1024
+MAX_UPLOAD_BYTES = MAX_PHOTOS * MAX_PHOTO_BYTES + 256 * 1024   # a whole photo form: a full set and its fields
 KEEP_FAILED_SECONDS = 24 * 3600
 
 RULES = """You read filament spool labels from photos for a home 3D-printing inventory (Spoolman).

@@ -75,9 +75,10 @@ const waitFor = (path) => (/^read$|\/revise$/.test(path) ? 90000 : path === "gen
 
 export async function api(path, opts = {}) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), waitFor(path));
+  const began = performance.now();     // an answer asked for before the database was told down does not end that
   try {
     const res = await SW.api(path, { ...opts, signal: stop.signal });
-    if (markDbUp) markDbUp();
+    if (markDbUp) markDbUp(began);
     return res;
   } catch (e) {
     if (e && e.name === "AbortError") throw new SW.HubError({ unreachable: true, timeout: true, message: SW.t("common_timeout") });
@@ -159,7 +160,8 @@ export function says(e, o = {}) {
   else if (e.status === 403 && (e.error === "home network only" || e.data?.error === "home network only")) text = SW.t("common_offline_text");
   else if (unconfirmed(e)) text = SW.unconfirmedText(e);
   else if (e.status === 500) text = SW.t("shell_error_internal");
-  else text = e.text("") || SW.t("shell_error_status", { status: e.status });
+  // a refusal that brings a sentence is said by the sentence, without the request in front of it
+  else text = e.text("").replace(/^[a-z]+ [A-Z]+ \S+ -> \d+: (?=\S)/, "") || SW.t("shell_error_status", { status: e.status });
   return o.kept && e instanceof SW.HubError && e.status === 502 ? `${text} ${SW.t("add_read_kept")}` : text;
 }
 

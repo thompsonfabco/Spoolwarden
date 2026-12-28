@@ -1,5 +1,5 @@
 // Enterprise sign-in, step-up authentication, MFA challenge, passkey enrolment, and password change.
-import { h, api, S, say } from "./setup_core.js";
+import { h, api, S, say, dbAwayText } from "./setup_core.js";
 import { fmtDate } from "./setup_tabs.js";
 import { sbox } from "./setup_settings_ui.js";
 import { destroy, entryField } from "./setup_form_kit.js";
@@ -24,10 +24,11 @@ export function entAuthErrorText(err) {
   if (code === "ent_db_unavailable") {
     const busy = ["pool_exhausted", "conflict"].includes(err?.data?.reason);
     if (busy) return SW.t("ent_db_busy");
-    return err.data?.message || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
+    return (err.data?.message && dbAwayText(err.data.message)) || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
   }
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
   if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");
+  if (["invalid_enrol_code", "enrol_code_required", "invalid_mfa_code"].includes(code)) return SW.t("ent_" + code);
   return (err && err.message) || SW.t("ent_signin_failed");
 }
 
@@ -408,9 +409,10 @@ export function buildPasskeysSection(passkeyBox, enrolled = null) {
   const registerBtn = SW.btn(SW.t("ent_passkey_register_btn"), {
     cls: "btn--primary",
     run: async () => {
-      const needEnrolCode = !hasAnyActiveFactor;
+      const needEnrolCode = !hasAnyActiveFactor || phrRequired;   // the server asks again of a session held for a passkey
       const nameField = SW.field({ label: SW.t("ent_passkey_name_label"), name: "passkey_name", value: SW.t("ent_passkey_name_default") });
-      const codeField = needEnrolCode ? entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, "ent_mfa_enrol_code_text") : null;
+      const codeHint = hasAnyActiveFactor ? "ent_mfa_enrol_code_again" : "ent_mfa_enrol_code_text";   // no "first" for an account that has a factor
+      const codeField = needEnrolCode ? entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, codeHint) : null;
       const fields = [nameField, codeField].filter(Boolean);
       const asked = await SW.ask({
         kind: "entry",

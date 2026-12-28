@@ -61,5 +61,7 @@
     </hosts>
   </setup>
   <slot-service token-file="/etc/filament-kit/slot_token"/>
+  <security require-code="true" code-tries="5" passphrase-required="true" login-tries="5" connector-days="60"/>
+  <trusted days="90"/>
   <modules server="true" spoolman="true" printers="true" station="false" ai-intake="true"/>
 </config>

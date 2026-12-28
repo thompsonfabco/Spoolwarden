@@ -62,7 +62,7 @@ function buildVoiceRows(box, now, home, mark, patch) {
     voiceSlider(now, home, mark, patch, tt("voice_speed"), "speed", 50, 200, 10, (v) => tt("voice_speed_value", { value: v })),
     voiceSlider(now, home, mark, patch, tt("voice_volume"), "volume", 0, 100, 1, (v) => String(v)),
     test ? h("p", {}, test) : null,
-    home ? null : h("p", { class: "muted" }, tt("voice_at_home"))];
+    home ? null : h("p", { class: "muted" }, tt(now.public_changes === "printers" ? "public_changes_printers_only" : "public_changes_off"))];
 }
 
 export function voiceGroup(group) {
@@ -74,15 +74,16 @@ export function voiceGroup(group) {
   sec.hidden = true;
   let now = null, waiting = false;
   const patch = async (body) => { const r = await api("voice", { method: "PATCH", body }); Object.assign(now, r); vs.last = { ...vs.last, ...r }; return r; };     // `now` stays the object the sliders hold, so a later failure goes back to the saved value
-  const mark = (c) => (home ? needsHub(c) : c);
   function draw(v, awayFlag) {
     now = v;
-    box.replaceChildren(...[awayFlag && !isHubGone() ? note("warn", SW.t("shell_hub_cannot_be_reached")) : null, ...buildVoiceRows(box, now, home, mark, patch)].filter(Boolean));
+    const can = home || v.public_changes === "on";       // at the public address the Hub says what may be changed
+    const mark = (c) => (can ? needsHub(c) : c);
+    box.replaceChildren(...[awayFlag && !isHubGone() ? note("warn", SW.t("shell_hub_cannot_be_reached")) : null, ...buildVoiceRows(box, now, can, mark, patch)].filter(Boolean));
     sec.hidden = false;
   }
   function away() {
     waiting = true;
-    if (vs.last && vs.last.station === true) { draw(vs.last, true); return; }
+    if (vs.last && vs.last.station === true && vs.last.may_change !== false) { draw(vs.last, true); return; }
     if (vs.last) return;
     box.replaceChildren(note("warn", SW.t("shell_hub_cannot_be_reached")), h("p", {}, SW.btn(SW.t("common_try_again"), { action: "try-again", run: () => read() })));
     sec.hidden = false;
@@ -95,7 +96,7 @@ export function voiceGroup(group) {
       vs.last = null; waiting = false; sec.hidden = true; box.replaceChildren(); return;
     }
     waiting = false; vs.last = v; vs.at = Date.now();
-    if (!v || v.station !== true) { sec.hidden = true; box.replaceChildren(); return; }
+    if (!v || v.station !== true || v.may_change === false) { sec.hidden = true; box.replaceChildren(); return; }
     draw(v, false);
   }
   vs.again = () => { if (waiting && sec.isConnected) read(); };
@@ -117,6 +118,8 @@ async function resendPush(code) {
   try {
     const reg = await navigator.serviceWorker.getRegistration(BASE), sub = reg && await reg.pushManager.getSubscription();
     if (!sub) return false;
+    // throws for a subscription the Hub does not know: only the switch subscribes a browser again
+    await api("printers/push/preferences", { method: "POST", body: { subscription: sub.toJSON() } });
     await api("printers/push/subscribe", { method: "POST", body: { subscription: sub.toJSON(), lang: code } });
     return true;
   } catch { return false; }

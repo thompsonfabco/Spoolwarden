@@ -18,7 +18,7 @@ import anyio
 
 import functools
 
-from .. import config, demo, modules, profiles_api, redact
+from .. import config, demo, modules, pairing, profiles_api, redact
 from ..profiles import builds
 from ..profiles import lines as lines_mod
 from ..profiles.errors import ProfileError
@@ -35,7 +35,10 @@ def _view() -> dict:
     st = profiles_api._status_view()
     pc = st.get("pc")
     if isinstance(pc, dict):
+        device = pc.get("device_id")
         pc = {k: v for k, v in pc.items() if k != "device_id"}
+        if device:
+            pc["name"] = pairing.device_name(device)     # the name the Devices section shows
     known = redact.known_values()
     try:
         counts = profiles_api._preset_counts()
@@ -47,6 +50,8 @@ def _view() -> dict:
     attempt = st.get("last_attempt")
     if isinstance(attempt, dict) and attempt.get("error"):      # holds whatever the exception held, a path usually
         attempt = {**attempt, "error": redact.text(str(attempt["error"]), known)}
+    if isinstance(attempt, dict) and attempt.get("error") == builds.NO_SYSTEM:    # no PC has sent anything: a wait, not a failure
+        attempt = {**attempt, "wait": "presets_wait_pc"}
     from ..profiles.generate import ORCA_NO_BAMBU
     no_bambu = {"orca_no_bambu": ORCA_NO_BAMBU} if ORCA_NO_BAMBU in (st.get("problems") or []) else {}
     return {"on": True, **no_bambu, **({"orca_guidance": True} if orca_guidance.needed(cfg) else {}), "lines": rows, "lines_error": lines_error, "build": st.get("build"),

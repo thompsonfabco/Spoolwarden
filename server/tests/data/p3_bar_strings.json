@@ -622,6 +622,12 @@
    " | "
   ]
  },
+ "update_preflight.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "connection error:|: timed out - skipping|confirming the ssl certificate|\\b5\\d\\d Server Error|too many (?:429|5\\d\\d) error responses|\\b(?:401|403|407|429) (?:Client )?Error|ProxyError"
+  ]
+ },
  "updates.py::_restore": {
   "reason": "shell pipe in a printed command",
   "values": [

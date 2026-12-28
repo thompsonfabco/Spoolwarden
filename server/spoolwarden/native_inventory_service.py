@@ -52,12 +52,14 @@ SWITCH_TTL = 5.0    # seconds the printer-edits switch read from the policy file
 FAILED_READ_TTL = 1.0    # seconds a failed read of the client list is answered from memory
 POLICY_READ_CAP = 65536    # largest policy file the switch reader accepts
 CLIENT_WRITE_CAP = 65536    # largest body a read-write client may send
+READER_REFUSAL = "a tag reader's address only looks up tags and reads; nothing was changed"    # the 403 of a reader's write
 COMPAT_INFO = {"version": "0.27.0", "name": "Spoolwarden inventory", "debug_mode": False, "db_type": "sqlite"}    # /info: the API version the Hub implements (clients branch on it), what is true of the store
 RUNTIME_FOLDER = Path("/run/spoolwarden-inventory")    # writer locks in ENTERPRISE_PG, outside every sealed root
 EVENT_LISTENERS = 64    # most event sockets open at once
 EVENT_PER_PEER = 4    # most event sockets one address keeps open
 EVENT_PRINTER_SLOTS = 8    # of EVENT_LISTENERS, the ones only policy printers on the spool socket may take
 EVENT_SEND_SECONDS = 2.0    # how long one event may take to reach one socket before that socket is dropped
+EVENT_RECHECK_SECONDS = 30.0    # how often an open event socket asks again whether its address may still be served
 LOOKUP_ROUTES = ("location", "material", "lot-number")    # the lookup lists a client may read
 _NUMBER, _WHOLE, _TEXT, _FLAG, _MAP = "number", "whole number", "text", "true or false", "object"    # the value kinds a client may send
 # What a client may write on each kind, and the kind of each value. Any other key is ignored.
@@ -175,9 +177,16 @@ def _port_page_texts(accept_language):
     return "en", {}
 
 
-def _hub_port():
-    """The Hub's port. The listener's user cannot enter the settings folder (root:group 2750), so the network advert,
-    which everyone may read and every port change rewrites, is asked first; without one, the settings."""
+def _hub_port(policy: Path | None = None):
+    """The Hub's port. The listener's user cannot enter the settings folder (root:group 2750), so what everyone may read
+    is asked first: its own policy file, which names the port while the network advert is off, then the advert, which
+    every port change rewrites; without either, the settings."""
+    if policy is not None:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            with policy.open("rb") as file:
+                named = json.loads(file.read(POLICY_READ_CAP + 1)).get("hub_port")
+            if type(named) is int and 0 < named < 65536:
+                return named
     with contextlib.suppress(OSError, ValueError):
         found = re.search(r"<port>([0-9]{1,5})</port>", Path(hostlayout.AVAHI_FILE).read_text(encoding="utf-8"))
         if found:
@@ -191,7 +200,7 @@ def port_page(request):
     """What a browser sees at the printer port ("Manage Spools" in Fluidd, "open Spool Manager" in Mainsail): one
     short page with the way to the Hub. It shows nothing of the inventory."""
     lang, texts = _port_page_texts(request.headers.get("accept-language", ""))
-    port = _hub_port()
+    port = _hub_port(getattr(request.app.state, "legacy_policy", None))
     host = request.url.hostname or ""      # the name the browser used for this computer reaches the Hub too
     if re.fullmatch("[A-Za-z0-9.:-]+", host):
         shown = f"[{host}]" if ":" in host else host
@@ -343,6 +352,11 @@ def _client_number(text, name):
         return int(text)
     except ValueError:
         raise InventoryError(f"{name} must be a whole number", 422) from None
+
+
+def _peer(connection):
+    """The address a connection came from, or None."""
+    return connection.client.host if connection.client is not None else None
 
 
 async def _publish_to(listeners, events, seconds):
@@ -674,6 +688,31 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         if not printer and role is None:
             return 403, False, None
         return (200 if armed else 503), printer, role
+
+    def only_looks_up(host) -> bool:
+        """The peer is a tag reader that changes nothing. Raises OSError or ValueError."""
+        return host in takeover.limited_readers(legacy_policy)
+
+    def write_refusal(connection, as_client):
+        """The answer when the peer lost the right to its write while the body arrived; None while it holds it."""
+        host = connection.client.host if connection.client is not None else None
+        try:
+            status, printer, role = standing(connection)
+            if status == 200:
+                writes = (clients_now().exact_role(host) if printer else role) == inventory_api_clients.READ_WRITE
+                if printer and not writes and only_looks_up(host):
+                    status, text = 403, READER_REFUSAL
+                elif not (writes if as_client else printer):
+                    status, text = 403, "not allowed from this address"
+                else:
+                    return None
+            else:
+                text = "printer not allowed or inventory not ready"
+        except datastore_mode.DatastoreRefused as exc:
+            return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
+        except (OSError, ValueError, inventory_api_clients.ClientsError):
+            status, text = 503, "printer not allowed or inventory not ready"
+        return JSONResponse({"message": text}, status_code=status)
 
     def admission(connection, *, nfc=False) -> int:
         return standing(connection, nfc=nfc)[0]
@@ -1190,9 +1229,39 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
 
+    def peers_standing(sockets):
+        """What `standing` says now about each address that holds one of `sockets`, asked once an address; 503 when
+        it cannot be asked. Runs in a thread."""
+        found = {}
+        for socket in sockets:
+            host = _peer(socket)
+            if host not in found:
+                try:
+                    found[host] = standing(socket)[0]
+                except Exception as exc:
+                    log.warning("Inventory could not check an open event socket (%s)", type(exc).__name__)
+                    found[host] = 503
+        return found
+
+    async def drop(socket, status):
+        """Close an event socket that may no longer be served and free its slot (before the first await)."""
+        for group in listeners.values():
+            group.discard(socket)
+        printer_sockets.discard(socket)
+        with contextlib.suppress(Exception):    # already closed, or the peer does not take the close in time
+            await asyncio.wait_for(socket.close(code=1008 if status == 403 else 1013), EVENT_SEND_SECONDS)
+
     async def publish(events):
-        """Tell the open event sockets of each kind what a write changed."""
-        await _publish_to(listeners, events, EVENT_SEND_SECONDS)
+        """Tell the open event sockets of each kind what a write changed, after asking whether their addresses may
+        still be served."""
+        held = [s for kind in {kind for kind, _, _ in events} for s in listeners[kind]]
+        refused = []
+        if held:
+            found = await run_in_threadpool(peers_standing, held)
+            refused = [(s, found[_peer(s)]) for s in held if found[_peer(s)] != 200]
+        # the drops come first: each leaves the listeners before the events are handed out
+        await asyncio.gather(*(drop(s, status) for s, status in refused),
+                             _publish_to(listeners, events, EVENT_SEND_SECONDS))
 
     def client_failure(exc):
         """The answer to a failed client request, worded as the other inventory servers word theirs."""
@@ -1231,6 +1300,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                         raise InventoryError("the body must be JSON", 422) from None
                 else:
                     body = await http_body.read_json_object(request, cap=CLIENT_WRITE_CAP, stop=ending)
+            if write and (lost := await run_in_threadpool(write_refusal, request, True)):
+                return lost
             usage_claim = reuse_check = None
             if method == "PUT" and operation[2:] == ["use"]:
                 def usage_claim():    # made only for a store that keeps receipts
@@ -1276,6 +1347,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return JSONResponse(datastore_mode.refusal_fields(exc), status_code=503)
             except (OSError, inventory_api_clients.ClientsError):
                 return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=503)
+            # A tag reader admitted by its address reads and looks up tags; only its own client entry lets it write.
+            if method != "GET" and printer and not writes:
+                try:
+                    reader = await run_in_threadpool(only_looks_up, host)
+                except (OSError, ValueError):
+                    return JSONResponse({"message": "printer not allowed or inventory not ready"}, status_code=503)
+                if reader:
+                    return JSONResponse({"message": READER_REFUSAL}, status_code=403)
             if role is not None and (method == "GET" or writes):
                 return await client_endpoint(request, method, operation)
             if role is not None and method != "GET" and client_route(method, operation) == "none":
@@ -1299,6 +1378,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     return JSONResponse({"message": "expected a local JSON client"}, status_code=415)
                 cap = (PRINTER_PATCH_CAP if request.method == "PATCH" else 1024) if legacy else 1 << 20
                 body = await http_body.read_json_object(request, cap=cap, stop=ending)
+            if legacy and request.method in ("PUT", "PATCH") and (lost := await run_in_threadpool(write_refusal, request, False)):
+                return lost
             result = await run_in_threadpool(dispatch_admitted, request, body)
             if legacy and request.method in ("PUT", "PATCH"):
                 await publish([("spool", "updated", compat_record("spool", result))])
@@ -1330,7 +1411,7 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             except datastore_mode.DatastoreRefused:
                 await socket.close(code=1013)
                 return
-            host = socket.client.host if socket.client is not None else None
+            host = _peer(socket)
             held = [s for group in listeners.values() for s in group]
             # One address holds few sockets, and the last slots are for printers' spool sockets (a printer reports
             # extrusion only while its spool socket is open).
@@ -1344,10 +1425,19 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             listeners[kind].add(socket)
             if reserved:
                 printer_sockets.add(socket)
+            receiving = asyncio.ensure_future(socket.receive())    # one receive, kept across the checks
             try:
-                if (await socket.receive())["type"] != "websocket.disconnect":
-                    await socket.close(code=1003)
+                while not (await asyncio.wait({receiving}, timeout=EVENT_RECHECK_SECONDS))[0]:
+                    if socket in listeners[kind]:    # not already dropped by a write
+                        status = (await run_in_threadpool(peers_standing, [socket]))[_peer(socket)]
+                        if status == 403:    # 503 changes nothing here: nothing is being sent
+                            await drop(socket, status)
+                            return
+                if receiving.result()["type"] != "websocket.disconnect":
+                    with contextlib.suppress(RuntimeError):    # a write may have closed it just now
+                        await socket.close(code=1003)
             finally:
+                receiving.cancel()
                 listeners[kind].discard(socket)
                 printer_sockets.discard(socket)
         return serve
@@ -1378,7 +1468,9 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                        Route("/", port_page, methods=["GET"]),
                        Route("/api/v1/{operation:path}", endpoint,
                              methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])])
-        return _legacy_app(routes, lifespan=lifespan)
+        app = _legacy_app(routes, lifespan=lifespan)
+        app.state.legacy_policy = legacy_policy    # the port page reads the Hub's port there
+        return app
     if moonraker_only:
         routes.extend([Route("/api/v1/spool/{spool_id:int}", endpoint, methods=["GET"]),
                        Route("/api/v1/spool/{spool_id:int}/use", endpoint, methods=["PUT"])])

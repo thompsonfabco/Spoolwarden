@@ -176,6 +176,7 @@ class Api(
     suspend fun sendTestAlert() = sendTestAlert(this)
     suspend fun lowSpools(): LowSpools = lowSpools(this)
     suspend fun voice(): VoiceSettings = voice(this)
+    suspend fun hubSecurity(): List<HubSecurityRow>? = hubSecurity(this)
     suspend fun patchVoice(changes: JsonObject): VoiceSettings = patchVoice(this, changes)
     suspend fun testVoice(speaker: Int?, speed: Int?, volume: Int?) = testVoice(this, speaker, speed, volume)
     suspend fun profileStatus(): ProfileStatus = profileStatus(this)

@@ -168,11 +168,12 @@ def _renumber(entry: dict, old: dict | None) -> bool:
 
 
 def record(pid: str, job: dict, spool_id, *, spool: dict | None = None, origin: dict | None = None,
-           client=None) -> dict | None:
+           client=None, known=None) -> dict | None:
     """Append Moonraker's history `job` (once per job id) and return the entry. In ENTERPRISE_PG the native service
-    records it (`_record_in_ledger`); None there for a job that is not recorded now."""
+    records it (`_record_in_ledger`); None there for a job that is not recorded now. `known(spool id)` gives a
+    caught-up job's (spool, origin)."""
     if usage_ledger.active():
-        return _record_in_ledger(pid, job, spool_id, spool=spool, origin=origin, client=client)
+        return _record_in_ledger(pid, job, spool_id, spool=spool, origin=origin, client=client, known=known)
     datastore_mode.guard_store("I28", _file(pid))
     meta = job.get("metadata") or {}
     jid = str(job.get("job_id") or "")
@@ -412,7 +413,7 @@ def _turn(pid: str) -> threading.RLock:
         return _turns.setdefault(pid, threading.RLock())
 
 
-def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -> dict | None:
+def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client, known=None) -> dict | None:
     """A job without an id is counted (the Checks row), never recorded under an invented one. A printer that waits for
     a catch-up takes its jobs up from the marker, in order, so the marker stays the last contiguous job."""
     jid = str(job.get("job_id") or "")
@@ -422,14 +423,14 @@ def _record_in_ledger(pid: str, job: dict, spool_id, *, spool, origin, client) -
         return None
     spool_id = job_spool_id(job, spool_id)
     with _turn(pid):
-        return _send_ended(pid, job, jid, spool_id, spool=spool, origin=origin, client=client)
+        return _send_ended(pid, job, jid, spool_id, spool=spool, origin=origin, client=client, known=known)
 
 
-def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, client) -> dict | None:
+def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, client, known=None) -> dict | None:
     """The send of a job that just ended, for a caller that holds the printer's turn."""
     _look_after_start(pid)
     if is_waiting(pid):
-        done = catch_up(pid, client, ended=(job, spool_id, spool, origin))
+        done = catch_up(pid, client, ended=(job, spool_id, spool, origin), known=known)
         if done is not None:
             if not done and pid in _from_look:
                 _set_waiting(pid, True)     # this job is missed now, not only guessed at: the wait is kept
@@ -456,18 +457,18 @@ def _send_ended(pid: str, job: dict, jid: str, spool_id, *, spool, origin, clien
     return entry
 
 
-def catch_up(pid: str, client, *, ended: tuple | None = None) -> bool | None:
+def catch_up(pid: str, client, *, ended: tuple | None = None, known=None) -> bool | None:
     """`_catch_up` in the printer's turn."""
     with _turn(pid):
-        return _catch_up(pid, client, ended)
+        return _catch_up(pid, client, ended, known)
 
 
-def catch_up_if_waiting(pid: str, client) -> None:
+def catch_up_if_waiting(pid: str, client, *, known=None) -> None:
     """The 5-minute round's catch-up: nothing when the printer's jobs no longer wait once its turn has come."""
     with _turn(pid):
         _look_after_start(pid)
         if is_waiting(pid):
-            _catch_up(pid, client)
+            _catch_up(pid, client, known=known)
 
 
 def go_on() -> int:
@@ -479,13 +480,13 @@ def go_on() -> int:
     return usage_state.accept_gap()
 
 
-def _catch_up(pid: str, client, ended: tuple | None = None) -> bool | None:
+def _catch_up(pid: str, client, ended: tuple | None = None, known=None) -> bool | None:
     """Record the printer's jobs from the ledger's marker on, oldest first. Only with verified overlap: the history read
     must hold the marker's own job, else a gap or a truncated history leaves the printer waiting, and the marker and
     Moonraker's history as they are, until the owner accepts the gap (`go_on`). A printer with no recorded job yet starts at the first job that was not recorded
     (kept when it began to wait), never at older history. A job the inventory refuses is counted and passed over; one
     whose request was kept goes out as it was kept. `ended` is (job, spool id, spool, origin) of the job that just
-    ended, recorded with what the Hub knows of it. True when nothing waits any more; None when nothing waits and `ended`
+    ended, recorded with what the Hub knows of it; the others with what `known(spool id)` gives. True when nothing waits any more; None when nothing waits and `ended`
     is still to be sent."""
     if client is None:
         return False
@@ -506,9 +507,9 @@ def _catch_up(pid: str, client, ended: tuple | None = None) -> bool | None:
         return False
     ids = [str(j.get("job_id") or "") for j in jobs]
     read = len(jobs)
-    known = mark or start       # the job to find again: by its number and, where both are known, its start time
-    at = next((i for i, j in enumerate(jobs) if ids[i] == str(known.get("job"))
-               and not _restarted(known.get("started"), _num(j.get("start_time")))), None)
+    sought = mark or start      # the job to find again: by its number and, where both are known, its start time
+    at = next((i for i, j in enumerate(jobs) if ids[i] == str(sought.get("job"))
+               and not _restarted(sought.get("started"), _num(j.get("start_time")))), None)
     if mark and at == 0:
         jobs, ids = jobs[1:], ids[1:]
     elif not mark and at is not None:
@@ -532,7 +533,11 @@ def _catch_up(pid: str, client, ended: tuple | None = None) -> bool | None:
         if ended and jid == str(ended[0].get("job_id")) and not _restarted(
                 _num(ended[0].get("start_time")), _num(job.get("start_time"))):
             _, spool_id, spool, origin = ended
+        else:
+            spool_id = job_spool_id(job, None)
         try:
+            if origin is None and spool is None and known is not None:
+                spool, origin = known(spool_id)
             _send(pid, _number_anew(pid, _entry(pid, job, spool_id, spool=spool or _spool(spool_id), origin=origin)))
         except Exception as exc:  # noqa: BLE001 - stops here; the marker is the last job that was recorded
             if _recorded_already(exc):

@@ -37,6 +37,10 @@ WARNING = ("Warning: this setting changes where the Hub gets program files from,
            "check that this is what you want.")
 
 
+CODE_OFF_WARNING = ("Warning: with the setup code off, anyone who reaches the Hub page from the home network can change "   # require_code off
+                    "this Hub without signing in.")
+
+
 class Refused(ValueError):
     """A value refused with a whole sentence, not with what was expected."""
 
@@ -52,6 +56,8 @@ class SettingKey:
     optional: bool = False                 # "null" takes the key back to its default
     off_after: str = ""                    # the sentence after turning it off, when it differs from `after`
     warn: bool = False                     # the value points at a program source or opens the Hub outwards
+    off_warning: str = ""                  # the warning printed when it is turned off
+    warn_off: bool = False                 # it is turning the key off that opens the Hub outwards
 
 
 def _need(ok: bool, expected: str) -> None:
@@ -61,6 +67,13 @@ def _need(ok: bool, expected: str) -> None:
 
 def _is_bool(value, _cfg) -> None:
     _need(type(value) is bool, "on or off")
+
+
+def _private_only(value, cfg) -> None:
+    from . import hostaddr
+    _is_bool(value, cfg)
+    if value is False and hostaddr.enterprise_holds(cfg):
+        raise Refused("it cannot be turned off while Enterprise is on.")
 
 
 def _text(expected: str, ok: Callable[[str], bool]) -> Callable[[object, dict], None]:
@@ -132,6 +145,28 @@ def _tare_hints(value, _cfg) -> None:
         'an object of brand and empty-spool grams, such as {"Sunlu": 137}')
 
 
+def _code_tries(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.code_tries_ok(value), f"0, or a whole number from {limits.CODE_TRIES_MIN} to {limits.CODE_TRIES_MAX}")
+
+
+def _trusted_days(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.trusted_days_ok(value),
+          f"a whole number of days from {limits.TRUSTED_DAYS_MIN} to {limits.TRUSTED_DAYS_MAX}")
+
+
+def _login_tries(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.login_tries_ok(value), f"0, or a whole number from {limits.LOGIN_TRIES_MIN} to {limits.LOGIN_TRIES_MAX}")
+
+
+def _connector_days(value, _cfg) -> None:
+    from . import security_limits as limits
+    _need(limits.connector_days_ok(value),
+          f"a whole number of days from {limits.CONNECTOR_DAYS_MIN} to {limits.CONNECTOR_DAYS_MAX}")
+
+
 def _policy_decides(cfg: dict) -> bool:
     """Whether a saved Enterprise policy sets how long records are kept: one is saved, and the settings are in the
     database, or in files beside it with the Enterprise module on."""
@@ -149,12 +184,25 @@ def _policy_decides(cfg: dict) -> bool:
         raise
 
 
+def _require_code(value, cfg) -> None:
+    """With Enterprise on the setup code is not turned off, as on the page: the policy decides, and a value saved now
+    would count once Enterprise is removed."""
+    from . import enterprise, modules
+    _is_bool(value, cfg)
+    if value is False and enterprise.auth_enabled(on="enterprise" in modules.enabled(cfg)):
+        raise Refused("is set by Enterprise policy")
+
+
 def _keep_days(value, cfg) -> None:
     from . import config
     if _policy_decides(cfg):
         raise Refused(POLICY_DECIDES)
     low, high = config.KEEP_DAYS_MIN, config.KEEP_DAYS_MAX
     _need(type(value) is int and low <= value <= high, f"a whole number of days from {low} to {high}")
+
+
+def _device_idle_days(value, _cfg) -> None:
+    _need(type(value) is int and (value == 0 or 7 <= value <= 730), "0 (off) or a number of days from 7 to 730")
 
 
 def _operational_rules(value, cfg) -> None:
@@ -211,12 +259,14 @@ _REPOSITORY = _text("a repository, owner/name", lambda v: bool(_REPO.fullmatch(v
 
 
 def _key(kind: str, check, expected: str, after: str, optional: bool = False, *, off_after: str = "",
-         warn: bool = False) -> SettingKey:
-    return SettingKey(kind, check, expected, after, optional, off_after, warn)
+         warn: bool = False, off_warning: str = "", warn_off: bool = False) -> SettingKey:
+    return SettingKey(kind, check, expected, after, optional, off_after, warn, off_warning, warn_off)
 
 
-KEYS: dict[str, SettingKey] = {       # every database key with no page or command of its own
+KEYS: dict[str, SettingKey] = {       # every database key with no command of its own (some also have a Hub row)
     "web.push": _key("bool", _is_bool, "on or off", RESTART_PUSH, off_after=RESTART_WEB, warn=True),
+    "security.private_only": _key("bool", _private_only, "on or off", APPLY, warn_off=True),
+    "security.mdns": _key("bool", _is_bool, "on or off", APPLY),
     "remote.hostname": _key("text", _hostname, "a host name", APPLY, True, warn=True),
     "remote.email": _key("text", _email, "an email address", APPLY, True, warn=True),
     "remote.acme_window": _key("text", _acme_window, "a time, HH:MM", APPLY, True, warn=True),
@@ -234,6 +284,7 @@ KEYS: dict[str, SettingKey] = {       # every database key with no page or comma
     "local_intake.token_file": _key("text", _ABSOLUTE, "a full path", NOW, True, warn=True),
     "web_instructions": _key("text", _text("the text to show", lambda v: True), "text", RESTART_WEB, True),
     "events.keep_days": _key("int", _keep_days, "a whole number of days", CLEANUP),
+    "security.device_idle_days": _key("int", _device_idle_days, "0 (off) or a number of days from 7 to 730", NOW),
     "updates.schedule": _key("text", _updates_schedule, "a schedule", NEXT_CHECK),
     "updates.repo": _key("text", _REPOSITORY, "a repository", NEXT_CHECK, True, warn=True),
     "updates.api": _key("text", _HTTPS, "an address", NEXT_CHECK, True, warn=True),
@@ -242,13 +293,18 @@ KEYS: dict[str, SettingKey] = {       # every database key with no page or comma
     "operational_rules": _key("json", _operational_rules, "a list of rules, as JSON", NOW),
     "print_management.profile": _key("text", _print_management("profile"), "a profile name", NOW),
     "print_management.extensions": _key("json", _print_management("extensions"), "a list, as JSON", NOW),
+    "security.require_code": _key("bool", _require_code, "on or off", NOW, off_warning=CODE_OFF_WARNING),
+    "security.code_tries": _key("int", _code_tries, "a whole number", NOW),
+    "trusted.days": _key("int", _trusted_days, "a whole number of days", NOW),
+    "security.passphrase_required": _key("bool", _is_bool, "on or off", NOW),
+    "security.login_tries": _key("int", _login_tries, "a whole number", NOW),
+    "security.connector_days": _key("int", _connector_days, "a whole number of days", NOW),
 }
 
 OTHER_WAYS: dict[str, str] = {        # database keys `config set` does not take: where each is changed instead
     "locations": "sudo spoolwarden locations",
     "placement": "sudo spoolwarden locations",
     "printers": "sudo spoolwarden printer",
-    "web.lan": "the Hub page under Settings > Security",
     "intake.model": "sudo spoolwarden config set model NAME",              # nothing reads it: `model` is the label model
     "print_management.draining": ("sudo spoolwarden print-management drain\n"   # the command also closes intake
                                   "     sudo spoolwarden print-management end-drain"),   # indented as the line above is printed

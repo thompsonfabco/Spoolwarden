@@ -575,7 +575,8 @@ def _live(state: dm.ModeState, ready: Callable[[], dict | None] | None) -> tuple
         if not answer.get("ready"):
             told = {**dm.ACTIONS, **readiness.READY_ACTIONS, **ACTIONS}
             if code in told:
-                reason, action, ident = code, told[code], code
+                ident = readiness.unreachable_id() if code == "database_unreachable" else code
+                reason, action = code, told[ident]
     return reason, action, ident, answer
 
 

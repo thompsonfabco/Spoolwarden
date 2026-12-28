@@ -266,7 +266,7 @@ export function create(o) {
     }
     const newJob = fresh || (idle && expected && (ended || (name && expected !== name)));
     if (newJob) {
-      startOver(); name = null; ended = false; last = null;
+      startOver(); name = null; ended = false; last = null; putBack = null;
       lost.hidden = true;
     }
     if (fresh) { strip.hidden = false; strip.removeAttribute("data-collapsed"); if (!restartTimer) waiting(); }
@@ -300,6 +300,7 @@ export function create(o) {
     }
   }
   let backs = [];
+  let putBack = null;          // the box of a restore's result, to be put back after a restart: {hidden}
   // restart(done, fromJob): the Hub restarts (a save replied `restarts`, or the job poll failed during a job that restarts it).
   // done runs when it answers again.
   function restart(done, fromJob) {
@@ -307,6 +308,7 @@ export function create(o) {
     if (restartTimer) return;
     if (bannerEl) { bannerEl.remove(); bannerEl = null; clearInterval(timer); }       // the failed request that led here said "cannot reach" first
     if (fromJob) live = false;
+    if (ended && name === "restore" && !chip.hidden && chip.dataset.state !== "restarting") putBack = { hidden: strip.hidden };
     const since = Date.now(), shown = strip.dataset.state === "running";
     const sh = shellEl();
     if (sh) sh.dataset.state = "restarting";
@@ -348,11 +350,16 @@ export function create(o) {
     if (o.onBack) o.onBack();
     // the strip hides after 5 s unless a job is shown again
     if (wasJob && (name || pendingName) && !ended) { if (!live) { live = true; tick(); } }    // the box of a followed job stays until its end
-    else setTimeout(() => { if (strip.dataset.state === "done" && title.textContent === t("restart_back")) strip.hidden = true; }, JOB_BACK_HIDE_MS);
+    else setTimeout(() => {
+      if (strip.dataset.state !== "done" || title.textContent !== t("restart_back")) return;
+      if (putBack) paint(last);             // the restore's result stays to be opened
+      strip.hidden = putBack ? putBack.hidden : true;
+      putBack = null;
+    }, JOB_BACK_HIDE_MS);
   }
   // after a reload for a new version: "Spoolwarden is now 0.6.0." (and that the code is asked again)
   function remember(version) {
-    try { sessionStorage.setItem(UPDATED, JSON.stringify({ version, locked: lock.state === "unlocked" })); } catch (e) { /* no storage: no toast */ }
+    try { sessionStorage.setItem(UPDATED, JSON.stringify({ version, locked: lock.state === "unlocked" && !lock.off })); } catch (e) { /* no storage: no toast */ }
   }
   try {
     const kept = JSON.parse(sessionStorage.getItem(UPDATED) || "null");

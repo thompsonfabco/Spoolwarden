@@ -13,9 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import cli, config, helper, intake, library, local_intake_install, modules, remote, setting_keys, status
-from spoolwarden import rule_execution, rules, tagsources, updates, watch
+from spoolwarden import cli, config, helper, hostaddr, intake, library, local_intake_install, modules, remote, setting_keys, status
+from spoolwarden import rule_execution, rules, security_limits, tagsources, updates, watch
 from spoolwarden.api import context as api_context
+from spoolwarden.apply import systemd_units
 from spoolwarden.bridge import mapping, slottest
 from spoolwarden.cli import cmd_config, context
 from spoolwarden.plugins.print_management import control_gate, service
@@ -27,6 +28,14 @@ DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture" / "datastore
 # per key: a value as typed, what it is read as, and a value that must be refused
 SAMPLES = {
     "web.push": ("on", True, "maybe"),
+    "security.require_code": ("off", False, "maybe"),
+    "security.code_tries": ("0", 0, "2"),
+    "trusted.days": ("30", 30, "0"),
+    "security.passphrase_required": ("off", False, "maybe"),
+    "security.login_tries": ("0", 0, "21"),
+    "security.connector_days": ("30", 30, "0"),
+    "security.private_only": ("off", False, "maybe"),
+    "security.mdns": ("off", False, "maybe"),
     "remote.hostname": ("hub.example.com", "hub.example.com", "Not A Host"),
     "remote.email": ("owner@example.com", "owner@example.com", "owner"),
     "remote.acme_window": ("03:30 Europe/Berlin", "03:30 Europe/Berlin", "25:00"),
@@ -47,6 +56,7 @@ SAMPLES = {
     "local_intake.token_file": ("/etc/hub/token", "/etc/hub/token", "token"),
     "web_instructions": ("Ask before adding a spool.", "Ask before adding a spool.", "   "),
     "events.keep_days": ("90", 90, "10"),
+    "security.device_idle_days": ("90", 90, "3"),
     "updates.schedule": ("weekly", "weekly", "monthly"),
     "updates.repo": ("someone/hub", "someone/hub", "a/b/c"),
     "updates.api": ("https://api.example.com", "https://api.example.com", "api.example.com"),
@@ -317,6 +327,7 @@ def test_source_and_exposure_keys_warn(capsys):
     for key in setting_keys.KEYS:
         assert setting_keys.KEYS[key].warn == (key == "web.push" or key.startswith(("remote.", "updates.", "local_intake."))
                                                and key != "updates.schedule"), key
+        assert setting_keys.KEYS[key].warn_off == (key == "security.private_only"), key     # turning it off opens
     for typed in ("../..", "a/..", "./b"):
         assert "a repository" in _refused(capsys, "updates.repo", typed)
 
@@ -386,6 +397,14 @@ def _web(held):
 # per key: what the program does with it. Run on parts built before the change and on parts built after.
 PROBES = {
     "web.push": lambda h: h["intake"].printers.push_on,
+    "security.require_code": lambda h: security_limits.code_asked(False),
+    "security.code_tries": lambda h: security_limits.code_tries(),
+    "trusted.days": lambda h: security_limits.trusted_days(),
+    "security.passphrase_required": lambda h: security_limits.passphrase_required(),
+    "security.login_tries": lambda h: security_limits.login_tries(),
+    "security.connector_days": lambda h: security_limits.connector_days(),
+    "security.private_only": lambda h: hostaddr.hub_open(config.load()),
+    "security.mdns": lambda h: systemd_units.mdns_on(config.load()),
     "remote.hostname": _remote("hostname"),
     "remote.email": _remote("email"),
     "remote.acme_window": _remote("window"),
@@ -403,6 +422,7 @@ PROBES = {
     "local_intake.token_file": lambda h: local_intake_install.settings(config.load())["token_file"],
     "web_instructions": lambda h: h["instructions"],
     "events.keep_days": lambda h: watch.keep_days_now(config.load()),
+    "security.device_idle_days": lambda h: (config.load().get("security") or {}).get("device_idle_days", 0),
     "updates.schedule": lambda h: updates.settings(config.load())["schedule"],
     "updates.repo": lambda h: updates.settings(config.load())["repo"],
     "updates.api": lambda h: updates.settings(config.load())["api"],

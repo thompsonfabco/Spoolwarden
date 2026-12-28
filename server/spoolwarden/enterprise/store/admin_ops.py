@@ -22,7 +22,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from xml.sax.saxutils import quoteattr
 
 import defusedxml.ElementTree as DET
@@ -568,6 +568,42 @@ def _upgrade_lock() -> Any:
     return contextlib.nullcontext() if dm.windows() else dm.transition_lock()    # Windows has no transitions
 
 
+_UPGRADE_MARK_NAME = "db-upgrade.lock"    # beside the record; held while db upgrade has the Hub stopped
+
+
+def _upgrade_mark_path() -> Path:
+    from ... import datastore_mode as dm
+
+    return dm.record_path().parent / _UPGRADE_MARK_NAME
+
+
+@contextlib.contextmanager
+def _upgrade_marked() -> Iterator[None]:
+    """For the block, `status` can tell that an upgrade is at work. A killed run's lock goes with its process."""
+    from ... import datastore_mode as dm
+
+    if dm.windows():
+        yield
+        return
+    import fcntl
+
+    path = _upgrade_mark_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)    # shared: a second upgrade is refused by the transition lock, not held here
+        yield
+    finally:
+        os.close(fd)
+
+
+def upgrade_running() -> bool:
+    """True while `db upgrade` is at work. Any account can ask, and asking takes no lock."""
+    from ... import updates
+
+    return updates._lock_listed(_upgrade_mark_path())
+
+
 def _verify_upgraded_cluster(database_xml: Path | None, *, owner_conn: Any | None = None,
                              record: Any | None = None, run: Callable[..., Any] | None = None) -> None:
     """Step 4 of §7.6: re-check config drift, roles and function rights (bootstrap.sql), render/grants/policies/RLS
@@ -664,18 +700,26 @@ def _carry_install_marker(old_major: int, new_major: int) -> None:
 
 
 @contextlib.contextmanager
-def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[str], None]) -> Any:
+def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[str], None], kept: str) -> Any:
     """For pg_upgradecluster: the old cluster has PostgreSQL's own right on pg_logical_emit_message while it is dumped.
-    Taken again when the command fails; on the new cluster bootstrap.sql takes it."""
+    Taken again when the command fails; on the new cluster bootstrap.sql takes it. A database closed to connections
+    (a restore's kept copy) makes the command refuse, so each is open while it runs and closed again after it.
+    `kept` is closed after a success even when it was found open: a killed upgrade leaves it so."""
     from . import cluster
 
     given: list[str] = []      # the databases that got the right here; only these lose it again
+    opened: list[str] = []     # the closed databases opened here, to be closed again
+
+    def close() -> None:
+        cluster.set_connections_allowed(info.port, opened, False, socket_dir=info.socket_dir, run=run_fn)
 
     def allow(allowed: bool) -> None:
         cluster.set_emit_message_public(info.port, allowed, given, socket_dir=info.socket_dir, run=run_fn)
 
     try:
         try:
+            opened.extend(cluster.closed_databases(info.port, socket_dir=info.socket_dir, run=run_fn))
+            cluster.set_connections_allowed(info.port, opened, True, socket_dir=info.socket_dir, run=run_fn)
             allow(True)
         except subprocess.CalledProcessError as exc:
             raise AdminOpError("could not prepare the old cluster for pg_upgradecluster: "
@@ -685,10 +729,33 @@ def _old_cluster_dumpable(info: Any, run_fn: Callable[..., Any], say: Callable[[
         try:
             cluster.ensure_running()
             allow(False)
+            close()
         except (OSError, subprocess.SubprocessError, StoreError) as exc:
             say(f"could not close pg_logical_emit_message on the old cluster again ({exc}); "
                 "run: sudo spoolwarden modules apply")
         raise
+    try:    # the upgraded cluster took the old one's port
+        close()
+        if kept not in opened:
+            _close_kept(info, kept, run_fn, say)
+    except (OSError, subprocess.SubprocessError) as exc:
+        say(f"could not close to connections again: {', '.join(opened)} ({exc})")
+
+
+def _close_kept(info: Any, kept: str, run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
+    """Close the restore's kept copy `kept` when an upgrade that was stopped left it open, and say so: it is known by
+    its name alone."""
+    from . import cluster
+
+    try:
+        if not cluster.databases(info.port, socket_dir=info.socket_dir, run=run_fn).get(kept):
+            return
+        cluster.set_connections_allowed(info.port, [kept], False, socket_dir=info.socket_dir, run=run_fn)
+    except (OSError, subprocess.SubprocessError) as exc:
+        say(f"could not close to connections again: {kept} ({exc})")
+        return
+    say(f"Closed the database {kept} to connections, as the copy a restore keeps is. If it is not one, open it with: "
+        f"sudo -u postgres psql -h {info.socket_dir} -p {info.port} -c 'ALTER DATABASE \"{kept}\" WITH ALLOW_CONNECTIONS true'")
 
 
 def _system_identifier(major: int, data_dir: Any, run_fn: Callable[..., Any]) -> str:
@@ -730,28 +797,30 @@ def _enabled_hub_units(run_fn: Callable[..., Any]) -> list[str]:
                               timeout=30), "returncode", 1) == 0]
 
 
-def _finish_upgrade(record: Any, old_major: int, new_major: int, database_xml: Path | None, *,
+def _finish_upgrade(record: Any, info: Any, old_major: int, new_major: int, database_xml: Path | None, *,
                     owner_conn: Any | None, run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
     """The rest of an upgrade that stopped after pg_upgradecluster: bind the record, move the units, start the Hub."""
     from . import cluster
 
     say(f"Finishing the upgrade from PostgreSQL {old_major} to {new_major} that did not complete...")
     stopped: list[str] = []
-    try:
-        with _upgrade_lock():
-            _stop_hub_units(run_fn, say, stopped)
-            cluster.ensure_running()
-            _carry_install_marker(old_major, new_major)
-            _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record, run=run_fn)
-            _move_units_to_cluster(old_major, new_major, run_fn, say)
-            # after a reboot the old cluster runs too: its start.conf still said `auto`
-            run_fn(["systemctl", "stop", cluster.cluster_unit(old_major)], capture_output=True, text=True,
-                   check=False, timeout=hostlayout.UNIT_START_TIMEOUT_S)
-        enabled = [unit for unit in _enabled_hub_units(run_fn) if unit not in stopped]
-        _start_hub_units(stopped + enabled, run_fn, say)
-    except BaseException:
-        _start_job_triggers(stopped, run_fn, say)
-        raise
+    with _upgrade_marked():
+        try:
+            with _upgrade_lock():
+                _stop_hub_units(run_fn, say, stopped)
+                cluster.ensure_running()
+                _close_kept(info, f"{record.database_name}_before_restore", run_fn, say)
+                _carry_install_marker(old_major, new_major)
+                _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record, run=run_fn)
+                _move_units_to_cluster(old_major, new_major, run_fn, say)
+                # after a reboot the old cluster runs too: its start.conf still said `auto`
+                run_fn(["systemctl", "stop", cluster.cluster_unit(old_major)], capture_output=True, text=True,
+                       check=False, timeout=hostlayout.UNIT_START_TIMEOUT_S)
+            enabled = [unit for unit in _enabled_hub_units(run_fn) if unit not in stopped]
+            _start_hub_units(stopped + enabled, run_fn, say)
+        except BaseException:
+            _start_job_triggers(stopped, run_fn, say)
+            raise
 
 
 def _drop_old_cluster(major: int, cluster_name: str, run_fn: Callable[..., Any], say: Callable[[str], None]) -> None:
@@ -835,7 +904,7 @@ def db_upgrade(
     unfinished = _unfinished_upgrade(older_stopped, run_fn)
     if unfinished is not None:
         record, from_major = unfinished
-        _finish_upgrade(record, from_major, old_major, database_xml, owner_conn=owner_conn, run_fn=run_fn, say=log_say)
+        _finish_upgrade(record, info, from_major, old_major, database_xml, owner_conn=owner_conn, run_fn=run_fn, say=log_say)
         if drop_old:
             _drop_old_cluster(from_major, cluster_name, run_fn, log_say)
         _emit_root_event(
@@ -895,51 +964,55 @@ def db_upgrade(
 
     # Step 1: Stop the Hub units.
     stopped_units: list[str] = []
-    try:
-        with _upgrade_lock():    # before anything stops: a busy lock changes nothing
-            record = _bound_record()
-            _stop_hub_units(run_fn, log_say, stopped_units)
+    with _upgrade_marked():
+        try:
+            with _upgrade_lock():    # before anything stops: a busy lock changes nothing
+                record = _bound_record()
+                _stop_hub_units(run_fn, log_say, stopped_units)
 
-            # Step 2: Take a pre-upgrade dump (11.1 format).
-            cluster.ensure_running()
-            out_dir = backups_dir or _DEFAULT_BACKUPS_DIR
-            out_dir.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            dump_path = out_dir / f"pre-upgrade-{old_major}-to-{new_major}-{stamp}.dump"
-            log_say(f"Taking pre-upgrade dump to {dump_path}...")
-            restore.dump_to_file(dump_path)
-            if dump_path.exists() and hasattr(os, "chmod"):
-                try:
-                    os.chmod(dump_path, 0o600)
-                except OSError:
-                    pass
-            # the backups folder is what operators copy off the host: sealed with the backup password, as backups are
-            dump_path = restore.seal_dump_at_rest(dump_path)
+                # Step 2: Take a pre-upgrade dump (11.1 format).
+                cluster.ensure_running()
+                out_dir = backups_dir or _DEFAULT_BACKUPS_DIR
+                out_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                dump_path = out_dir / f"pre-upgrade-{old_major}-to-{new_major}-{stamp}.dump"
+                log_say(f"Taking pre-upgrade dump to {dump_path}...")
+                restore.dump_to_file(dump_path)
+                if dump_path.exists() and hasattr(os, "chmod"):
+                    try:
+                        os.chmod(dump_path, 0o600)
+                    except OSError:
+                        pass
+                # the backups folder is what operators copy off the host: sealed with the backup password, as backups are
+                dump_path = restore.seal_dump_at_rest(dump_path)
 
-            # Step 3: Run `pg_upgradecluster -v <new> <old> spoolwarden`.
-            log_say(f"Running pg_upgradecluster -v {new_major} {old_major} {cluster_name}...")
-            cmd = ["pg_upgradecluster", "-v", str(new_major), str(old_major), cluster_name]
-            with _old_cluster_dumpable(info, run_fn, log_say):
-                res = run_fn(cmd, capture_output=True, text=True, check=False, timeout=1800)
-                if getattr(res, "returncode", 1) != 0:
-                    err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
-                    raise AdminOpError(
-                        f"pg_upgradecluster -v {new_major} {old_major} {cluster_name} failed "
-                        f"(pre-upgrade dump kept at {dump_path}): {err or f'exit {res.returncode}'}"
-                    )
+                # Step 3: Run `pg_upgradecluster -v <new> <old> spoolwarden`.
+                log_say(f"Running pg_upgradecluster -v {new_major} {old_major} {cluster_name}...")
+                cmd = ["pg_upgradecluster", "-v", str(new_major), str(old_major), cluster_name]
+                live = record.database_name if record else (cfg or {}).get("dbname")
+                with _old_cluster_dumpable(info, run_fn, log_say, f"{live or 'spoolwarden'}_before_restore"):
+                    res = run_fn(cmd, capture_output=True, text=True, check=False, timeout=1800)
+                    if getattr(res, "returncode", 1) != 0:
+                        err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
+                        raise AdminOpError(
+                            f"pg_upgradecluster -v {new_major} {old_major} {cluster_name} failed "
+                            f"(pre-upgrade dump kept at {dump_path}): {err or f'exit {res.returncode}'}"
+                        )
 
-            # Step 4: Re-check configuration files, grants, policies, RLS gate and self-check.
-            log_say("Re-checking configuration, grants, policies and start-up self-check...")
-            _update_database_xml_major(new_major, database_xml)    # first: a rerun goes by it (_unfinished_upgrade)
-            _carry_install_marker(old_major, new_major)
-            _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record, run=run_fn)
-            _move_units_to_cluster(old_major, new_major, run_fn, log_say)
+                # Step 4: Re-check configuration files, grants, policies, RLS gate and self-check.
+                log_say("Re-checking configuration, grants, policies and start-up self-check...")
+                _update_database_xml_major(new_major, database_xml)    # first: a rerun goes by it (_unfinished_upgrade)
+                _carry_install_marker(old_major, new_major)
+                _verify_upgraded_cluster(database_xml, owner_conn=owner_conn, record=record, run=run_fn)
+                _move_units_to_cluster(old_major, new_major, run_fn, log_say)
 
-        # Step 5: Start the units, keeping the old cluster stopped until --drop-old.
-        _start_hub_units(stopped_units, run_fn, log_say)
-    except BaseException:
-        _start_job_triggers(stopped_units, run_fn, log_say)
-        raise
+            # Step 5: Start the units, keeping the old cluster stopped until --drop-old. An earlier run that failed left
+            # them stopped, so the enabled ones start too.
+            enabled = [unit for unit in _enabled_hub_units(run_fn) if unit not in stopped_units]
+            _start_hub_units(stopped_units + enabled, run_fn, log_say)
+        except BaseException:
+            _start_job_triggers(stopped_units, run_fn, log_say)
+            raise
 
     dropped = False
     if drop_old:

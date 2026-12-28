@@ -270,6 +270,21 @@ class ApiTest {
         assertNull(r.bearer())
     }
 
+    @Test fun downloadApkChecksTheHubsDigestWhenItIsSent() = runBlocking {
+        val bytes = ByteArray(5000) { it.toByte() }
+        fun serve(digest: String) =
+            server.enqueue(MockResponse.Builder().code(200).addHeader("X-Content-SHA256", digest).body(okio.Buffer().write(bytes)).build())
+        val good = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        serve(good)
+        val f = tmp.newFile("c.apk")
+        api.downloadApk(f)
+        assertTrue(bytes.contentEquals(f.readBytes()))
+        serve("0".repeat(64))
+        val bad = tmp.newFile("d.apk")
+        assertEquals("damaged", failure { api.downloadApk(bad) }.code)
+        assertEquals(0L, bad.length())
+    }
+
     @Test fun downloadApkErrorMapsToApiError() {
         json("""{"error":"not_found","message":"no app package"}""", 404)
         val f = tmp.newFile("b.apk")

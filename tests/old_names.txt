@@ -147,6 +147,8 @@ BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 2
 BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
 BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 131 | S10 | 0.9.0
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
+KEEP | docs/claims.json | install/systemd/filament-kit\.service | 1 | H1 | the service file's name in the 0.8.2 tag, which a proof reads
+KEEP | docs/claims.json | /spoolman/|guides/spoolman- | 3 | S6 | addresses of website pages that state a claim
 KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
 KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 6 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912
 KEEP | server/spoolwarden/setup_console/inventory_state.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer screens: the managed Spoolman's data folder, Import from Spoolman
@@ -415,7 +417,8 @@ COUNT | N6 | server/tests/ | 297
 # 0.9.0 against 0.8.2, 1912 before: the new tests call the compatible API (/api/v1, port 7912), assert the stored
 # keys and wire codes (spoolman_url, spoolman_unreachable) and use product and fixture names that still carry the word
 # +1: the route Moonraker itself calls, for a reused number (test_reused_usage.py)
-COUNT | N7 | server/tests/ | 1972
+# +1: the caught-up job test patches the usage report's Spoolman call (test_klipper_usage.py)
+COUNT | N7 | server/tests/ | 1973
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0

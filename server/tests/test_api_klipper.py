@@ -221,6 +221,8 @@ def test_usage_routes_to_klipper():
 def test_undo_klipper_entry_409():
     r = _client().post("/api/usage/k-123/undo")
     assert r.status_code == 409 and r.json()["error"] == "recorded_by_moonraker"
+    config.save({"inventory_backend": "native"})
+    assert "Update weight" in _client().post("/api/usage/k-123/undo").json()["message"]
 
 
 def test_klipper_load_with_module_off_is_409():

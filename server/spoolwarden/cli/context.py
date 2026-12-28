@@ -18,6 +18,7 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,6 +142,25 @@ def _reads_today() -> int:
     return reads_today(config.paths().state / "reads.json")
 
 
+class _BusyAnswer(tuple):
+    """`_api_answers`' (False, url) of a Hub that said its database is busy: equal to the plain pair."""
+
+    busy = True     # what `status` asks; the other caller takes it for no answer, as before
+
+
+def _says_busy(answer: urllib.error.HTTPError) -> bool:
+    """A 503 that is the Hub's own "busy, try again shortly"."""
+    from ..enterprise.store.errors import BUSY_REASONS
+
+    if answer.code != 503:
+        return False
+    try:
+        said = json.loads(answer.read(4096))
+        return said["error"] == "ent_db_unavailable" and said["reason"] in BUSY_REASONS
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return False
+
+
 def _api_answers(port: int) -> tuple[bool, str]:
     url = f"https://127.0.0.1:{port}/api/info"
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)     # loads no CA store: nothing is checked against one
@@ -149,6 +169,9 @@ def _api_answers(port: int) -> tuple[bool, str]:
     try:
         with urllib.request.urlopen(url, timeout=Timeouts.HTTP_SHORT, context=ctx) as r:
             return r.status == 200, url
+    except urllib.error.HTTPError as e:
+        with e:
+            return _BusyAnswer((False, url)) if _says_busy(e) else (False, url)
     except (OSError, ValueError, http.client.HTTPException):
         return False, url
 

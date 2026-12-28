@@ -198,6 +198,21 @@ def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> i
     return 1
 
 
+def _start_fix() -> str:
+    """What to do about a database that cannot be reached, by where the settings say it runs."""
+    from .store import conninfo
+
+    fix = "Start the database cluster: sudo spoolwarden enterprise db start"
+    if conninfo.server_is_remote():
+        fix = "Check the database server and the network to it"
+    else:
+        try:
+            conninfo.load_config()
+        except Exception:  # noqa: BLE001 - settings that cannot be read: words true for a local and a remote database
+            fix = "Start PostgreSQL on the database's machine, then check again"
+    return fix
+
+
 def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
     from .store import audit_spool, break_glass, cluster, health
     from .store.errors import RestorePendingError, StoreError
@@ -217,7 +232,19 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
         row = {
             "state": "fail",
             "text": f"Enterprise database unreachable: {exc}",
-            "fix": "Start the database cluster: sudo spoolwarden enterprise db start",
+            "fix": _start_fix(),
+            "key": "hub.enterprise-db",
+        }
+
+    from .store import admin_ops
+
+    if row.get("state") != "ok" and admin_ops.upgrade_running():    # a start now could start the old cluster under it
+        from ..station.page import catalogue_text
+        row = {
+            "state": "fail",
+            "text": catalogue_text("check_busy_upgrade", "The database is being upgraded. Wait for it to end, then "
+                                   "look again."),
+            "fix": "",
             "key": "hub.enterprise-db",
         }
 

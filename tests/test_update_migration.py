@@ -1070,9 +1070,9 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
     for later in ('rm -rf "$VENV"', 'pip install -q --upgrade pip', "install_program" + chr(10)):
         assert at < main.index(later), later
     assert main.count("migrate_phase 4") == 1
-    probe = main.index('[ "$MIGRATE" -ne 3 ] || migrate_pip_probe')       # the first pip step: before phase 4 and the marker
+    probe = main.index("    migrate_pip_probe\n")                          # the first pip step: before phase 4 and the marker
     assert main.index('install -y python3-venv curl') < probe < at
-    assert main.count("migrate_pip_probe") == 1
+    assert main.count("    migrate_pip_probe\n") == 1
 
 
 def _wheel(path: Path, name: str, version: str, requires: str = "", lock: str = "") -> Path:
@@ -1091,7 +1091,7 @@ def _wheel(path: Path, name: str, version: str, requires: str = "", lock: str = 
     return path
 
 
-def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
+def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None, shell: str = ""):
     """`migrate_pip_probe` cut out of install.sh (with the pin reader when the script has one) and run against a real pip:
     the release wheel needs `probedep` for its `station` extra, which only the given environment can supply."""
     wheel = _wheel(tmp_path / "spoolwarden-0.8.0-py3-none-any.whl", "spoolwarden", "0.8.0", "probedep", pins)
@@ -1101,7 +1101,7 @@ def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
     script = tmp_path / "probe.sh"
     script.write_text("#!/bin/bash" + chr(10) + "set -euo pipefail" + chr(10)
                       + "die() { printf 'error: %s' \"$*\" >&2; exit 1; }" + chr(10)
-                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
+                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + shell + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
     env = {**box.env, "PIP_RETRIES": "0", "PIP_TIMEOUT": "5", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CACHE_DIR": str(tmp_path / "cache"), **(index or {})}
     box.opt.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen([BASH, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
@@ -1138,6 +1138,91 @@ def test_the_download_probe_passes_with_every_package_at_hand_and_holds_to_the_p
     out, err = proc.communicate(timeout=120)
     assert proc.returncode == 0, (out, err)
     assert _left_over(box) == []
+
+
+@unix
+@pytest.mark.parametrize("migrate, python, dependency, passes", [
+    (0, "Python 3.12.3", True, True), (0, "Python 3.12.3", False, False),
+    (0, "Python 3.13.0", True, False), (3, "Python 3.12.3", True, False)])
+def test_the_probe_with_the_index_away_asks_the_installed_venv(box, tmp_path, migrate, python, dependency, passes):
+    """without `--migrate`, a venv that stays and has every package needs no index."""
+    venv = box.root / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    if dependency:
+        dep = _wheel(tmp_path / "probedep-1.0-py3-none-any.whl", "probedep", "1.0")
+        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "-q", "--no-index", str(dep)], check=True)
+    mark = box.root / "marker"
+    mark.write_text("spoolwarden-0.7.7.whl" + chr(10) + "Python 3.12.3" + chr(10))
+    shell = (f"MIGRATE={migrate}; VENV={venv}; " + "FK" + f"_MARKER={mark}; PYVER='{python}'" + chr(10)
+             + _function("venv_stays", "# With `--migrate`"))
+    proc, _ = _probe_run(box, tmp_path, index=_closed_index(tmp_path), shell=shell)
+    out, err = proc.communicate(timeout=180)
+    assert (proc.returncode == 0) is passes, (out, err)
+    assert ("already installed" in out) if passes else ("nothing was changed" in err)
+    assert _left_over(box) == []
+
+
+def _whole_program(box, tmp_path, *, marker: bool = True):
+    """The stage as an install over a native Hub: real wheels, the whole preparation; before the installer's owner
+    the script ends with `PAST`. Returns the marker."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    name = "filament" + "-kit"  # the installed folders' name
+    for old, new in ((f"\nOPT=/opt/{name}\n", f"\nOPT={box.opt}\n"),
+                     (f"/var/backups/{name}", str(box.root / "backups")),
+                     (f"\nETC=/etc/{name}\n", f"\nETC={box.etc}\n"),
+                     (f"\nSTATE=/var/lib/{name}\n", f"\nSTATE={box.state}\n"),
+                     ('\nprepare_install "$@"\n[ -d ', '\nprepare_install "$@"\necho PAST; exit 0\n[ -d ')):
+        assert old in text, old
+        text = text.replace(old, new)
+    (box.stage / "install.sh").write_text(text, encoding="utf-8")
+    _wheel(box.stage / "spoolwarden-0.8.0-py3-none-any.whl", "spoolwarden", "0.8.0", "probedep")
+    stub = "filament" + "_kit"
+    _wheel(box.stage / f"{stub}-0.8.0-py3-none-any.whl", stub, "0.8.0")
+    _stub(box, "apt-get", "exit 0")
+    write_settings(box.etc, backend="native", modules={"server": True})
+    (box.opt / "venv").mkdir(parents=True, exist_ok=True)
+    (box.opt / "venv" / "kept").write_text("program")
+    mark = box.opt / (".fk" + "-installed")
+    if marker:
+        mark.write_text("spoolwarden-0.7.7.whl\nPython 3.12.3\n")
+    return mark
+
+
+def _closed_index(tmp_path) -> dict:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    return {"PIP_INDEX_URL": f"http://127.0.0.1:{closed}/simple/", "PIP_RETRIES": "0", "PIP_TIMEOUT": "5",
+            "PIP_CONFIG_FILE": os.devnull, "PIP_CACHE_DIR": str(tmp_path / "cache")}
+
+
+@unix
+def test_install_over_a_whole_program_with_the_index_away_changes_nothing(box, tmp_path):
+    """0.8.2's updater sets no variable: the new install.sh asks before the marker is touched."""
+    mark = _whole_program(box, tmp_path)
+    before = mark.read_text()
+    rc, out, err = sh(box, env=_closed_index(tmp_path))
+    assert rc == 1 and "nothing was changed" in err and "PAST" not in out, (out, err)
+    assert mark.read_text() == before and (box.opt / "venv" / "kept").read_text() == "program"
+    assert _left_over(box) == []
+
+
+@unix
+@pytest.mark.parametrize("marker, checked", [(False, ""), (True, "1")])
+def test_no_probe_without_a_marker_or_after_the_updaters_check(box, tmp_path, marker, checked):
+    _whole_program(box, tmp_path, marker=marker)
+    rc, out, err = sh(box, env={**_closed_index(tmp_path), "SPOOLWARDEN_PROGRAM_CHECKED": checked})
+    assert rc == 0 and "PAST" in out, (out, err)
+
+
+@unix
+def test_install_over_a_whole_program_on_a_full_disk_is_refused_before_the_download(box, tmp_path):
+    mark = _whole_program(box, tmp_path)
+    _stub(box, "df", 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\nx 9 9 2048 99%% /\\n"')
+    rc, out, err = sh(box, env=_closed_index(tmp_path))
+    assert rc == 1 and "2 MB free" in err and "MB needed; nothing was changed" in err, (out, err)
+    assert "pip could not download" not in err and mark.is_file()
 
 
 @unix

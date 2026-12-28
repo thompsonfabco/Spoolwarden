@@ -365,21 +365,46 @@ add_trust() {
     [ "${#v}" -eq 64 ] || die "--trust-cert takes the 64 hex digits of the certificate's SHA-256 fingerprint"
     MIGRATE_FLAGS+=(--trust-cert "$v")
 }
-# `--migrate` only, before phase 4 and before anything of the 0.7.x program is touched: download the program wheel and
+# Room for the new program, asked before the download: the disk of the installed one must hold one more copy of it and
+# the updater's 64 MB reserve (pip keeps old and new files side by side).
+program_space_check() {
+    local used free need
+    [ -d "$VENV" ] || return 0
+    used=$(du -sk "$VENV" 2>/dev/null | cut -f1) || used=""
+    free=$(df -Pk "$VENV" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+    case "$used:$free" in
+        *[!0-9:]* | :* | *:) echo "the free space for the new program in $VENV could not be read; not checked"; return 0 ;;
+    esac
+    need=$((used + 65536))
+    [ "$free" -ge "$need" ] || die "not enough free space for the new program on the disk of $VENV: $((free / 1024)) MB free, $(((need + 1023) / 1024)) MB needed; nothing was changed"
+}
+
+# The installed marker names this system Python: the venv is kept, not made again.
+venv_stays() {
+    [ -f "$FK_MARKER" ] && grep -qxF "$PYVER" "$FK_MARKER"
+}
+
+# With `--migrate`, and over a whole program unless the updater asked already, before anything of it is touched: download the program wheel and
 # everything `install_program` installs with it (the same extras, the same Enterprise-lock pins, the second wheel of a
 # two-wheel release) into a scratch folder, with a pip of a scratch venv. With the package index out of reach pip fails
 # here and the run ends as "nothing was changed" (the units it stopped are started again) instead of after the program
-# was replaced. The folder is removed on a pass, a failure and a kill.
+# was replaced. Without `--migrate` a failed download is passed when the venv stays (same system Python) and a dry run
+# without the index finds every package in it. The folder is removed on a pass, a failure and a kill.
 migrate_pip_probe() {
     local probe py
-    probe=$(mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
+    probe=$(mkdir -p "$OPT_DIR" && mktemp -d "$OPT_DIR/.probe.XXXXXX") || die "no scratch folder could be made; nothing was changed"
     trap 'rm -rf "$probe"' EXIT
     trap 'exit 143' TERM HUP INT
     program_pins python3 "$probe/pins" || : > "$probe/pins"         # no pins: install_program says so and goes on
     py="$probe/venv/bin/python"
     python3 -m venv "$probe/venv" || die "no scratch venv could be made; nothing was changed"
-    "$py" -m pip download -q -d "$probe/files" -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} ||
-        die "pip could not download the program and its packages from the package index (is the network up?); nothing was changed"
+    "$py" -m pip download -q -d "$probe/files" -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} || {
+        { [ "${MIGRATE:-0}" -ne 3 ] && venv_stays 2>/dev/null &&
+            "$VENV/bin/python" -m pip install --dry-run --no-index --upgrade -q --disable-pip-version-check \
+                -c "$probe/pins" "${WHEEL}[station,web]" ${STUB_WHEEL:+"$STUB_WHEEL"} >/dev/null 2>&1; } ||
+            die "pip could not download the program and its packages from the package index (is the network up?); nothing was changed"
+        echo "the packages could not be downloaded, and every one of them is already installed; going on"
+    }
     trap - EXIT TERM HUP INT
     rm -rf "$probe"
 }
@@ -824,7 +849,12 @@ say "Installing Spoolwarden ($(basename "$WHEEL"))"
 begin_program_files
 mkdir -p "$OPT"
 end_program_files
-[ "$MIGRATE" -ne 3 ] || migrate_pip_probe                  # before phase 4 and before the old venv or marker is touched
+# before phase 4 and before the old venv or marker is touched; a first install and a repair (no marker: SPOOLWARDEN_REPAIR
+# was set above) are not asked
+if [ "$MIGRATE" -eq 3 ] || { [ -z "${SPOOLWARDEN_REPAIR:-}" ] && [ "${SPOOLWARDEN_PROGRAM_CHECKED:-}" != 1 ]; }; then
+    program_space_check
+    migrate_pip_probe
+fi
 }
 
 # BEGIN INSTALLER OWNER
@@ -1333,14 +1363,16 @@ if [ ! -f "$STATE/library/current.xml" ] && [ ! -f "$STATE/library/current.json"
 fi
 [ "$MIGRATE" -ne 3 ] || migrate_phase 4                    # the program is replaced from here; the failure rule reads this
 # the installed release, kept outside the venv: a failed run can leave the venv without the program
-for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
+# (two folders can be there after a failed run: the highest number, compared as numbers, is the release)
+newest=$(for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; do
     [ -d "$info" ] || continue
     info=${info##*/spoolwarden-}
-    printf '%s\n' "${info%.dist-info}" > "$OPT/installed-release"
-done
+    printf '%s\n' "${info%.dist-info}"
+done | sort -V | tail -n 1)
+[ -z "$newest" ] || printf '%s\n' "$newest" > "$OPT/installed-release"
 begin_program_files
 rebuild=0    # 1: no whole program of this Python is here, so the venv is made again
-if [ ! -f "$FK_MARKER" ] || ! grep -qxF "$PYVER" "$FK_MARKER"; then rebuild=1; fi
+venv_stays || rebuild=1
 # What a half-written program cannot answer, kept beside it while it is whole: the oldest release a PostgreSQL Hub's
 # database allows (get.sh reads it) and the release now being put in place (status names it in its repair).
 if [ -f "$FK_MARKER" ]; then

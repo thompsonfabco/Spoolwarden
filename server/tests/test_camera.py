@@ -944,3 +944,57 @@ def test_the_relay_refuses_a_peer_that_is_not_loopback(monkeypatch):
     relay = camera.RtspRelay(Printer("P1", "x", "O1D", "127.0.0.1", CODE, True), 1)
     relay._accept(Listener([(foreign, ("192.0.2.9", 5555))]))
     assert foreign.closed
+
+
+# ---------------------------------------------------------------- an open MJPEG stream ends with its sign-in
+
+class TickingSource(FakeSource):
+    """A camera that has a new frame every 0.1 s for as long as it runs."""
+
+    def frame(self):
+        return int(time.monotonic() * 10), jpeg(1)
+
+
+@pytest.fixture
+def paired_stream(printers, tmp_path, monkeypatch):
+    """(hub, device id, the URL of P1's MJPEG stream in the Hub's own app, that device's headers)."""
+    for name in ("etc", "state", "opt"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    pairing.make_cert("fkhost", [], tmp_path / "etc")
+    config.save({})
+    token = pairing.redeem_code(pairing.issue().code)
+    device = pairing.authorize(token)[0]
+    hub = camera.Hub(lookup=printers.get, runtime_dir=tmp_path / "run", idle_stop=0.2,
+                     sources={"hls": FakeSource, "mjpeg": TickingSource})
+    server, t, base = serve_app(create_app(sm=object(), camera_hub=hub))
+    try:
+        yield hub, device, f"{base}/api/printers/P1/camera.mjpeg", {"Authorization": f"Bearer {token}"}
+    finally:
+        hub.shutdown()
+        server.should_exit = True
+        t.join(5)
+
+
+def test_a_revoked_devices_open_stream_ends_and_its_viewer_is_released(paired_stream):
+    hub, device, url, headers = paired_stream
+    with httpx.stream("GET", url, headers=headers, timeout=10) as r:
+        assert r.status_code == 200
+        chunks = r.iter_bytes()
+        next(chunks)
+        assert pairing.revoke(device)
+        started = time.monotonic()
+        for _ in chunks:
+            assert time.monotonic() - started < 10, "the stream went on after the pairing was removed"
+    assert wait_until(lambda: not hub.running("P1"), 5), "the viewer is counted out"
+
+
+def test_a_device_still_paired_keeps_its_stream_over_several_checks(paired_stream, monkeypatch):
+    hub, device, url, headers = paired_stream
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2, raising=False)
+    with httpx.stream("GET", url, headers=headers, timeout=10) as r:
+        started = time.monotonic()
+        for _ in r.iter_bytes():
+            if time.monotonic() - started > 1.5:
+                break
+        assert time.monotonic() - started > 1.5, "the stream of a paired device ended"

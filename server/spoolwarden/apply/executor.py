@@ -67,6 +67,7 @@ from .systemd_units import (
     run_checked,
     write_avahi,
     write_hub_dropin,
+    write_hub_open_dropin,
 )
 
 SNAKEOIL = ("/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key")    # the system's certificate
@@ -394,6 +395,7 @@ def _server_setup(ex: _Exec, arg: str) -> None:
     port = int(config.load()["port"])
     pkg = sys.modules.get(__package__) if __package__ else None
     (getattr(pkg, "write_hub_dropin", None) or write_hub_dropin)(ex, port)
+    (getattr(pkg, "write_hub_open_dropin", None) or write_hub_open_dropin)(ex)
     (getattr(pkg, "write_avahi", None) or write_avahi)(ex, port)
 
 
@@ -881,11 +883,19 @@ def _refuse_over_a_restore(was_off: bool) -> None:
         why += ". Enterprise is off again in the settings"
         if again:
             why += " and the Hub goes on with its files"
+            if command:    # what a restore left is found again at a start, now that database.xml says where to look
+                why += " until it next starts, which holds it until that is done"
     stopped, then = (("Enterprise was not switched on", "switch Enterprise on again") if was_off else
                      ("The Enterprise database was not set up again", "run `sudo spoolwarden modules apply` again"))
     first = f"run `sudo spoolwarden {command}`" if command else "make PostgreSQL answer"
-    raise ApplyError(f"{stopped} and nothing in its database was changed: {why}.",
-                     fix=f"{first}, then {then}" if again else first)
+    error = ApplyError(f"{stopped} and nothing in its database was changed: {why}.",
+                       fix=f"{first}, then {then}" if again else first)
+    # a finished move this record does not show: no command needs a database.xml this run made, and it would hold the Hub
+    error.drop_new_database_xml = not again
+    if was_off and not again:    # once that file is removed, no command finds the row
+        error.fix_once_dropped = ("there is nothing to run: the Hub is free again and goes on with its files. "
+                                  "Keep that database")
+    raise error
 
 
 def database_failed(e: Exception) -> ApplyError:

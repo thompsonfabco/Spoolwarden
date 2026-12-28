@@ -85,6 +85,16 @@ def _out(msg: str = "", end: str = "\n") -> None:
         print(text, end=end, flush=True)
 
 
+def _utf8_redirected() -> None:
+    """A pipe or a file gets UTF-8: the system's code page would turn names in other scripts into "?". A console keeps its
+    own encoding, and PYTHONIOENCODING still decides when it is set."""
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream, real in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__)):
+        if stream is not None and stream is real and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
+
+
 def _ask(prompt: str) -> str:
     _out(prompt + " ", end="")
     line = sys.stdin.readline() if sys.stdin is not None else ""
@@ -588,7 +598,7 @@ def _task_registered() -> bool | None:
     if sys.platform != "win32":
         return None
     try:
-        r = subprocess.run([studio.system_exe("schtasks"), "/query", "/tn", TASK_NAME], capture_output=True,
+        r = subprocess.run([studio.system_tool("schtasks"), "/query", "/tn", TASK_NAME], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         return None
@@ -994,7 +1004,8 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False, status=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from sw_sync.export_install import NativeFolderMissing, SlicerOpen, install, local_status, negotiate, stage
+    from sw_sync.export_install import (NativeFolderMissing, ReceiptUnusable, SlicerOpen, install, local_status,
+                                        negotiate, stage)
     from sw_sync.sync_slicers import native_adapters
 
     dirs.ensure()
@@ -1005,9 +1016,15 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
     try:
         with store.single_instance(dirs):
             if status:
-                rows = local_status(adapter, dirs)
+                try:
+                    rows, stopped = local_status(adapter, dirs), None
+                except ReceiptUnusable as exc:
+                    rows, stopped = exc.rows, exc
                 for name, state, build in rows:
                     _out(f"{state}: {name} (build {client.hub_text(build or 'unknown')})")
+                if stopped:
+                    _out(str(stopped))
+                    return 1
                 if not rows:
                     _out("No local receipts for this target.")
                 return 0
@@ -1032,7 +1049,11 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             files = cl.export(stamp, target, format=row["format"], schema_version=row["schema_version"],
                               manifest_sha256=row["manifest_sha256"])
             if native:
-                plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
+                try:
+                    plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
+                except OSError as exc:
+                    _out(f"Could not prepare slicer export: the preset could not be written: {store.plain_text(exc)}")
+                    return 1
                 for name, action in plan.items():
                     _out(f"{action}: {name}")
                 return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
@@ -1041,6 +1062,9 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             return 0
     except NativeFolderMissing as exc:
         _out(str(exc))
+        return 1
+    except ReceiptUnusable as exc:
+        _out(f"Could not prepare slicer export: {exc}")
         return 1
     except SlicerOpen as exc:
         _out(f"Could not prepare slicer export: {exc}.")
@@ -1051,7 +1075,10 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             words = sync.other_pc_words(exc.message)
         _out(words or "Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
-    except (OSError, ValueError, client.Offline, client.CertChanged, store.AlreadyRunning):
+    except store.AlreadyRunning:
+        _out("Another sync run is in progress; try again in a moment.")
+        return 1
+    except (OSError, ValueError, client.Offline, client.CertChanged):
         _out("Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
 
@@ -1069,12 +1096,13 @@ def cmd_recover(dirs, target, name, *, apply=False):
         dirs.ensure()
         with store.single_instance(dirs):
             state = dirs.base / "native-installs"
+            note = []  # reconcile's sentence about its word
             if name is None:
-                outcome = reconcile(adapter, state, apply=apply)
+                outcome = reconcile(adapter, state, apply=apply, say=note.append)
             else:
                 outcome = restore_previous(adapter, state, name, apply=apply)
-            _out(outcome)
-            return int(outcome == "conflict")
+            _out(": ".join([outcome, *note]))
+            return int(outcome == "conflict" and not (apply and name is None))
     except ValueError as exc:
         _out(f"Could not recover preset: {exc}")
     except (OSError, store.AlreadyRunning):
@@ -1446,7 +1474,8 @@ def _drop_schedule() -> None:
     release it had been rolled back to. Installing this release again puts it back."""
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run([studio.system_exe("schtasks"), "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
+            subprocess.run([studio.system_tool("schtasks"), "/delete", "/tn", TASK_NAME, "/f"],
+                           capture_output=True, timeout=60,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     elif _linux():
         sc, where, units = _timer_places()
@@ -1492,6 +1521,7 @@ def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bo
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_redirected()
     args = _parser().parse_args(argv)
     layout = None
     if _linux() and not args.appdata and not args.localappdata:

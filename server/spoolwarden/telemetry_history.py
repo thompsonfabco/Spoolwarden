@@ -397,21 +397,26 @@ class TelemetryHistory:
             if not path.exists():
                 return
             with snapshot_lock(path):
-                rows = self._load(path, time.time())
+                now = time.time()
                 snapshot = self._snapshot(path)
-                cursors = snapshot.get("observation_cursors")
-                compact = {"version": 1, "samples": rows}
-                days = self._days(snapshot, time.time())
+                pages, tail = telemetry_pages.unpack(snapshot)
+                days = self._days(snapshot, now)
                 telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
                 for slot in range(telemetry_pages.SLOTS):
                     telemetry_pages.guarded_page(path, slot)
-                if days:
-                    compact["observation_days"] = days
-                if cursors:
-                    compact["observation_cursors"] = cursors
-                datastore_mode.guard_store("O07", path)
-                operational_state.write(path, compact)
-                operational_state.safe_fs.fsync_dir(path.parent)
+                kept = []
+                # Any page can have expired, not only the first: a reading dated later than the clock keeps its page only.
+                for slot, skip in pages:
+                    for at, row in enumerate(telemetry_pages.read_page(path, (slot, skip)), skip):
+                        if self._recent([row], now):
+                            kept.append([slot, at])
+                            break
+                # The rows stay in their pages: all of them in one index could exceed its size limit. A version 1 index
+                # is split into free slots. A version 2 tail is shorter than a page, so no page is written for it, and
+                # no slot of a dropped page is reused before the new index is on the disk.
+                named = telemetry_pages.publish(path, kept, self._recent(tail, now), self.capacity,
+                                                cursors=snapshot.get("observation_cursors"), rollups=days)
                 # Also collect orphan pages left by an interrupted publication.
-                telemetry_pages.discard(path, range(telemetry_pages.SLOTS), committed=True)
+                unnamed = set(range(telemetry_pages.SLOTS)).difference(slot for slot, _ in named)
+                telemetry_pages.discard(path, unnamed, committed=True)
                 telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)

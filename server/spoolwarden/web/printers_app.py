@@ -61,7 +61,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .. import demo
-from .errors import Problem
+from .errors import Problem, UnknownSubscription
 from .slots import LABEL, SlotError
 
 log = logging.getLogger(__name__)
@@ -88,7 +88,7 @@ MANAGE_FIELDS = ("id", "name", "model", "model_name", "family", "ip", "host", "c
 EDIT_KEYS = ("name", "address", "port", "access_code", "api_key", "unpin")
 ADD_KEYS = ("family", "serial", "access_code", "name", "host", "port", "address", "api_key")
 PUBLIC_CHANGES_OFF = ("Printer changes from the public address are off. Open this page on the home network, or turn "
-                      "on \"Allow printer changes from the public address\" on the Hub page (Settings, General).")
+                      "on \"Allow changes from the public address\" on the Hub page (Settings, Security).")
 TAGGED_FIELDS = ("id", "vendor", "name", "location", "remaining_g")
 # The kit's refusals in the Android app's words (PrinterHelp.message); a not_found keeps the kit's own text, which
 # names what is missing (printer, slot or spool).
@@ -501,9 +501,26 @@ class PrintersApp:
             msg = "retry: 30000\ndata: " + _dump({"error": BUSY}) + "\n\n"
             return Response(msg, media_type="text/event-stream", headers=heads)
 
+        holds = self._sign_in_holds(request)
+
         async def alive():
-            return not await request.is_disconnected()
+            return not await request.is_disconnected() and await holds()
         return StreamingResponse(self.events(serial, alive), media_type="text/event-stream", headers=heads)
+
+    def _sign_in_holds(self, request: Request):
+        """What an open stream awaits between its parts: False once the sign-in that opened it has ended. Asked at most
+        every camera.STILL_SECONDS; always True where no sign-in is asked for."""
+        from ..bridge import camera
+
+        asked = time.monotonic()
+
+        async def holds() -> bool:
+            nonlocal asked
+            if getattr(getattr(request, "state", None), "user", None) is None or time.monotonic() - asked < camera.STILL_SECONDS:
+                return True
+            asked = time.monotonic()
+            return await camera._still_holds(lambda: self.intake._session_user(request) is not None)
+        return holds
 
     # ---------- camera ----------
     async def mjpeg(self, request: Request):
@@ -522,10 +539,12 @@ class PrintersApp:
             self.cameras -= 1
             up.close()      # the kit hub counts the viewer out when this connection ends
 
+        holds = self._sign_in_holds(request)
+
         async def body():
             while True:
                 chunk = await anyio.to_thread.run_sync(read, 65536)
-                if not chunk:
+                if not chunk or not await holds():
                     break
                 yield chunk
         return _Relay(body(), release, media_type="multipart/x-mixed-replace; boundary=frame",
@@ -584,7 +603,12 @@ class PrintersApp:
             raise Problem(str(e)) from None
         info["lang"] = b.get("lang")             # the phone's language, for the words of its alerts
         person = self._person(request)
-        await anyio.to_thread.run_sync(lambda: self.push_store.add(info, person=person))
+        try:
+            await anyio.to_thread.run_sync(lambda: self.push_store.add(info, person=person))
+        except SlotError:
+            raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
+        except ValueError as e:
+            raise Problem(str(e)) from None
         return {"ok": True}
 
     async def push_preferences(self, request: Request):
@@ -598,16 +622,21 @@ class PrintersApp:
             return await anyio.to_thread.run_sync(lambda: self.push_store.preferences(info, updates, person=person))
         except SlotError:
             raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
+        except UnknownSubscription as e:        # the same `code` as the Hub's, so the page can tell it apart
+            raise SlotError(str(e), code=e.code, http=400) from None
         except ValueError as e:
             raise Problem(str(e)) from None
 
     async def push_unsubscribe(self, request: Request):
         if (stop := self._in_demo()) is not None:
             return stop
-        ep = (await self._body(request)).get("endpoint")
-        if isinstance(ep, str):
-            person = self._person(request)
-            await anyio.to_thread.run_sync(lambda: self.push_store.remove(ep, person=person))
+        b = await self._body(request)
+        try:
+            info = self.push.check_subscription(b.get("subscription"))
+        except ValueError:
+            return {"ok": True}                 # an old cached page sends the endpoint alone: nothing is removed
+        person = self._person(request)
+        await anyio.to_thread.run_sync(lambda: self.push_store.unsubscribe(info, person=person))
         return {"ok": True}
 
     async def push_test(self, request: Request):

@@ -173,13 +173,8 @@ def get(tx: Any, ref: str) -> PendingSignIn | None:
     from ..store.repos import signin as signin_repo
 
     digest = hash_ref(ref)
-    row = signin_repo.pending_get(tx, digest)
-    if row is None:
-        return None
-    rec = from_row(ref, digest, row)
-    if rec.expires_at <= datetime.now(timezone.utc):
-        return None
-    return rec
+    row = signin_repo.pending_get(tx, digest)     # gives no expired row: the database's clock decides, not the Hub's
+    return None if row is None else from_row(ref, digest, row)
 
 
 def add_satisfied(
@@ -226,10 +221,5 @@ def take(tx: Any, ref: str) -> PendingSignIn | None:
     from ..store.repos import signin as signin_repo
 
     digest = hash_ref(ref)
-    row = signin_repo.pending_take(tx, digest)
-    if row is None:
-        return None
-    rec = from_row(ref, digest, row)
-    if rec.expires_at <= datetime.now(timezone.utc):
-        return None
-    return rec
+    row = signin_repo.pending_take(tx, digest)     # gives no expired row: the database's clock decides, not the Hub's
+    return None if row is None else from_row(ref, digest, row)

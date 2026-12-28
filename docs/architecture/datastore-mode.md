@@ -171,13 +171,15 @@ Keys kept in the database:
 | `locations`, `placement` | Storage places and the placing rules. |
 | `printers`, `auto_remap` | Printer entries of old layouts and slot re-mapping. |
 | `library` | Profile library address and schedule. |
-| `web.public_url`, `web.push`, `web.lan`, `web.printer_changes` | Web app settings, all but its port. |
+| `web.public_url`, `web.push`, `web.lan`, `web.public_changes`, `web.printer_changes` | Web app settings, all but its port. |
 | `remote` | Remote access. |
 | `orders`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles` | Orders file, extra tag readers, slicer and preset choices. |
 | `intake`, `local_intake`, `label_reader` | Label intake, the local reader and correction sharing. |
 | `web_instructions`, `appearance` | Page text and the default theme. |
 | `events` | Event retention. |
+| `security`, `trusted` | Security settings: wrong setup codes allowed, the connector sign-in's limits, the network announcement and the like; and the days a computer stays trusted. |
 | `inventory_printer_edits` | Whether printers may change inventory through the listener. |
+| `inventory_reader_only` | Whether a tag reader admitted by its address only looks up. |
 | `backup`, `updates`, `telemetry`, `operational_rules`, `print_management`, `setup` | Settings of those parts. |
 
 A key not named here is kept in the database.
@@ -187,13 +189,14 @@ way):
 
 | Keys | Changed with |
 |---|---|
-| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `server_name`, `model`, `reads_per_day`, `appearance.theme`, `inventory_printer_edits`, `inventory_reader_only`, `backup.keep_days`, `setup.hosts`, `web.public_url`, `web.public_changes`, `web.printer_changes`, `intake.reader`, `intake.history_keep`, `local_intake.url`, `local_intake.tier`, `label_reader.share_corrections` | `config set`, the menu `config`, the setup page |
+| `security.require_code`, `security.code_tries`, `security.passphrase_required`, `security.login_tries`, `security.connector_days`, `trusted.days` | `config set`, the setup page under Settings > Security |
 | `locations`, `placement` | `spoolwarden locations` |
 | `printers` | `spoolwarden printer` |
 | `intake.model` | not used; the label model is `model` |
 | `web.lan` | the Hub page, Settings > Security |
 | `print_management.draining` | `spoolwarden print-management drain` and `print-management end-drain` (`config get` shows it) |
-| `web.push`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
+| `web.push`, `security.private_only`, `security.mdns`, `remote.hostname`, `remote.email`, `remote.acme_window`, `library.url`, `library.schedule`, `orders.file`, `tag_sources`, `slicer_printers`, `presets_orca`, `presets_orca_nozzles`, `auto_remap`, `intake.tare_hints`, `local_intake.repo`, `local_intake.api`, `local_intake.token_file`, `web_instructions`, `events.keep_days`, `security.device_idle_days`, `updates.schedule`, `updates.repo`, `updates.api`, `updates.token_file`, `telemetry.humidity_history`, `operational_rules`, `print_management.profile`, `print_management.extensions` | `config set` only (`events.keep_days` is refused where a saved Enterprise policy decides it) |
 
 Rules:
 
@@ -314,6 +317,7 @@ The readiness check adds these reasons to the ones above:
 | Readiness reason | Operator message | Readiness action |
 |---|---|---|
 | `database_unreachable` | The database does not answer. | check the database connection and run `sudo spoolwarden datastore verify` |
+| `database_unreachable.local` | The database does not answer. | run `sudo spoolwarden enterprise db start` |
 | `database_binding_mismatch` | The database that answers is not the one this installation is bound to. | run `sudo spoolwarden datastore verify` and follow what it says |
 | `schema_mismatch` | The database schema does not fit this release. | update this Hub, or finish the database update: sudo spoolwarden update |
 | `privilege_missing` | The Hub's database account lacks rights it needs. | rights of the database were changed: run `sudo spoolwarden modules apply` |

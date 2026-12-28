@@ -51,6 +51,7 @@ export function initAlerts(page, leaveDemo) {
 }
 
 function buildRuleRows(now, home, mark, patch) {
+  const why = now.public_changes === "printers" ? "public_changes_printers_only" : "public_changes_off";
   const ruleToggle = (label, hint, checked, apply) => {
     const tog = SW.toggle({ label, hint, checked: !!checked, disabled: !home, apply });
     mark(tog._control).addEventListener("click", (e) => { if (isHubGone()) e.preventDefault(); });
@@ -94,7 +95,7 @@ function buildRuleRows(now, home, mark, patch) {
     numRow("storage_warn_percent", "alerts_storage_warn_pct", "settings_alerts_storage_unit"),
     numRow("storage_bad_percent", "alerts_storage_bad_pct", "settings_alerts_storage_unit"),
     numRow("humidity_high_pct", "alerts_humidity_high_pct", "alerts_humidity_unit"),
-    home ? null : h("p", { class: "muted" }, tt("voice_at_home")),
+    home ? null : h("p", { class: "muted" }, tt(why)),
   );
   return items;
 }
@@ -111,11 +112,12 @@ export function alertsGroup(group, { addToHome, markInstall } = {}) {
   const sec = group(SW.t("settings_alerts_title"), panel, window.SW_ALERTS?.browserSchedule?.(), recent, rulesBox);
   const hasLocal = !!(panel || recent);
   if (!hasLocal) sec.hidden = true;
-  const patch = async (body) => { const r = await api("alerts", { method: "PATCH", body }); as.last = r; return r; };
-  const mark = (c) => (home ? needsHub(c) : c);
+  const patch = async (body) => { const r = await api("alerts", { method: "PATCH", body }); as.last = { public_changes: as.last?.public_changes, ...r }; return r; };
   let waiting = false;
   function draw(v, isAway) {
-    rulesBox.replaceChildren(...[isAway && !isHubGone() ? note("warn", SW.t("shell_hub_cannot_be_reached")) : null, ...buildRuleRows(v, home, mark, patch)].filter(Boolean));
+    const can = home || v.public_changes === "on";       // at the public address the Hub says what may be changed
+    const mark = (c) => (can ? needsHub(c) : c);
+    rulesBox.replaceChildren(...[isAway && !isHubGone() ? note("warn", SW.t("shell_hub_cannot_be_reached")) : null, ...buildRuleRows(v, can, mark, patch)].filter(Boolean));
     sec.hidden = false;
   }
   function away() {

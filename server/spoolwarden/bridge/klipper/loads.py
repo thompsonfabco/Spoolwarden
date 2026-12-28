@@ -139,9 +139,25 @@ class LoadsMixin:
                     self._retry_clears(p)
                 except PrinterOffline:
                     log.info("klipper follow %s: the printer went offline; the reconcile at connect catches up", p)
+                except OSError as exc:  # the database or a file cannot be read: one line, then the usual follow pause
+                    if not _log_refusal(exc, p, "follow"):
+                        pause, _first = self._follow_pause(p)
+                        log.warning("klipper follow %s: cannot read (%s); trying again in %g s at the earliest",
+                                    p, type(exc).__name__, pause)
+                        log.debug("klipper follow %s: failure detail", p, exc_info=True)
                 except Exception as exc:  # noqa: BLE001 - Spoolman down etc.: the next update tries again
                     if not _log_refusal(exc, p, "follow"):
                         log.exception("klipper follow %s failed", p)
+
+    def _follow_pause(self, pid: str) -> tuple[float, bool]:
+        """Start or keep the printer's pause after a failure: (its length, whether this is the pass's first failure)."""
+        first, cap = FOLLOW_BACKOFF
+        until, last = self._follow_fail.get(pid, (0.0, first / 2))
+        now = self._follow_clock()
+        new = now >= until
+        pause = min(last * 2, cap) if new else last      # one doubling per pass, however many slots fail
+        self._follow_fail[pid] = (now + pause, pause)
+        return pause, new
 
     def _current(self, pid: str) -> dict[str, int | None]:
         return {s.label: s.spool_id for u in self.slots(pid) for s in u.slots}
@@ -282,12 +298,10 @@ class LoadsMixin:
         except PrinterOffline:
             raise
         except Exception as e:  # noqa: BLE001
-            first, cap = FOLLOW_BACKOFF
-            until, last = self._follow_fail.get(pid, (0.0, first / 2))
-            now = self._follow_clock()
-            pause = last if now < until else min(last * 2, cap)      # one doubling per pass, however many slots fail
-            self._follow_fail[pid] = (now + pause, pause)
-            if _log_refusal(e, pid, "follow slot"):
+            pause, new = self._follow_pause(pid)
+            if datastore_mode.refusal_from(e) is not None:
+                if new:                     # a refusal is the database's, not the slot's: one line a pass
+                    _log_refusal(e, pid, "follow slot")
                 return False
             log.warning("klipper %s %s: Spoolman could not follow (%s); trying again in %g s at the earliest",
                         pid, label, e, pause)

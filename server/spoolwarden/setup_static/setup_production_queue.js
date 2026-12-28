@@ -1,5 +1,5 @@
 // Production queue, job/plate/attempt execution, command receipts, and submission reconciliation views.
-import { api, h, hubText, S } from "./setup_core.js";
+import { productionApi as api, h, hubText, S } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 import { renderAutomationPanel } from "./setup_production_work_orders.js";
 
@@ -853,10 +853,15 @@ export function renderReconciliationView(root) {
                 confirm: SW.t("prod_action_reconcile"),
                 opener: e.currentTarget,
                 run: async ([res, ev]) => {
-                  await api(`production/submission-reconciliation/${encodeURIComponent(recId)}/resolve`, {
-                    resolution: res,
-                    evidence: ev.trim(),
-                  });
+                  try {
+                    await api(`production/submission-reconciliation/${encodeURIComponent(recId)}/resolve`, {
+                      resolution: res,
+                      evidence: ev.trim(),
+                    });
+                  } catch (x) {    // the bare word says neither what stands in the way nor what to do
+                    if (x.conflict) x.message = SW.t("prod_sub_conflict");
+                    throw x;
+                  }
                   await loadUnresolved();
                 },
               });

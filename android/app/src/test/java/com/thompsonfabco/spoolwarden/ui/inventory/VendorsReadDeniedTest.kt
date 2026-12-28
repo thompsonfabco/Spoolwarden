@@ -2,6 +2,8 @@ package com.thompsonfabco.spoolwarden.ui.inventory
 
 import android.os.Build
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -19,9 +21,11 @@ import com.thompsonfabco.spoolwarden.ui.theme.Look
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -31,6 +35,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+
+private const val SCREEN_LAG_MS = 100L // how late the screen hears of each state, as on a loaded machine
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -115,9 +121,16 @@ class VendorsReadDeniedTest {
         }
         val api = hub.api(token = "tok-paired-test")
         val model = VendorsViewModel(InventoryBackend.of { api })
+        // Compose's idle check does not see this wait, so the model is ahead of the screen for that long.
+        val late = model.state.onEach { withContext(Dispatchers.IO) { Thread.sleep(SCREEN_LAG_MS) } }
+        val drawn = AtomicReference(VendorsUi()) // the state the screen last drew
+        // Every check of the screen waits for this, never for the model alone.
+        fun awaitDrawn(wanted: (VendorsUi) -> Boolean) = rule.waitUntil(10000L) { wanted(drawn.get()) }
         rule.setContent {
             SpoolwardenTheme(Look.Workbench, Appearance.Light) {
-                VendorsScreen(model.state.collectAsState().value, model::refresh, model::rename, model::deleteVendor,
+                val ui = late.collectAsState(VendorsUi()).value
+                SideEffect { drawn.set(ui) }
+                VendorsScreen(ui, model::refresh, model::rename, model::deleteVendor,
                     model::deleteFilament, model::noteShown) { HandOff.Hidden }
             }
         }
@@ -139,7 +152,7 @@ class VendorsReadDeniedTest {
             rule.onNodeWithText(app.getString(R.string.common_try_again), ignoreCase = true).performScrollTo().performClick()
         }
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.loaded }
+        awaitDrawn { it.loaded }
         rule.onNode(hasSetTextAction() and hasText("Supplier")).performScrollTo().performTextReplacement("Draft")
         checkControls(false)
         if (pending != null) {
@@ -148,7 +161,7 @@ class VendorsReadDeniedTest {
         }
         phase.set(1)
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.failed }
+        awaitDrawn { it.failed }
         check(!shown(R.string.inventory_delete_body)) { "Pending deletion survived a denied read" }
         checkControls(true)
         assertEquals(expectRole, shown(R.string.inventory_role_denied))
@@ -157,13 +170,13 @@ class VendorsReadDeniedTest {
         assertEquals(null, model.state.value.message)
         val denial = model.state.value
         retry(2)
-        rule.waitUntil(10000L) { model.state.value != denial }
+        awaitDrawn { it.loaded && it != denial }
         assertEquals(true, model.state.value.readOnly)
         if (badList == null) assertEquals("Temporary outage", model.state.value.message)
         else check(shown(R.string.common_list_load_failed))
         checkControls(true)
         retry(3)
-        rule.waitUntil(10000L) { !model.state.value.failed }
+        awaitDrawn { it.loaded && !it.failed }
         checkControls(false)
         val pair = listOf("/api/vendors", "/api/filaments")
         val refused = pair.take(if (target == "vendors") 1 else 2)

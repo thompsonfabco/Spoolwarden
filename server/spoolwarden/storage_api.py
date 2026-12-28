@@ -175,7 +175,7 @@ def _project_positions(positions, plan):
             positions[sid] = dest
 
 
-def taken_or_unknown(sm, *, plan=None, positions=None, physical=False):
+def taken_or_unknown(sm, *, plan=None, positions=None, physical=False, why: list | None = None):
     """The spools per location, or None when Spoolman does not answer: the list is the Hub's own data and is still
     shown, the counts are unknown (a Spoolman that is down is not an empty one)."""
     try:
@@ -196,6 +196,8 @@ def taken_or_unknown(sm, *, plan=None, positions=None, physical=False):
         refused = datastore_mode.refusal_from(exc)
         if refused is not None:
             raise refused from None
+        if why is not None:
+            why.append(exc)     # for a caller that says why the spools could not be counted
         return None
 
 
@@ -491,7 +493,7 @@ def _finish_recorded(sm, step, before: Storage, made: Storage) -> dict:
 
         if e.status is None:
             raise StorageRefused(text(say("storage_error_spoolman_unreachable")), [], 502) from None
-        raise StorageRefused(text(str(e)), [], 502, told=text(e.shown, "storage_fix_refused") if e.said else None) from None
+        raise StorageRefused(text(str(e)), [], 502, told=text(e.shown, "storage_fix_refused") if e.said else None) from e
     log.info("storage locations: unfinished rename finished; %s", done["text"])
     return done
 

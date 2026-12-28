@@ -52,6 +52,7 @@ class SignInOutcome:
     datastore_refusal: dict[str, str] | None = None  # public reason and recovery fields from the helper
     busy_reason: str = ""  # why a busy database refused (errors.BUSY_REASONS): answered as busy, not as down
     rights_refused: bool = False  # the database answers and a rights check refused: answered as that, not as down
+    unanswered: bool = False  # the database gave no answer: the refusal may name its start
 
 
 def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:
@@ -86,11 +87,13 @@ def _lost_store_excs() -> tuple[type[BaseException], ...]:
 
 def _store_refusal(exc: BaseException) -> SignInOutcome:
     """The 503 answer to a sign-in the store could not serve; a busy store's reason goes with it."""
+    from .... import database_ask
     from ...store import errors as store_errors
 
     return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503,
                          busy_reason=store_errors.busy_reason(exc) or "",
-                         rights_refused=store_errors.rights_refused(exc))
+                         rights_refused=store_errors.rights_refused(exc),
+                         unanswered=database_ask.unanswered(exc))
 
 
 def _permission_denied_exc():

@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -102,7 +104,7 @@ const val SUPPORTED_API = 1
  * before each of these checks, so the switch applies without a restart; "Check for updates" always checks);
  * [install] downloads it to [apkFile] and hands it to [installer]. A revoked token or a changed certificate goes to [onProblem] (the global
  * pairing router); other failures never crash: a failed check just shows no banner. [words] puts a failure in words
- * for [UpdateUi.error].
+ * for [UpdateUi.error]. When [gitHubOn] turns false, an offer that came from GitHub goes away at once.
  */
 class Updater(
     private val source: UpdateSource,
@@ -114,6 +116,8 @@ class Updater(
     private val checkEveryMs: Long = DAY_MS,
     /** S-15 "Look for app updates by itself"; false: only [checkNow] checks. */
     private val autoCheck: suspend () -> Boolean = { true },
+    /** S-16 "Use GitHub when the Hub can't answer", as it changes. */
+    private val gitHubOn: Flow<Boolean> = flowOf(true),
 ) : ViewModel() {
     private val _state = MutableStateFlow(UpdateUi())
     val state: StateFlow<UpdateUi> = _state.asStateFlow()
@@ -121,12 +125,19 @@ class Updater(
     private var checkJob: Job? = null
     private var installJob: Job? = null
     private var lastCheckOk = false
+    private var gitHubAllowed = true // the last value of [gitHubOn]
 
     init {
         viewModelScope.launch {
             while (isActive) {
                 if (autoCheck()) check()
                 delay(checkEveryMs)
+            }
+        }
+        viewModelScope.launch {
+            gitHubOn.distinctUntilChanged().collect { on ->
+                gitHubAllowed = on
+                if (!on && _state.value.fromGitHub) dropGitHubOffer()
             }
         }
         viewModelScope.launch {
@@ -222,9 +233,28 @@ class Updater(
         }
     }
 
+    /**
+     * GitHub was switched off with its offer on screen: the offer goes, with what was said about it, and a download not
+     * yet being handed to Android stops (its file is removed by [install]). Then the Hub is asked, if the app may look
+     * by itself.
+     */
+    private fun dropGitHubOffer() {
+        if (!_state.value.writing) installJob?.cancel()
+        _state.update {
+            it.copy(
+                available = null, offeredVersion = null, fromGitHub = false, checked = false, serverTooNew = false,
+                busy = it.writing, progress = null, needsPermission = false, failure = null, error = null,
+            )
+        }
+        checkJob?.cancel()
+        checkJob = null
+        check()
+    }
+
     private suspend fun runCheck(asked: Boolean = false) {
         try {
             val info = source.info()
+            if (source.isGitHub && !gitHubAllowed) return // GitHub was switched off while it answered
             val offered = info.apkVersion?.trim()?.toIntOrNull()
             _state.update {
                 it.copy(

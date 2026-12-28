@@ -48,8 +48,9 @@ def _printers(state: dict) -> str | None:
     listed = state["printers"]["list"]
     if not listed:
         return None
-    on = sum(1 for p in listed if p["state"] == "connected")
-    off = sum(1 for p in listed if p["configured"] and p["state"] != "connected")
+    reached = ("connected", "unknown_model")    # an unknown model is reached: it counts as connected, as its row does
+    on = sum(1 for p in listed if p["state"] in reached)
+    off = sum(1 for p in listed if p["configured"] and p["state"] not in reached)
     return f"{on} connected · {off} offline"
 
 

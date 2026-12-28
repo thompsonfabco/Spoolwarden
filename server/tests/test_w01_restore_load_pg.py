@@ -110,7 +110,8 @@ _CHANGED_BY_A_RESTORE = frozenset((
     "production.job", "production.lifecycle_fact", "production.material_reservation", "production.printer_guard",
     "production.readiness", "production.scope_deployment", "production.spool_guard", "production.work_guard",
     "profiles.library_control", "sw_meta.datastore_singleton",
-    "production.command_outbox", "production.gateway_endpoint"))
+    "production.command_outbox", "production.gateway_endpoint",
+    "ops.rule_cursor", "ops.rule_intent"))      # a restore denies pending rule actions and plans from the event head
 # the amounts a load with a trigger on would count twice or move on: the same after a restore as in the backup
 _AMOUNTS = ("SELECT reserved_g, reconciled_g FROM production.material_reservation ORDER BY 1, 2",
             "SELECT outstanding_g FROM production.spool_guard ORDER BY 1",

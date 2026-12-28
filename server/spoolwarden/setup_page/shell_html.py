@@ -33,6 +33,11 @@ SHELL_SCRIPTS = (
     "setup_enterprise.js",
 )
 
+def come_back(query: str = "") -> str:
+    """The tag by which a page saying the database is away asks again by itself. The address is named without the
+    page's `#` part: a refresh to an address that has one only scrolls, and the page would stand until reloaded."""
+    return f"<meta http-equiv=refresh content='15;url=?{html.escape(query)}'>"
+
 HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "

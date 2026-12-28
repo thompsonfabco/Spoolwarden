@@ -149,6 +149,7 @@ WRITES = [
     ("settings", {"key": "station.url", "value": "http://station.example.com:5003"}), ("apply", {}),
     ("printers", {"ip": "192.0.2.40", "access_code": "12345678", "serial": SERIAL}),
     (f"printers/{SERIAL}/code", {"access_code": "87654321"}), (f"printers/{SERIAL}/forget", {}),
+    ("alerts/rules/discard", {"rule": "failure", "event_id": 1}),
 ]
 
 
@@ -1395,7 +1396,7 @@ def test_a_public_name_is_refused_even_when_it_resolves_here(app, monkeypatch):
     """DNS rebinding: an attacker's public name answering with this server's address must not open the page."""
     _resolve(monkeypatch, {"rebind.example.com": "192.0.2.10", "other.lan": "192.0.2.99"})
     r = client(app, base="https://rebind.example.com:8710").get("/setup")
-    assert r.status_code == 403 and "Settings tab" in r.text and "192.0.2.10" not in r.text
+    assert r.status_code == 403 and "Settings &gt; Security" in r.text and "192.0.2.10" not in r.text
     assert "kit.local" not in r.text and "<p>Open the setup page" in r.text    # F2: no own names to a stranger
     assert client(app, base="https://other.lan:8710").get("/setup").status_code == 403      # local, but not here
     j = post(client(app, base="https://rebind.example.com:8710"), "key", {"key": KEY},

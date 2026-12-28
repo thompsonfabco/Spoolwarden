@@ -24,6 +24,7 @@ from starlette.testclient import TestClient
 from moved_store_fixtures import moved_pg  # noqa: F401
 from spoolwarden import config, datastore_mode as dm, event_sink, events, inventory_api_clients, inventory_backends
 from spoolwarden import readiness
+from spoolwarden import moonraker_takeover as takeover
 from spoolwarden import native_inventory_service as nis
 from spoolwarden.bridge import last_print
 from spoolwarden.enterprise import policy, siem
@@ -287,7 +288,8 @@ def test_at03_6_every_operation_answers_503_and_opens_no_file(moved_pg, tmp_path
     wrong = []      # the operations that did not answer 503 with the reason
     policy_file = tmp_path / "policy.json"     # the listener's: one printer, which is also a tag reader
     policy_file.write_text(json.dumps(
-        {"bind": "0.0.0.0", "clients": [PRINTER], "nfc_readers": [PRINTER], "armed": True}), encoding="utf-8")
+        {"bind": "0.0.0.0", "clients": [PRINTER], "nfc_readers": [PRINTER], "armed": True,
+         "reader_printers": {PRINTER: "0" * takeover.MARK_LEN}}), encoding="utf-8")    # proven a printer, so it writes
     listener_asks = [(WRITER, method, path) for method, path in LISTENER_OPERATIONS] + [
         (PRINTER, "GET", "nfc/04AABBCC"), (PRINTER, "GET", "spool/1"), (PRINTER, "PUT", "spool/1/use")]
     try:

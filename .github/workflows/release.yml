@@ -81,6 +81,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "version $version, versionCode $code"
+      - name: Check the release claims in the tagged commit
+        run: python3 tools/claims.py check --release "${GITHUB_REF_NAME#v}" --ref "$GITHUB_SHA" --require-history
 
   # F-119: nothing is built, signed or published before the server tests pass on the tagged commit. The same jobs as
   # every push runs (server.yml, through workflow_call), so a release cannot rest on branch protection alone.

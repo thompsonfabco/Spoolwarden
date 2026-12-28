@@ -11,6 +11,7 @@ import { initOffline, registerServiceWorker } from "./app-offline.js";
 import { presetsTab } from "./app-presets.js";
 import { historyTab } from "./app-recent.js";
 import { inventoryGroup } from "./app-inventory.js";
+import { securityGroup } from "./app-security.js";
 import { languageGroup, leaveDemo, voiceGroup } from "./app-settings-groups.js";
 import { openTab } from "./app-spools.js";
 
@@ -166,6 +167,7 @@ function settingsBody(wide) {
     alertsGroup(group, { addToHome, markInstall }),
     voiceGroup(group),
     inventoryGroup(),
+    securityGroup(),
     group(SW.t("settings_this_hub"), HUB ? h("p", { class: "settings__hub" }, HUB) : null,
       h("p", { class: "settings__address" }, location.origin + location.pathname), hubPageLink()),
     wide && !installed() ? markInstall(group(SW.t("nav_more_home_screen"), h("p", { class: "muted" }, SW.t("nav_more_home_screen_summary", { product: PRODUCT })),

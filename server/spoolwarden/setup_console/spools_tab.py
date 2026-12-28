@@ -117,15 +117,19 @@ def _last_use(spool: dict, authority: str) -> dict | None:
 
 
 def inventory_refusal(e: InventoryError):
-    """The native inventory service's database mode refusal as the page's Refused(503) with its reason and action
-    (never 502); None for any other inventory error."""
+    """The native inventory service's database mode refusal as the page's Refused(503) with its reason and action, and
+    its maintenance refusal as a 503 with the catalogue's sentence (never 502); None for any other inventory error."""
+    from ..api.middleware import maintenance_text
     from ..setup_page import Refused
     refused = datastore_mode.refusal_from(e)
-    if refused is None:
+    busy = maintenance_text(e) if refused is None else None
+    if refused is None and busy is None:
         return None
-    fields = datastore_mode.refusal_fields(refused)
     partial = getattr(e, "partial", None)       # an AddFailed wrapping the refusal keeps the spools it already made
     extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+    if busy is not None:
+        return Refused(503, busy, code="inventory_maintenance", **extra)
+    fields = datastore_mode.refusal_fields(refused)
     return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
                    action=fields["action"], **extra)
 
@@ -155,7 +159,7 @@ def routes(page) -> list[tuple]:
             if refused is not None:
                 raise refused from None
             raise Refused(502, "The inventory is not reachable" if e.status is None else e.shown) from None
-        except Exception as e:  # noqa: BLE001 - only a database mode refusal (direct or AddFailed-wrapped) is mapped
+        except Exception as e:  # noqa: BLE001 - only a mode or maintenance refusal (direct or AddFailed-wrapped) is mapped
             refused = inventory_refusal(e)
             if refused is not None:
                 raise refused from None

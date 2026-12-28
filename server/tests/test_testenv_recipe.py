@@ -218,6 +218,23 @@ def test_a_killed_runs_temp_folder_is_pruned_but_not_a_live_ones(recipe, tmp_pat
     assert sorted(p.name for p in tmp.iterdir()) == sorted(p.name for p in (live, fresh, other, unmarked, unmarked2))  # its own one went too
 
 
+def test_a_killed_pool_busy_tests_folder_is_pruned_but_not_one_in_use(recipe, tmp_path):
+    import fcntl                                   # POSIX only, like the recipe
+    disk = tmp_path / "disk"                       # stands for the folder on the disk that the test writes to
+    dead, live, fresh, unmarked, other = (disk / f"sw-poolbusy-{n}" for n in ("aaaa_111", "bbbb2222", "cccc3333", "dddd4444", "x"))
+    for d in (dead, live, fresh, unmarked, other):
+        (d / "sw_disk").mkdir(parents=True)
+    for d in (dead, live, fresh, other):
+        (d / ".lease").touch()
+    for d in (dead, live, unmarked, other):
+        _age(d, 3)
+    with open(live / ".lease") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = recipe({"test_a.py": GOOD}, extra_env={"SPOOLWARDEN_TEST_DISK": str(disk)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in disk.iterdir()) == sorted(p.name for p in (live, fresh, unmarked, other))
+
+
 def test_a_venv_no_run_used_for_two_weeks_is_pruned(recipe, tmp_path):
     cache = tmp_path / "cache"
     stale, used, odd = cache / ("venv-" + "a" * 16), cache / ("venv-" + "b" * 16), cache / "venv-mine"

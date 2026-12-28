@@ -141,6 +141,7 @@ MESSAGES = {
     "event_text_device_paired": "{name} was paired.",
     "event_title_device_removed": "Device removed: {name}",
     "event_text_device_removed": "{name} was removed.",
+    "event_text_device_removed_idle": "{name} was removed: not used for {days} days.",
     "event_title_settings_changed": "Settings changed ({group})",
     "event_text_settings_changed_names": "Updated {names}.",
     "event_text_settings_changed": "{group} settings changed.",
@@ -302,6 +303,10 @@ MESSAGES = {
     "alerts_type_humidity": "High humidity",
     "alerts_type_setup_code": "Setup code used in place of a sign-in",
     "alerts_type_admin_login_lost": "No administrator can sign in any more",
+    "alerts_type_rule": "Alerts from your rules",
+    "alert_text_rule": "Rule {rule}, set off by event {event}.",
+    "alert_text_rule_about": "Rule {rule}, set off by event {event}: {subject}.",
+    "alert_text_rule_held": "Further rule alerts are not sent for up to an hour.",
     # refusals of a change to the alert settings (the Hub page, the command line)
     "alerts_error_body": "Send the alert settings as named values.",
     "alerts_error_unknown": "{field} is not an alert setting.",
@@ -328,6 +333,7 @@ MESSAGES = {
     "status_alerts_unreadable_fix": "Fix or remove alerts.xml in the Hub's state folder; the defaults apply meanwhile.",
     "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     "ent_db_check_unreachable_fix": "Check the database service: sudo {command} enterprise db status",
+    "ent_db_check_unreachable_local_fix": "Start the database: sudo {command} enterprise db start",
     # the command line
     "cli_alerts_heading": "Alerts · {count} of {total} on",
     "cli_alerts_columns": "Key|Alert|Events|State",
@@ -363,6 +369,26 @@ MESSAGES = {
     "cli_low_last": "Last one",
     "cli_low_none": "No spools are running low (at or under {grams} g).",
     "cli_low_change": "Change the limit: sudo {command} alerts set running-low <grams>",
+    # why a planned rule action was denied or did not finish (rule_journal.REASONS)
+    "settings_rule_reason_rule_changed": "The rule was changed, switched off or removed.",
+    "settings_rule_reason_event_gone": "The event behind it was changed or is no longer kept.",
+    "settings_rule_reason_too_old": "The event was too old to act on.",
+    "settings_rule_reason_not_allowed": "The action was not allowed.",
+    "settings_rule_reason_owner_missing": "The rule's action or trigger is no longer there.",
+    "settings_rule_reason_restored": "It was still waiting when a backup was restored.",
+    "settings_rule_reason_failed": "Not finished. The action may have run and is not run again.",
+    "settings_rule_reason_too_many": "The limit of rule alerts for one hour was reached. Further alerts are not sent.",
+    "settings_rule_reason_uncertain": "No clear answer: the alert may have been sent. It is not sent again.",
+    # removing a claimed or denied rule action by hand (rule_execution.discard)
+    "settings_rule_discard_ask_claimed": "Event {event}, rule {rule}: the action may already have run. Discarding removes the entry only; it does not undo the action and does not run it again.",
+    "settings_rule_discard_ask_denied": "Event {event}, rule {rule}: the action was denied and did not run. Discarding removes the entry; the action is not run.",
+    "settings_rule_discard_waiting": "This entry is still waiting to run and cannot be discarded.",
+    "settings_rule_discard_running": "The action may still be running, try again later.",
+    "settings_rule_discard_busy": "The rule queue is in use, try again later.",
+    "settings_rule_discard_unrecorded": "The entry stays: discarding it could not be recorded.",
+    "cli_rule_discard_missing": "There is no such entry in the rule queue.",
+    "cli_rule_discard_file": "On this Hub only the setup page can discard an entry: Settings > Alerts > Inspect rule queue.",
+    "cli_rule_discarded": "Discarded the entry for event {event}, rule {rule}.",
 }
 
 
@@ -380,6 +406,16 @@ _DB_REFUSED = {
     "slots": "event_enterprise_db_refused_slots",
     "closed": "event_enterprise_db_refused_closed",
     "other": "event_enterprise_db_refused_other",
+}
+
+# the status of a rule queue entry -> the question before it is discarded
+DISCARD_QUESTIONS = {"claimed": "settings_rule_discard_ask_claimed", "denied": "settings_rule_discard_ask_denied"}
+# the outcome of a discard -> why the entry is still there
+DISCARD_REFUSALS = {
+    "waiting": "settings_rule_discard_waiting",
+    "running": "settings_rule_discard_running",
+    "busy": "settings_rule_discard_busy",
+    "unrecorded": "settings_rule_discard_unrecorded",
 }
 
 
@@ -482,6 +518,11 @@ def words(ev: dict) -> tuple[str, str]:
             if kind in spec.kinds and spec.message is not None:
                 return spec.message(ev)
     sub = ev.get("subject") or {}
+    if kind == "rule.alert":  # the title is what root wrote in the rule
+        about = sub.get("type") != "hub" and (sub.get("name") or sub.get("id"))
+        text = say("alert_text_rule_about" if about else "alert_text_rule", rule=_d(ev, "rule"),
+                   event=_d(ev, "event"), **({"subject": about} if about else {}))
+        return _d(ev, "message"), _more(text, say("alert_text_rule_held") if _d(ev, "held") else "")
     if kind == "print.runout":
         return say("alert_title_runout", printer=_printer(ev)), _with_percent(ev, "alert_text_runout")
     if kind == "print.paused":
@@ -596,7 +637,9 @@ def words(ev: dict) -> tuple[str, str]:
     if kind in ("device.paired", "device.removed"):
         name = sub.get("name") or sub.get("id") or say("alert_device_unknown")
         what = kind.split(".", 1)[1]
-        return say(f"event_title_device_{what}", name=name), say(f"event_text_device_{what}", name=name)
+        text = (say("event_text_device_removed_idle", name=name, days=_d(ev, "days")) if _d(ev, "reason") == "idle"
+                else say(f"event_text_device_{what}", name=name))
+        return say(f"event_title_device_{what}", name=name), text
     if kind == "settings.changed":
         grp = _d(ev, "group") or _d(ev, "feature") or say("event_settings_group_hub")
         names = _d(ev, "names")
@@ -812,6 +855,9 @@ def action_of(ev: dict) -> dict | None:
     if ev.get("kind") == "humidity.high":
         place = "printer" if sub.get("type") == "printer" else "devices"
         return {"place": place, "id": sub.get("id") or ""}
+    if ev.get("kind") == "rule.alert":
+        place = {"printer": "printer", "device": "devices"}.get(sub.get("type"))
+        return {"place": place, "id": sub.get("id") or ""} if place else None
     place = _ACTION.get(ev.get("kind", "")) or _ACTIVITY_ACTION.get(ev.get("kind", ""))
     if place is None:
         return None

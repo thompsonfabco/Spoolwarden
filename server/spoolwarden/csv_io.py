@@ -996,7 +996,8 @@ def import_locations(
 
     val_problems = storage.validate(merged.locations, before_st.locations)
     positions = {}
-    taken = (storage_api.taken_or_unknown(sm, plan=before_st.rename_plan, positions=positions)
+    unread: list = []        # why the spools could not be counted
+    taken = (storage_api.taken_or_unknown(sm, plan=before_st.rename_plan, positions=positions, why=unread)
              if sm is not None else None)
     if taken is not None:
         val_problems = [*val_problems, *storage_api.check_change(before_st, merged, taken)]
@@ -1031,6 +1032,10 @@ def import_locations(
         try:
             if renamed and sm is not None:
                 if taken is None:
+                    from .api.middleware import maintenance_text
+                    busy = maintenance_text(unread[0]) if unread else None
+                    if busy is not None:
+                        raise CsvError(busy, status=503, code="inventory_maintenance")
                     raise CsvError(storage_api.say("storage_error_spoolman_unreachable"), status=502,
                                    code="spoolman_unreachable")
                 inventory.rename_locations(sm, renamed, publication=(before_st, merged))

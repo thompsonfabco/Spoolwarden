@@ -124,7 +124,8 @@ def _open_archive(archive: Path, work: Path, record: dm.Record, *, yes: bool, as
         raise Refused("archive", f"the backup cannot be read ({e.strerror or type(e).__name__}). Nothing was "
                       "changed") from None
     except (backup_crypt.WrongPasswordOrDamaged, policy.BackupError) as e:
-        raise Refused("archive", f"{e}. Nothing was changed") from None
+        said = str(e).removesuffix(" Nothing was changed.").rstrip(".")      # it may say so itself
+        raise Refused("archive", f"{said}. Nothing was changed") from None
     why = verifier.refusal(found)
     if why:
         raise Refused("release", f"{why}. Nothing was changed")

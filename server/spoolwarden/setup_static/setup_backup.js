@@ -419,6 +419,7 @@ function restorePart() {
 export function backupsGroup() {
   const feature = S.modules.find((m) => m.name === "backup"), box = boxFor("backup"), list = h("div");
   const warn = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_warning") });
+  warn.hidden = true;    // only the list says whether a password is set, and a locked page has no list
   // backups refused while Enterprise is on without a backup password (the list's `backups_stalled`; an older Hub sends none)
   const stalled = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_stalled") });
   stalled.classList.add("backups__stalled");

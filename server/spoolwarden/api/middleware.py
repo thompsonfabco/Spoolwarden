@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from .. import audit_read, config, datastore_mode, datastore_status, demo, event_kinds, event_sink, http_body, modules, pairing
+from .. import audit_read, config, datastore_mode, datastore_status, demo, event_kinds, event_sink, http_body, modules, pairing, security_limits
 from ..bridge import auto_slot, camera, family, loading, mapping, usage
 from ..bridge.connection import PrinterOffline, UnknownPrinter
 from ..bridge.slottest import NoStatus, PrinterBusy
@@ -170,6 +170,8 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
             code="schema_incompatible",
         )
     if PermissionDenied and isinstance(e, PermissionDenied):
+        if _rights_refused(e):    # the Hub's role lacks a right: signing in again would not help
+            return _db_unavailable_response(e)
         return JSONResponse(
             {"error": "session_expired", "code": "session_expired", "message": "your session has expired; sign in again"},
             status_code=401,
@@ -250,11 +252,7 @@ def _bridge_error(e: Exception) -> JSONResponse | None:
     if isinstance(e, family.NotSupported):
         return _err(409, "not_supported", str(e) or "this printer does not support that")
     if isinstance(e, family.RecordedByMoonraker):
-        return _err(
-            409,
-            "recorded_by_moonraker",
-            "Moonraker recorded this usage in Spoolman; correct it in Spoolman (the kit cannot undo it)",
-        )
+        return _err(409, "recorded_by_moonraker", family.recorded_by_moonraker_text(config.load()))
     return None
 
 
@@ -453,6 +451,7 @@ STATION_WEB_ROUTES = (
 OAUTH_WEB_ROUTES = (("POST", "/api/oauth/web/state"), ("POST", "/api/oauth/web/change"))  # the web unit's connector sign-ins
 WEB_ROUTES = (  # the kit routes the web unit's token may call
     ("POST", "/api/auth/approver"),
+    ("GET", "/api/security"),
     ("GET", "/api/printers"),
     ("POST", "/api/printers"),
     ("POST", "/api/printers/scan"),
@@ -711,8 +710,8 @@ _PRINTER_WRITE = re.compile(r"/api/printers(?:/[^/]+)?")
 _PRINTER_POST_PATHS = frozenset({"/api/printers", "/api/printers/test", "/api/printers/scan"})  # printer changes by POST
 _PRINTER_WRITE_METHODS = frozenset({"PATCH", "DELETE"})
 PUBLIC_PRINTER_CHANGES_OFF = (
-    'Printer changes from the public address are off. Turn on "Allow printer changes from '
-    'the public address" on the setup page (Settings, General), or use the page on the home network.'
+    'Printer changes from the public address are off. Turn on "Allow changes from '
+    'the public address" on the setup page (Settings, Security), or use the page on the home network.'
 )
 
 
@@ -727,6 +726,11 @@ def _web_printer_changes_ok(device: str) -> bool:
     if (config.load().get("web") or {}).get("printer_changes") is True:
         return True
     return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())
+
+
+def _home_changes_ok(device: str) -> bool:
+    """The alert and voice writes: the Hub's own page at home always, the web unit while both public flags are on."""
+    return _is_intake_device(device) or security_limits.public_state(config.load()) == "on"
 
 
 def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
@@ -1016,7 +1020,7 @@ WEB_UNIT_HOP = "x-spoolwarden-web-unit"
 APPROVAL_CLIENT = "mcp-approval"
 # the routes where the web unit may vouch for the browser's address
 _WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout",
-                                 "/api/web/add"})
+                                 "/api/web/add", "/api/voice", "/api/voice/test"})
 
 
 def _own_address(request: Request):
@@ -1187,6 +1191,9 @@ def _rbac_denied(user: dict, method: str, path: str) -> str | None:
     if req is None:
         return "unmapped"
     fn_key, need_level = req
+    if (user.get("type") == "device" and user.get("role") in ("device-web", "device-intake")
+            and (method, path) == ("GET", "/api/security")):
+        return None     # the web unit's read-only view; the web app asks the signed-in user for system.settings itself
     if user.get("type") == "device" and user.get("kind") == "cli" and path == "/api/import/spools":
         # `import spools` hands its file to the Hub. It adds spools and nothing else, which the command line may do
         fn_key = "spools.inventory"
@@ -1311,6 +1318,13 @@ async def _pc_user_device(request: Request, session_id: str) -> tuple[str | None
 
 
 async def _check_device_scope(request: Request, device: str, scope: str, path: str) -> JSONResponse | None:
+    home_ok = False
+    if scope == "web" and _home_web_may(request.method, path):
+        from ..enterprise.store.errors import StoreUnavailable
+        try:    # the setting is in the database in ENTERPRISE_PG
+            home_ok = await run_in_threadpool(_home_changes_ok, device)
+        except StoreUnavailable as exc:
+            return _store_error_response(exc)
     if scope == pairing.PC_SYNC_SCOPE and path not in _PC_SYNC_PATHS:
         return _err(403, "forbidden", "the PC pairing token is for the sync routes only")
     if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope, request.state):
@@ -1320,7 +1334,7 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
     if (
         scope == "web"
         and not _web_may(request.method, path)
-        and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))
+        and not home_ok
         and not await run_in_threadpool(_enterprise_web_may, request.method, path)
         and not await run_in_threadpool(_web_save_may, request, device)
     ):
@@ -1644,6 +1658,20 @@ async def _status_answer(request: Request, sign_in):
 
     return await datastore_status.limited(request, answer(), lambda: told(
         datastore_status.withheld(functools.partial(datastore_status.silent, wait=False))))
+
+
+def stream_still(request: Request):
+    """The check a long answer repeats to learn whether the proof that opened it still holds, called in a thread.
+    None for a caller without one the Hub can ask again (a custom sign-in provider)."""
+    if getattr(request.state, "paired_device_id", None) is not None:
+        device_token = request.headers.get("authorization", "").partition(" ")[2].strip()
+        return lambda: pairing.authorize(device_token) is not None    # an open stream counts as use
+    token = getattr(request.state, "token", None)
+    if not token:
+        return None
+    if token.startswith("fka_"):
+        return lambda: _check_service_account_token(token, _client_address(request))[0] is not None
+    return lambda: _verify_enterprise_token(token, touch=False)[0] is not None
 
 
 def _authed(handler):

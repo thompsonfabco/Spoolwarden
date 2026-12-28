@@ -907,6 +907,13 @@ def _apply_live_rules(conn: Any, cur: Any, live: dict[str, Any], *, allow_wider:
     elif high_id > dump_last_id:
         cur.execute("UPDATE audit.chain_head SET last_id = %s WHERE singleton", (high_id,))
 
+    # A restore never runs a planned rule action: pending intents are denied and planning starts at the event head.
+    # Claimed and denied intents stay as evidence.
+    cur.execute("SELECT to_regclass('ops.rule_intent') IS NOT NULL AND to_regclass('ops.rule_cursor') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute("UPDATE ops.rule_intent SET status = 'denied', reason = 'restored' WHERE status = 'pending'")
+        cur.execute("UPDATE ops.rule_cursor SET event_id = %s", (high_id,))
+
     _write_fresh_ctx_key(cur)
     render.apply_manifest(conn, additive=False)
     render.check_rls_gate(conn)

@@ -419,6 +419,7 @@ def _w_drill(data: Data, out: Out) -> None:
 # ---------------------------------------------------------------- writers: operational state
 
 def _w_rules(data: Data, out: Out) -> None:
+    # `reason` stays out: the older program does not know it.
     for row in data.rows("ops.rule_cursor"):
         pending = [{k: r[k] for k in ("rule", "event_id", "action", "arguments", "status", "definition",
                                       "event_digest") if r[k] is not None}

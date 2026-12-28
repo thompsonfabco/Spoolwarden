@@ -9,6 +9,7 @@ const AH = { "aria-hidden": "true" };
 function paintLock(chip, loading) {
   const [ic, word, hint, name] = LOCK_STATES[lock.state];
   chip.dataset.state = lock.state;
+  chip.hidden = lock.off;
   chip.setAttribute("aria-label", t(name));
   chip.replaceChildren(icon(ic, "icon--s"), h("span", { class: "chip__word" }, t(word)), loading
     ? h("span", { class: "chip__hint skeleton__line", ...AH }) : h("span", { class: "chip__hint", ...AH, text: t(hint) }));
@@ -51,7 +52,7 @@ async function lockOptions(chip) {
 export function unlock(change, run, onCancel, opener) {
   const code = field({ type: "secret", name: "code", label: t("unlock_field_label"), hint: t("unlock_field_hint"),
     short: true, mono: true, attrs: { inputmode: "numeric" } });
-  const trust = lock.trustOffered ? check({ label: t("unlock_trust"), name: "trust" }) : null;
+  const trust = lock.trustOffered ? check({ label: t("unlock_trust", { count: lock.trustDays }), name: "trust" }) : null;
   return ask({
     kind: "entry",
     title: t("unlock_title"),
@@ -78,7 +79,7 @@ export function unlock(change, run, onCancel, opener) {
       if (trust && trust._control.checked) {
         const r = await api(setting("trustPath"), { method: "POST", body: { code: digits }, code: false });
         setLock("trusted", { trustId: r.id, until: r.until || "" });
-        toast(t("unlock_toast_trusted"));
+        toast(t("unlock_toast_trusted", { count: lock.trustDays }));
       } else { setLock("unlocked", { code: digits }); toast(t("unlock_toast_unlocked")); }
       return true;
     },

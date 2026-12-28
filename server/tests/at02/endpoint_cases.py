@@ -283,7 +283,7 @@ def test_outage_endpoints(unavailable_pg, surface, tmp_path, monkeypatch, at02_t
                 generation = dm.read_mode().record.generation
                 assert mode["state"] == "ok" and mode["text"] == f"database mode: PostgreSQL (generation {generation})"
                 assert database["state"] == "fail" and database["text"].startswith("Enterprise database unreachable since ")
-                assert database["fix"] == "Check the database service: sudo spoolwarden enterprise db status"
+                assert database["fix"] == "Start the database: sudo spoolwarden enterprise db start"
 
 
 def _lose_settings(fault):

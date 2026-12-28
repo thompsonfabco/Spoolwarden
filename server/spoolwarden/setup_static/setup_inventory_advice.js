@@ -19,8 +19,12 @@ export function inventoryAdvice() {
     const place = field({ label: t("adv_preferred"), optional: true });
     const finish = check({ label: t("adv_finish"), checked: true }), swap = check({ label: t("adv_swap") });
     const results = h("div", { "aria-live": "polite" });
+    const rounded = n => Math.round(n * 1000) / 1000; // a subtraction of grams leaves binary fractions
+    const held = s => s.committed_g > 0 ? " · " + t("adv_reserved", { grams: rounded(s.committed_g) }) : "";
+    const basis = res => h("p", {}, t(res.reserved === "net" ? "adv_stock_net" : "adv_stock"));
     const description = r => h("li", {}, h("a", { href: "#spools/" + r.id }, "#" + r.id), " · ", t("adv_" + r.reason),
-      " · ", r.reason === r.match ? "" : t("adv_" + r.match) + " · ", r.usable_g == null ? t("common_unknown") : r.usable_g + " g",
+      " · ", r.reason === r.match ? "" : t("adv_" + r.match) + " · ", r.usable_g == null ? t("common_unknown") : rounded(r.usable_g) + " g",
+      held(r),
       " · ", t(r.state === "opened" ? "adv_opened" : "common_sealed"), " · ", r.location || t("common_unknown"),
       " · ", t("adv_dates", { expiry: r.expiry || t("common_unknown"), age: r.age_date || t("common_unknown") }));
     const rank = btn(t("adv_rank"), { run: async () => {
@@ -29,7 +33,7 @@ export function inventoryAdvice() {
           grams: value(grams), temperature_c: value(temp), nozzle_mm: value(nozzle),
           hardened: hardened._control.value ? hardened._control.value === "yes" : null,
           location: place._control.value, finish_partials: finish._control.checked, manual_swap: swap._control.checked });
-        results.replaceChildren(h("p", {}, t("adv_stock")), h("p", {}, t("adv_order")),
+        results.replaceChildren(basis(result), h("p", {}, t("adv_order")),
           h("ol", {}, ...result.eligible.map(description)), h("ul", {}, ...result.excluded.map(description)));
         if (result.manual_swap.length) results.append(h("p", {}, t("adv_combined", { grams: result.combined_g })),
           h("ol", {}, ...result.manual_swap.map(description)));
@@ -84,9 +88,9 @@ export function inventoryAdvice() {
           tools: [...inputs.values()].map(make => make()) });
         capacity.replaceChildren(h("p", {}, t("adv_copies", { copies: report.copies ?? t("common_unknown") })),
           ...(printer._control.value ? [h("p", {}, t(report.slot_source === "reported" ? "adv_reported_slots" : "adv_unknown_slots"))] : []),
-          h("p", {}, t("adv_stock")), ...report.tools.map(r => h("p", {}, t("adv_breakdown", {
-            tool: r.tool, grams: r.available_g, per: r.per_copy_g ?? t("common_unknown"), fixed: r.fixed_g ?? t("common_unknown"),
-            spools: r.allocation.map(s => "#" + s.id + " (" + s.grams + " g)").join(", ") || "—" }),
+          basis(report), ...report.tools.map(r => h("p", {}, t("adv_breakdown", {
+            tool: r.tool, grams: rounded(r.available_g), per: r.per_copy_g ?? t("common_unknown"), fixed: r.fixed_g ?? t("common_unknown"),
+            spools: r.allocation.map(s => "#" + s.id + " (" + rounded(s.grams) + " g" + held(s) + ")").join(", ") || "—" }),
             ...r.issues.map(issue => " · " + t("adv_" + issue)))));
       } catch (e) { warn(capacity, e); }
     } });

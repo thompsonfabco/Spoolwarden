@@ -36,13 +36,12 @@ from . import adapters, detect, discovery, lanes
 from . import manual as kmanual
 from . import usage as kusage
 from . import hardware as kh
-from .adapters.base import UnitState
+from .adapters.base import SENSORS, UnitState, sensor_values
 from .loads import LoadsMixin
 from .moonraker import Moonraker, MoonrakerError, Offline, Subscriber, Unauthorized
 
 log = logging.getLogger(__name__)
 COMMON = ("print_stats", "toolhead", "virtual_sdcard", "heater_bed", "webhooks", "display_status")
-SENSORS = ("filament_switch_sensor ", "filament_motion_sensor ")    # Klipper's runout sensors: `filament_detected`
 GCODE_STATE = {"printing": "RUNNING", "paused": "PAUSE", "complete": "FINISH", "cancelled": "FAILED",
                "error": "FAILED", "standby": "IDLE"}
 SPOOL_CACHE = 30.0
@@ -184,8 +183,8 @@ class _Conn:
         with self.lock:
             spool = self.spool_id if changes != self.spool_changes else spool   # a tap since that read wins
             self.objects, self.detected, self.webcams, self.spool_id, self.lane_db = objs, d, cams, spool, lane_db
-            for gone in [o for o in self.status if o.startswith("gcode_macro ") and o not in objs]:
-                del self.status[gone]     # a macro this Klipper no longer has (a pack rolled back) must not look present
+            for gone in [o for o in self.status if o.startswith(("gcode_macro ", *SENSORS)) and o not in objs]:
+                del self.status[gone]     # a macro (a pack rolled back) or a sensor this Klipper no longer has
             self.spoolman_warning, self.spoolman_connected = warn, connected
             self.nozzle = nozzle
         # set before the websocket starts: a Klipper event arriving on it afterwards must win over this
@@ -667,7 +666,8 @@ class KlipperFamily(LoadsMixin):
         """What the event watcher reads (None for a printer with no connection): `state` (the connection's), `print`
         (print_stats.state), `job`, `percent`, `message` (print_stats.message, Klipper's own error text), `sensors`
         ({object: filament_detected} for the runout sensors that are switched on) and `slot` ({label, present} of the
-        filament system's active slot, None when it has none or does not say; left out when `slot` is False, which
+        filament system's active slot, None when it has none or does not say (always for one extruder, whose sensors
+        are in `sensors`); left out when `slot` is False, which
         saves reading the filament system on every temperature update)."""
         c = self._conn(pid)
         if c is None:
@@ -675,12 +675,10 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             st = dict(c.status)
         ps = st.get("print_stats") or {}
-        sensors = {k: v["filament_detected"] for k, v in st.items()
-                   if k.startswith(SENSORS) and isinstance(v, dict) and isinstance(v.get("filament_detected"), bool)
-                   and v.get("enabled", True) is not False}
+        sensors = sensor_values(st)
         active = None
         try:
-            units = self.slots(pid) if slot else []
+            units = self.slots(pid) if slot and self.model(pid)[2].name != "single" else []
         except datastore_mode.DatastoreRefused:
             raise
         except Exception:  # noqa: BLE001 - an odd status must not stop the watcher
@@ -780,8 +778,8 @@ class KlipperFamily(LoadsMixin):
         units = adapter.read(fresh, None, None, model, system, self.hw())
         if not sub.connected or sub.drops != drops:
             return None
-        if not any(slot.present is not None for unit in units for slot in unit.slots):
-            units = ()
+        if adapter.name == "single" or not any(slot.present is not None for unit in units for slot in unit.slots):
+            units = ()    # one extruder's sensor is for its slot's words only: no job decision rests on it
         return {"gcode_state": state, "updated": observed, "status_at": status_at, **marks,
                 "session": session, "temps": _temps(fresh),
                 "percent": progress * 100 if type(progress) in (int, float) and 0 <= progress <= 1 else None,
@@ -871,7 +869,7 @@ class KlipperFamily(LoadsMixin):
         for pid in sorted(kusage.waiting_printers() | set(self._conns.copy())):     # each is looked at once after a start
             c = self._conn(pid)
             if c is not None and c.state in ONLINE:
-                kusage.catch_up_if_waiting(pid, c.client)
+                kusage.catch_up_if_waiting(pid, c.client, known=self._job_spool(c))
 
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)
@@ -896,17 +894,28 @@ class KlipperFamily(LoadsMixin):
             return
         with c.lock:
             spool_id = kusage.job_spool_id(job, c.spool_id)
-        spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
+        known = self._job_spool(c)
+        spool, origin = known(spool_id)
+        kusage.record(pid, job, spool_id, spool=spool, origin=origin, client=c.client, known=known)
+
+    def _job_spool(self, c):
+        """What the Hub knows of a job's spool number on printer `c`: a function giving (spool, origin). The origin,
+        and with it the price, is taken only when the printer reports to this inventory (asked once)."""
         from ...inventory_identity import observation
-        origin = observation(spool)
-        if origin:
-            try:
-                report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
-            except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
-                report = {}
-            if report.get("match") != "same":
-                origin = {}
-        kusage.record(pid, job, spool_id, spool=spool, origin=origin, client=c.client)
+
+        same: list[bool] = []       # the answer about the printer's inventory, once asked
+
+        def known(spool_id):
+            spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
+            origin = observation(spool)
+            if origin and not same:
+                try:
+                    report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
+                except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
+                    report = {}
+                same.append(report.get("match") == "same")
+            return spool, origin if origin and same[0] else {}
+        return known
 
     # --- camera --------------------------------------------------------------------------------------------------
     def camera_url(self, pid: str) -> str | None:

@@ -129,11 +129,13 @@ function renderDrainBanner(st, ended) {
     admitted: st.admitted_commands ?? st.admitted_count ?? 0,
     uncertain: st.uncertain_commands ?? st.uncertain_count ?? 0,
   });
+  // the runs that keep a drain open and are in none of the three counts, such as an assigned plate
+  const runs = SW.t("prod_drain_runs", { runs: (st.active_attempts || 0) + (st.uncertain_attempts || 0) });
   // A hold outranks closure, and closure is claimed only when the status says admission is closed.
   const key = st.recovery_hold ? "prod_drain_hold" : st.admission_open === false ? "prod_drain_closed" : "prod_drain_open";
   return h("div", { class: "banner banner--warn", role: "status" },
     SW.icon("warning", "icon--s"),
-    h("p", { class: "banner__text" }, SW.t(key), " ", counts, st.draining ? " " + SW.t("prod_drain_end_how") : ""),
+    h("p", { class: "banner__text" }, SW.t(key), " ", counts, " ", runs, st.draining ? " " + SW.t("prod_drain_end_how") : ""),
     ...endDrainControl(st, ended));
 }
 

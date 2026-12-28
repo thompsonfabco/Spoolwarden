@@ -80,7 +80,10 @@ def _fail_closed(cfg: dict):
 def _listener(cfg: dict):
     from .. import moonraker_takeover
     s = moonraker_takeover.state(cfg)
-    return {"on": s.on, "armed": s.armed, "port_holder": s.port_holder, "port_reason": s.port_reason, "printer_edits": s.printer_edits}
+    out = {"on": s.on, "armed": s.armed, "port_holder": s.port_holder, "port_reason": s.port_reason, "printer_edits": s.printer_edits}
+    if (cfg.get("native_moonraker") or {}).get("nfc_readers"):      # only a Hub with a tag reader's address has the switch
+        out["reader_only"] = moonraker_takeover.reader_only(cfg)
+    return out
 
 
 def state_body(sm) -> dict:

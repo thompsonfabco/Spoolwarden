@@ -485,8 +485,25 @@ def test_push_store_unsubscribe_and_file_mode(pushapp, env):
     assert f.exists() and "fcm.googleapis.com" in f.read_text()
     if sys.platform != "win32":
         assert (f.stat().st_mode & 0o777) == 0o600
-    c.post(P + "/push/unsubscribe", json={"endpoint": good_sub()["subscription"]["endpoint"]}, headers=H)
+    c.post(P + "/push/unsubscribe", json=good_sub(), headers=H)
     assert "<sub " not in f.read_text()
+
+
+def test_push_only_the_phone_itself_removes_or_replaces_its_subscription(pushapp, env):
+    c = signed(pushapp)
+    assert c.post(P + "/push/subscribe", json=good_sub(), headers=H).status_code == 200
+    f = config.paths().web / "push.xml"
+    before = f.read_bytes()
+    other = good_sub()
+    other["subscription"]["keys"] = {"p256dh": "k2", "auth": "a2"}
+    old_page = {"endpoint": good_sub()["subscription"]["endpoint"]}    # a cached page sends the endpoint alone
+    for body in (old_page, other):
+        r = c.post(P + "/push/unsubscribe", json=body, headers=H)
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        assert f.read_bytes() == before
+    r = c.post(P + "/push/subscribe", json=other, headers=H)
+    assert r.status_code == 400 and r.json()["error"] == "Subscription is unavailable."
+    assert f.read_bytes() == before
 
 
 def test_push_send_drops_dead_subscriptions(env):
@@ -1235,7 +1252,7 @@ def test_at_the_public_address_printer_changes_are_off_by_default(env):
         for r in (c.post(P + "/add", headers=H, json={"serial": SERIAL, "access_code": "12345678"}),
                   c.post(P + f"/{SERIAL}/edit", headers=H, json={"name": "x"}),
                   c.post(P + f"/{SERIAL}/forget", headers=H, json={})):
-            assert r.status_code == 403 and "Allow printer changes from the public address" in r.json()["error"]
+            assert r.status_code == 403 and "Allow changes from the public address" in r.json()["error"]
     assert not [x for x in kit.calls if x[0] in ("PATCH", "DELETE") or (x[0] == "POST" and x[1] == "/api/printers")]
 
 

@@ -273,7 +273,7 @@ available from the internet, even when you turned on remote access.
 **Security settings.** The ranges and names above, the web passphrase and trusted computers are set in Settings >
 Security on the Hub page. What each one does and what off means: [Security settings](security-settings.md).
 
-**A wrong code.** Five wrong codes from one device in 10 minutes lock that device out for a while. If wrong codes
+**A wrong code.** Five wrong codes from one device in 10 minutes (**Settings > Security** changes the number) lock that device out for a while. If wrong codes
 come in from many devices (30 in 10 minutes), everyone waits: 10 minutes, doubling each time up to 24 hours. Make
 a new code, which also clears the lock: `sudo spoolwarden setup-code --new`. The old code stops working; computers
 you trusted stay trusted (the command says so and how many), unless you add `--revoke-trusted`.

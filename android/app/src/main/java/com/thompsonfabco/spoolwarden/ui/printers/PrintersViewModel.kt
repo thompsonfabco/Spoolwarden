@@ -65,6 +65,8 @@ data class SlotLook(
     val hex: String, // the swatch colour as the Hub gives it; blank or unreadable when not known
     val empty: Boolean, val waiting: Boolean = false,
     val unknown: Boolean = false, // the printer does not say whether anything is there
+    val unidentified: Boolean = false, // filament is there, and nothing says which
+    val reading: Boolean = false, // the printer is still reading what is in it
 ) {
     /** True when the swatch is the dashed ring of a free slot: empty, and not a waiting one whose colour is known. */
     val drawnEmpty: Boolean get() = empty && !(waiting && swatchColor(hex) != null)
@@ -217,7 +219,7 @@ class PrintersViewModel(
                 gate.withPermit {
                     try {
                         val slots = backend.printer(p.id).status?.ams.orEmpty().flatMap { it.slots }
-                        p.id to slots.map { SlotLook(PrinterHelp.slotHex(it), PrinterHelp.slotEmpty(it) && !PrinterHelp.slotUnknown(it), PrinterHelp.slotWaiting(it), PrinterHelp.slotUnknown(it)) }
+                        p.id to slots.map { SlotLook(PrinterHelp.slotHex(it), PrinterHelp.slotEmpty(it) && !PrinterHelp.slotUnknown(it), PrinterHelp.slotWaiting(it), PrinterHelp.slotUnknown(it), PrinterHelp.slotUnidentified(it), PrinterHelp.slotReading(it)) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: FingerprintMismatch) {

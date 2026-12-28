@@ -1,10 +1,15 @@
 """Read-only update checks and atomic leases held across verified installation."""
 from __future__ import annotations
 
+import os
+import re
 import shutil
+import signal
+import subprocess
 import sys
 import tarfile
 import time
+import zipfile
 from contextlib import ExitStack, contextmanager
 
 from . import datastore_mode, moved_store
@@ -19,6 +24,156 @@ from .enterprise.store.repos import operations_b
 
 BACKUP_MAX_AGE = 86400  # A verified inventory recovery point must be within the last daily backup cycle.
 RESERVE = 64 << 20  # Leave room for installation bookkeeping after extracting the signed package.
+DATABASE_ROOM_MB = 256  # free room a schema migration needs when the release's schema.xml declares none
+PIP_LIMIT = 15 * 60  # seconds for the scratch venv and the package download together
+DRY_LIMIT = 120  # seconds for asking the installed venv, without the index, whether it already has every package
+# what pip's log says when the index itself does not answer (a missing package gives none of these, or a 404)
+_NO_INDEX = re.compile(r"connection error:|: timed out - skipping|confirming the ssl certificate|\b5\d\d Server Error"
+                       r"|too many (?:429|5\d\d) error responses|\b(?:401|403|407|429) (?:Client )?Error|ProxyError")
+_NO_PACKAGE = re.compile(r"No matching distribution found for ([A-Za-z0-9._\[\]<>=!~,-]+)")  # pip's name for what it lacks
+_PIP_ERROR = re.compile(r"\bERROR: (.+)")  # an error line of pip's log; the last one is quoted in the refusal
+_URL = re.compile(r"(?: for help visit)?\s*\S*https?://\S*")  # never quoted: the Updates tab shows the refusal
+
+
+class Unready(release.ReleaseError):
+    """The update cannot work here. Nothing was stopped or changed, so the release is not recorded as failed."""
+
+
+def _allocated(folder) -> int:
+    """The bytes `folder` takes on the disk."""
+    total = 0
+    for base, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            try:
+                st = os.lstat(os.path.join(base, name))
+            except OSError:
+                continue
+            blocks = getattr(st, "st_blocks", None)     # none on Windows
+            total += blocks * 512 if blocks is not None else (st.st_size + 4095) // 4096 * 4096
+    return total
+
+
+def _program_space() -> None:
+    """The disk of the installed program must hold one more copy of it: pip keeps old and new files side by side."""
+    venv = config.paths().opt / "venv"
+    if not venv.is_dir():
+        return
+    try:
+        free = shutil.disk_usage(venv).free
+    except OSError:
+        print(f"the free space for the new program in {venv} could not be read; not checked")
+        return
+    need = _allocated(venv) + RESERVE
+    if free < need:
+        raise Unready(f"not enough free space for the new program on the disk of {venv}: {free >> 20} MB free, "
+                      f"{(need + (1 << 20) - 1) >> 20} MB needed; free some space and try again; nothing was changed")
+
+
+def _child(cmd, deadline) -> int:
+    """Run `cmd` quietly in its own process group, which is killed with it when the time is up or this run ends."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    try:
+        proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+        return proc.returncode
+    finally:
+        if proc.poll() is None:
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:       # Windows dev PCs: tests only
+                proc.kill()
+            proc.communicate()
+
+
+def _pins(wheel) -> list[str]:
+    """The Enterprise lock's pins in the program wheel, as `program_pins` in install.sh reads them."""
+    try:
+        with zipfile.ZipFile(wheel) as z:
+            name = next((n for n in z.namelist() if n.endswith("/enterprise-requirements.txt")), None)
+            text = z.read(name).decode("utf-8") if name else ""
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return []
+    return re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*==[^\s;\\]+(?:\s*;[^\\\n]*)?)", text, re.M)
+
+
+def _already_installed(wheel, stub, pins) -> bool:
+    """True when the installed venv can take the new program without the index: install.sh keeps that venv (it was
+    made by this system Python) and a dry run of the install, which changes nothing, finds every package in it."""
+    opt = config.paths().opt
+    py = opt / "venv" / "bin" / "python"
+    try:
+        made_by = (opt / ".fk-installed").read_text(encoding="utf-8", errors="replace").splitlines()
+        system = subprocess.run(["python3", "--version"], capture_output=True, text=True, timeout=DRY_LIMIT)
+        if (system.stdout + system.stderr).strip() not in made_by or not py.is_file():
+            return False
+        return not _child([str(py), "-m", "pip", "install", "--dry-run", "--no-index", "--upgrade", "-q", "--no-input",
+                           "--disable-pip-version-check", "-c", str(pins), f"{wheel}[station,web]",
+                           *([str(stub)] if stub else [])], time.monotonic() + DRY_LIMIT)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _download_packages(wheel, stub, scratch) -> None:
+    """`pip download` of what install.sh installs, with a scratch venv: the installed one is not touched. A download
+    that fails is no refusal when the installed venv already has every package."""
+    deadline = time.monotonic() + PIP_LIMIT
+    pins, log, venv = scratch / "pins", scratch / "pip.log", scratch / "venv"
+    pins.write_text("\n".join(_pins(wheel)) + "\n", encoding="utf-8")
+    try:
+        if _child(["python3", "-m", "venv", str(venv)], deadline):
+            raise Unready("no scratch venv could be made to check the update's packages; nothing was changed")
+        rc = _child([str(venv / "bin" / "python"), "-m", "pip", "download", "-q", "--no-input",
+                     "--disable-pip-version-check", "--log", str(log), "-d", str(scratch / "files"), "-c", str(pins),
+                     f"{wheel}[station,web]", *([str(stub)] if stub else [])], deadline)
+    except subprocess.TimeoutExpired:
+        rc = None
+    if rc == 0:
+        return
+    if _already_installed(wheel, stub, pins):
+        print("the packages could not be downloaded, and every one of them is already installed; going on")
+        return
+    if rc is None:
+        raise Unready(f"the package index did not answer within {PIP_LIMIT // 60} minutes; nothing was changed")
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    refused = _NO_INDEX.search(text)
+    missing = None if refused else _NO_PACKAGE.search(text)
+    if missing:
+        raise Unready(f"the update needs the package {missing[1]}, which the package index does not offer; "
+                      "nothing was changed")
+    if "No space left on device" in text:
+        raise Unready(f"the disk filled up while the update's packages were downloaded to {scratch.parent}; "
+                      "nothing was changed")
+    if refused:
+        raise Unready("the package index did not answer or refused the request, so the update's packages could not be "
+                      "downloaded (is the network up?); nothing was changed")
+    errors = _PIP_ERROR.findall(text)
+    said = _URL.sub("", errors[-1]).strip() if errors else "nothing"
+    raise Unready(f"the update's packages could not be downloaded; pip's last error: {said}; nothing was changed")
+
+
+def program_ready(root, work) -> None:
+    """Before anything is stopped: the unpacked release `root` has room for its program and every package it needs can
+    be downloaded. Unready otherwise. `work` is the updater's work folder."""
+    from . import updates
+    stubs, wheels = (sorted(root.glob(f"{prefix}*.whl")) for prefix in updates.SCHEMA_WHEEL_PREFIXES)
+    wheel = (wheels or stubs or [None])[-1]
+    if wheel is None:
+        return
+    scratch = work / ".ready"
+    try:
+        _program_space()
+        print("checking that the update's packages can be downloaded")
+        scratch.mkdir(mode=0o700)
+        _download_packages(wheel, stubs[-1] if wheels and stubs else None, scratch)
+    except OSError as exc:
+        raise Unready(f"the update's packages could not be checked ({exc.strerror or type(exc).__name__}); "
+                      "nothing was changed") from exc
+    except (SystemExit, KeyboardInterrupt) as exc:
+        exc.nothing_changed = True      # read by `updates._update`: a release is not failed for a stop during a check
+        raise
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
 
 
 def migrated_refusal(cfg, target):
@@ -157,6 +312,31 @@ def require_backup(cfg, target):
     raise release.ReleaseError("A verified backup made within 24 hours for the current database generation is required before updating")
 
 
+def database_space(target) -> None:
+    """A local database has room for the migration to `target`'s newer schema, or Unready. Unknown free space (a
+    database on another machine, a cluster folder that cannot be asked) is said, never refused."""
+    from . import updates
+    if not datastore_mode.database_authoritative():
+        return
+    from .enterprise.store import migrate
+    current = migrate.read_schema_state()
+    required = updates._target_schema_requirement(target) if current else None
+    if not required or required[0] <= current[0]:
+        return
+    need = migrate.parse_working_space_mb(updates._target_schema_xml(target)) or DATABASE_ROOM_MB
+    from .enterprise.store.repos import capacity
+    try:
+        free = capacity.snapshot()["pg_free"]
+    except Exception:  # noqa: BLE001 - whatever stops the question, the answer is "unknown"
+        free = None
+    if free is None:
+        print("the free space of the database could not be read (another machine, or its folder cannot be asked); "
+              "not checked")
+    elif free < need << 20:
+        raise Unready(f"not enough free space for the database migration: {free >> 20} MB free on the database's disk, "
+                      f"{need} MB needed; free some space and try again; nothing was changed")
+
+
 @contextmanager
 def _window():
     """The inventory's maintenance window for the block; gives its `check`. A window found lost after the block ran to
@@ -202,6 +382,7 @@ def admission(cfg, version, *, older=False):
             tarball = release.verify_dir(updates.store()/version, version)
             package_space(tarball, version, updates.store())
             require_backup(cfg, version)
+            database_space(version)
         except datastore_mode.DatastoreRefused as exc:
             raise release.ReleaseError(refusal_text(exc)) from exc
         except work_admission.WorkBusy as exc:

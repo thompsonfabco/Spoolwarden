@@ -188,8 +188,10 @@ private const val SKELETON_ROWS = 3
 @Composable
 private fun slotLine(s: AmsSlot): String = listOfNotNull(
     if (PrinterHelp.slotWaiting(s)) stringResource(R.string.slot_waiting)
+    else if (PrinterHelp.slotReading(s)) stringResource(R.string.common_reading)
     else if (PrinterHelp.slotUnknown(s)) stringResource(R.string.slot_unknown)
-    else if (PrinterHelp.slotEmpty(s)) stringResource(R.string.common_empty) else s.type.ifBlank { null },
+    else if (PrinterHelp.slotEmpty(s)) stringResource(R.string.common_empty)
+    else s.type.ifBlank { null } ?: stringResource(R.string.printer_slot_unknown).takeIf { s.spool == null },
     s.spool?.name?.ifBlank { null }?.takeUnless { PrinterHelp.slotEmpty(s) },
     stringResource(R.string.spool_load_in_use).takeIf { s.active },
 ).joinToString(DOT)

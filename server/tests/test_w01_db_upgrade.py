@@ -2,6 +2,7 @@
 says. No PostgreSQL: the commands and the database are stand-ins."""
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -269,3 +270,88 @@ def test_a_start_that_fails_says_what_to_do(monkeypatch, capsys):
     assert db_cli._cmd_db_start(err_line=said.append, audit_fn=lambda kind, data: None) == 1
     assert "journalctl -u postgresql@16-spoolwarden.service" in said[0]
     assert "enterprise db start" in said[0]
+
+
+@pytest.mark.skipif(datastore_mode.windows(), reason="the upgrade's lock is a Linux Hub's")
+def test_status_can_tell_that_the_upgrade_is_at_work(upgrade):
+    seen: dict[str, bool] = {}    # whether the upgrade was marked, by the command that ran
+    upgrade.on_command = lambda line: seen.setdefault(" ".join(line.split()[:2]), admin_ops.upgrade_running())
+    upgrade.run()
+    assert seen["systemctl stop"] and seen["pg_upgradecluster -v"] and seen["systemctl start"], seen
+    assert not admin_ops.upgrade_running()
+
+
+def test_the_run_after_a_failed_one_starts_the_hub_again(upgrade):
+    upgrade.fails = "systemctl is-active"    # what an earlier run stopped is not active
+    upgrade.run()
+    assert upgrade.at("pg_upgradecluster") < upgrade.at(f"systemctl start {hostlayout.HUB_UNIT}")
+
+
+@pytest.mark.parametrize("fails", ["", "pg_upgradecluster"], ids=["upgraded", "failed"])
+def test_a_closed_database_is_open_for_pg_upgradecluster_and_closed_again(upgrade, fails):
+    upgrade.fails = fails
+    allow = 'psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS '
+    closed = [True]                                  # the kept copy, as PostgreSQL would answer for it
+    during: list[bool] = []                          # whether it was closed while pg_upgradecluster ran
+    ran = upgrade.command
+
+    def command(cmd, **kw):
+        res = ran(cmd, **kw)
+        line = upgrade.steps[-1]
+        if line.startswith(allow):
+            closed[0] = line.endswith("false;")
+        elif line.startswith("pg_upgradecluster"):
+            during.append(closed[0])
+        elif "datallowconn" in line:
+            res.stdout = f"t|postgres\nt|spoolwarden\n{'f' if closed[0] else 't'}|spoolwarden_before_restore\n"
+        return res
+
+    upgrade.command = command
+    with contextlib.suppress(admin_ops.AdminOpError):
+        upgrade.run()
+    assert during == [False] and closed == [True]
+
+
+def test_the_kept_copy_a_killed_upgrade_left_open_is_closed_after_the_next_one(upgrade):
+    kept = 'psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS false;'
+    ran = upgrade.command
+
+    def command(cmd, **kw):
+        res = ran(cmd, **kw)
+        if "datallowconn" in upgrade.steps[-1]:
+            res.stdout = "t|postgres\nt|spoolwarden\nt|spoolwarden_before_restore\n"
+        return res
+
+    upgrade.command = command
+    upgrade.run()
+    assert kept in upgrade.steps[upgrade.at("pg_upgradecluster"):]
+
+
+def _kept_open(upgrade) -> str:
+    """The kept copy answers as open; the statement that closes it."""
+    ran = upgrade.command
+
+    def command(cmd, **kw):
+        res = ran(cmd, **kw)
+        if "datallowconn" in upgrade.steps[-1]:
+            res.stdout = "t|postgres\nt|spoolwarden\nt|spoolwarden_before_restore\n"
+        return res
+
+    upgrade.command = command
+    return 'psql postgres ALTER DATABASE "spoolwarden_before_restore" WITH ALLOW_CONNECTIONS false;'
+
+
+def test_the_run_that_finishes_a_stopped_upgrade_closes_the_kept_copy(upgrade, monkeypatch):
+    _, rerun = _stopped_short(upgrade, monkeypatch, "1111")
+    _bind(monkeypatch, upgrade)
+    closed = _kept_open(upgrade)
+    rerun()
+    assert closed in upgrade.steps
+
+
+def test_closing_a_database_that_was_found_open_is_said(upgrade):
+    closed, said = _kept_open(upgrade), []
+    upgrade.run(say=said.append)
+    assert closed in upgrade.steps
+    assert any("spoolwarden_before_restore" in line and "ALLOW_CONNECTIONS true" in line for line in said), said
+    assert any("psql -h /run/spoolwarden-db -p " in line for line in said), said    # where the Hub's cluster listens

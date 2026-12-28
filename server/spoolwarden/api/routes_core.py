@@ -1,6 +1,10 @@
 """Core server status, hub overview, health, analytics, and APK download routes."""
 from __future__ import annotations
 
+import functools
+import hashlib
+import stat
+
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -157,11 +161,35 @@ async def analytics_get(request: Request):
     return JSONResponse(await run_in_threadpool(build))
 
 
+APK_DIGEST_HEADER = "X-Content-SHA256"  # the SHA-256 of the whole package; the app checks what it downloaded against it
+
+
+@functools.lru_cache(maxsize=4)
+def _file_digest(path: str, *_identity: int) -> str:
+    """The SHA-256 of `path`; `_identity` (inode, size, time) makes a replaced file hashed anew."""
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _apk_on_disk(path):
+    """(stat, SHA-256) of the app package, or None when there is none."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return st, _file_digest(str(path), st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 async def apk(request: Request):
     f = config.paths().opt / "app" / "filament-kit.apk"
-    if not await run_in_threadpool(f.is_file):
+    found = await run_in_threadpool(_apk_on_disk, f)
+    if found is None:
         return _err(404, "not_found", "no app package is installed on this server")
-    return FileResponse(f, media_type=APK_TYPE, filename="spoolwarden.apk")
+    st, digest = found
+    return FileResponse(f, media_type=APK_TYPE, filename="spoolwarden.apk", stat_result=st,
+                        headers={APK_DIGEST_HEADER: digest})
 
 
 async def http_error(request: Request, exc: HTTPException):

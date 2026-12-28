@@ -269,6 +269,7 @@ test_rename_b3_env.py
 test_restore_ids_and_locks.py
 test_reused_usage.py
 test_review_fixes_surfaces.py
+test_rule_alerts.py
 test_s1_install_backup_spool.py
 test_s1_install_pg_upgrade_health.py
 test_s2_install_audit_spool_order.py
@@ -278,6 +279,7 @@ test_s3_install_x0203_cluster_boot.py
 test_s3_install_x0240_owner_creds.py
 test_s3_install_x0258_pg_default.py
 test_security_events_lost_settings.py
+test_setup_code_new_pg.py
 test_setup_drain_preview.py
 test_setup_probe_recovery.py
 test_store_open_timeout.py
@@ -320,6 +322,7 @@ test_w01_f122_pg_release.py
 test_w01_helper_places.py
 test_w01_key_anew.py
 test_w01_keys.py
+test_w01_pages3_governed.py
 test_w01_t03_3.py
 test_w01_t03_4.py
 test_w01_t03_5.py
@@ -408,6 +411,7 @@ test_w01_purge_guard.py
 test_w01_purge_cut.py
 test_w01_restore_ends.py
 test_w01_db_settings_pg.py
+test_web_sign_in_limits.py
 test_w01_t07_faults.py
 test_w01_restore_load_pg.py
 test_w01_restore_real_pg.py
@@ -432,12 +436,23 @@ test_print_management_restore_settle.py
 test_w01_migrate_off.py
 test_w01_same_words_3.py
 test_telemetry_clock_back_pg.py
+test_cli_security_group.py
+test_rule_dispatch.py
+test_rule_reasons.py
+test_rule_discard.py
+test_advice_commitments.py
+test_pages_as_they_are.py
+test_device_idle_pg.py
 test_mend_usage.py
 test_w01_request_reads_pg.py
 test_w01_pages_mends.py
 test_w01_label_scan.py
 test_w01_page_faults_address.py
+test_print_management_command_hidden.py
+test_public_changes.py
+test_public_voice_person.py
 test_w01_pool_close.py
 test_mend_installed_state.py
 test_enterprise_pg_idle_scope.py
 test_w01_enrol_page_browser.py
+test_w01_clock_skew_signin.py

@@ -197,11 +197,15 @@ private fun Swatches(slots: List<SlotLook>) {
 /** What a slot's swatch says to a screen reader. A waiting slot says so, with its colour when it is known. */
 @Composable
 private fun slotWords(slot: SlotLook, emptyWords: String, unknownWords: String): String {
-    val colour = if (slot.drawnEmpty) null else stringResource(R.string.a11y_swatch, slot.hex.removePrefix("#").uppercase())
+    val noColour = slot.drawnEmpty || (slot.unidentified && slot.hex.isBlank())
+    val colour = if (noColour) null else stringResource(R.string.a11y_swatch, slot.hex.removePrefix("#").uppercase())
     return when {
         slot.waiting -> listOfNotNull(colour, stringResource(R.string.slot_waiting)).joinToString(", ")
         slot.empty -> emptyWords
+        slot.reading -> stringResource(R.string.common_reading)
         slot.unknown -> unknownWords
+        slot.unidentified -> listOfNotNull(colour, stringResource(R.string.printer_slot_unknown)).joinToString(", ")
+        slot.hex.isBlank() -> stringResource(R.string.printer_slot_unknown)
         else -> colour.orEmpty()
     }
 }

@@ -10,6 +10,7 @@ import functools
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -267,6 +268,7 @@ def test_usage_is_open_and_its_undo_needs_the_code_and_a_klipper_entry_cannot_be
     assert post(stub.c, "usage/e1/undo").json() == {"entry": {"id": "e1", "undone": True}} and stub.seen == [("undo", "e1")]
     r = post(stub.c, "usage/k-5/undo")
     assert r.status_code == 409 and r.json()["code"] == "recorded_by_moonraker" and stub.seen == [("undo", "e1")]
+    assert r.json()["error"] == family.recorded_by_moonraker_text(config.load())
 
 
 def test_a_print_keeps_its_spools_name_on_the_setup_page_when_the_printers_clock_is_behind(stub, monkeypatch):
@@ -1300,6 +1302,47 @@ await until(() => !$(".plive__autonotice").dataset.state, "offline notice cleare
     assert "Loaded Sunlu PETG Blue into A3." in page["chosenLine"]
     assert page["undoToast"] == "From error only."
     assert page["offlineDisabled"] == ["true", None]
+
+
+def test_an_open_stream_of_a_trusted_computer_ends_when_the_trust_ends(stub, monkeypatch):
+    assert stub.c.post("/setup/api/trust", json={"code": CODE}, headers={**H, **AGENT}).status_code == 200
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2)
+    end = time.monotonic() + 8                       # a stream nothing ends stops here, so the test fails and does not hang
+    stub.cam.src.alive = lambda: time.monotonic() < end
+    stub.cam.src.frame = lambda: (int(time.monotonic() * 10), b"jpeg")
+    revoke = threading.Timer(1.0, trusted.revoke_all)
+    revoke.start()
+    started = time.monotonic()
+    try:
+        r = _stream(stub, SERIAL)
+    finally:
+        revoke.cancel()
+    assert r.status_code == 200 and time.monotonic() - started < 5
+
+
+def test_an_open_stream_of_a_trusted_computer_outlasts_a_helper_that_does_not_answer(stub, monkeypatch):
+    assert stub.c.post("/setup/api/trust", json={"code": CODE}, headers={**H, **AGENT}).status_code == 200
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2)
+    end = time.monotonic() + 8
+    stub.cam.src.alive = lambda: time.monotonic() < end
+    stub.cam.src.frame = lambda: (int(time.monotonic() * 10), b"jpeg")
+    real, asked = stub.page.helper, []
+
+    def helper(req):
+        if req.get("op") == "trust_status":
+            asked.append(1)
+            if 2 <= len(asked) <= 4:                 # the opening check is answered; the three after it are not
+                return {"ok": False, "status": 503, "error": "the setup helper did not answer"}
+        return real(req)
+    monkeypatch.setattr(stub.page, "helper", helper)
+    revoke = threading.Timer(1.6, trusted.revoke_all)
+    revoke.start()
+    started = time.monotonic()
+    try:
+        r = _stream(stub, SERIAL)
+    finally:
+        revoke.cancel()
+    assert r.status_code == 200 and 1.5 < time.monotonic() - started < 6 and len(asked) > 4
 
 
 def test_a_load_preview_says_there_is_no_preset_and_names_the_nozzle(hub, tmp_path):

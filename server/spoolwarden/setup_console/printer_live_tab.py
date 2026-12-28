@@ -43,9 +43,10 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import camera_ticket, config, datastore_mode, inventory, storage
+from .. import camera_ticket, config, datastore_mode, inventory, storage, trusted
 from ..bridge import camera, family, loading, mapping, pending, registry, usage
 from ..bridge.connection import ACTIONS, DEVELOPER_MODE_REASON, NoReply, PrinterOffline, UnknownPrinter
+from ..enterprise import sessions
 from .texts import say
 from ..bridge.slottest import NoStatus, PrinterBusy
 from ..spoolman import Spoolman, SpoolmanError
@@ -125,8 +126,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if isinstance(e, family.NotSupported):
             return r(409, "not_supported", str(e) or "this printer does not support that")
         if isinstance(e, family.RecordedByMoonraker):
-            return r(409, "recorded_by_moonraker", "Moonraker recorded this usage in Spoolman; correct it in Spoolman "
-                     "(Spoolwarden cannot undo it)")
+            return r(409, "recorded_by_moonraker", family.recorded_by_moonraker_text(config.load()))
         if isinstance(e, NoReply):
             return r(504, "no_reply", "the printer did not answer in time")
         if isinstance(e, SpoolmanError):
@@ -448,8 +448,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
     async def usage_undo(request, body):
         entry_id = request.path_params["entry_id"]
         if family.is_klipper_entry(entry_id):
-            raise Refused(409, "Moonraker recorded this usage in Spoolman; correct it in Spoolman (Spoolwarden cannot undo it)",
-                          code="recorded_by_moonraker")
+            raise Refused(409, family.recorded_by_moonraker_text(config.load()), code="recorded_by_moonraker")
         done = await change_entry(usage.undo, entry_id)
         page.audit(request, f"usage {entry_id} undone")
         return done
@@ -491,7 +490,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if camera_ticket.verify_session(serial, camera_ticket.session_id_from(request.cookies)):
             return None
         body: dict = {}
-        if page._trusted_token(request, body) is None:
+        if page._trusted_token(request, body) is None and await page._code_asked():
             raise Refused(403, NEED_CODE, field="code")
         await page._code_ok(request, body)
         return None
@@ -510,9 +509,30 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             res.delete_cookie(name, path=camera_ticket.session_cookie(serial, "")["path"], secure=True, httponly=True, samesite="strict")
         return res
 
-    def stream_of(path: str, serial: str, request: Request):
+    async def still_check(request):
+        """What an open stream asks again: that the sign-in, or else the trust, that opened it still holds. None: neither
+        did (a camera session of its own)."""
+        if getattr(request.state, "enterprise_user", None) is not None:
+            signed = sessions.session_token(request.cookies)
+            return lambda: sessions.validate_session(signed, touch=False) is not None
+        token = trusted.cookie_token(request.cookies)
+        if not token:
+            return None
+
+        def trusted_now() -> bool:
+            r = page.helper({"op": "trust_status", "token": token})
+            if not r.get("ok") and int(r.get("status") or 500) >= 500:
+                raise camera.Unanswered
+            return bool(r.get("trusted"))
+        try:
+            return trusted_now if await anyio.to_thread.run_sync(trusted_now) else None
+        except camera.Unanswered:
+            return None
+
+    def stream_of(path: str, serial: str, request: Request, still=None):
         """The camera module's own handler for `path`, called with the path's parameters as the kit route has them."""
-        found = {r.path: r.endpoint for r in camera.routes(hub(), lambda f: f)}[path]
+        still_of = None if still is None else lambda _request: still
+        found = {r.path: r.endpoint for r in camera.routes(hub(), lambda f: f, still_of)}[path]
         request.scope["path_params"] = {**request.scope.get("path_params", {}), "id": serial}
         return found(request)
 
@@ -522,7 +542,8 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if hub() is None:
             raise Refused(409, "the camera is not running on this Hub", code="module_off")
         sid = await allowed(request, serial)
-        return with_session(await stream_of("/api/printers/{id}/camera.mjpeg", serial, request), serial, sid)
+        res = await stream_of("/api/printers/{id}/camera.mjpeg", serial, request, await still_check(request))
+        return with_session(res, serial, sid)
 
     async def hls(request, body):
         serial = page._serial(request)

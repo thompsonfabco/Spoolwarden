@@ -355,8 +355,8 @@ def file_setting(section: str, key: str) -> list:
 def bad_host_text() -> str:
     return (
         f"{BAD_HOST}. A name of your own DNS that points at this server works too if it is a local one (one word, "
-        ".local, .lan, .home.arpa, or your network's own domain); add any other name on the Settings tab, under "
-        "General: Names for this page."
+        ".local, .lan, .home.arpa, or your network's own domain); add any other name in Settings > Security, "
+        "Names for this page."
     )
 
 

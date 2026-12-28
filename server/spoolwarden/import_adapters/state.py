@@ -32,7 +32,7 @@ _NO_INDEX = "no readable index names this page"         # the reason of a page w
 _COLUMNS = {  # table -> column -> kind; a kind that ends in "?" also takes NULL
     "ops.rule_cursor": {"singleton": "bool", "event_id": "big"},
     "ops.rule_intent": {"rule": "text", "event_id": "big", "action": "text", "arguments": "json", "status": "text",
-                        "definition": "text?", "event_digest": "text?"},
+                        "definition": "text?", "event_digest": "text?", "reason": "text?"},
     "ops.digest_schedule": {"user_ref": "text", "cadence": "text", "quiet": "json?", "since": "time?",
                             "period": "day?", "start_date": "day?", "inbox_ref": "text?"},
     "ops.maintenance_attempt": {"task_key": "text", "revision": "int", "attempted_at": "time"},
@@ -222,6 +222,8 @@ def _rules(source):
         if found:
             yield found
         return
+    from .. import rule_journal
+
     state = found[0]
     if not isinstance(state, dict) or state.get("version") != 1:
         yield core.Refused("O06", path.name, _VERSION)
@@ -236,12 +238,12 @@ def _rules(source):
     fields = ("rule", "event_id", "action", "arguments", "status", "definition", "event_digest")  # as stored
     for index, row in enumerate(pending):
         place = f"{path.name} pending {index}"
-        refused = _shape("O06", place, row, fields)
+        refused = _shape("O06", place, row, fields + ("reason",))
         if refused or not _intent(row, cursor):
             yield refused or core.Refused("O06", place, _NOT_RECORD)
             continue
         yield _row("O06", place, "ops.rule_intent", (row["rule"], row["event_id"]),
-                   {key: row.get(key) for key in fields})
+                   {**{key: row.get(key) for key in fields}, "reason": rule_journal.reason_of(row.get("reason"))})
 
 
 # ---------------------------------------------------------------- O07 O08 telemetry history, O09 evidence

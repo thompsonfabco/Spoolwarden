@@ -6,6 +6,7 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
     GET  inventory/restore-preview       the import report of the pending backup upload (restore with import), or null
     GET  inventory/klipper               the Klipper printers and the ones still on another address (each is asked)
     POST inventory/printer-edits {code, on}      the D7 switch `inventory_printer_edits` (the helper saves the setting)
+    POST inventory/reader-only {code, on}        the switch `inventory_reader_only`, saved the same way
     POST inventory/probe {code, url}     the certificate of the other inventory (helper op inventory_source_probe checks, this server reads), nothing stored
     POST inventory/upload  (the file as the body; X-Setup-Code)   the file to import, written to the state folder, then
                                          pinned by the helper (inventory_file_upload)
@@ -137,6 +138,14 @@ def routes(page) -> list[tuple]:
         await page._helper({"op": "general", "code": body.get("code", ""), "key": "inventory_printer_edits",
                             "value": body["on"]})
         page.audit(request, "spool edits from printer pages " + ("on" if body["on"] else "off"))
+        return {"ok": True, "on": body["on"]}
+
+    async def reader_only(request, body):
+        if not isinstance(body.get("on"), bool):
+            raise Refused(400, "on must be true or false", field="on")
+        await page._helper({"op": "general", "code": body.get("code", ""), "key": "inventory_reader_only",
+                            "value": body["on"]})
+        page.audit(request, "tag readers only look up " + ("on" if body["on"] else "off"))
         return {"ok": True, "on": body["on"]}
 
     async def probe(request, body):
@@ -314,6 +323,7 @@ def routes(page) -> list[tuple]:
             ("/inventory/restore-preview", page.guard(restore_preview), "GET"),
             ("/inventory/klipper", page.guard(klipper), "GET"),
             ("/inventory/printer-edits", page.guard(printer_edits, write="helper"), "POST"),
+            ("/inventory/reader-only", page.guard(reader_only, write="helper"), "POST"),
             ("/inventory/probe", page.guard(probe, write="helper"), "POST"),
             ("/inventory/upload", page.guard(upload, write=True, raw=True), "POST"),
             ("/inventory/fields/{entity}", page.guard(fields_read), "GET"),

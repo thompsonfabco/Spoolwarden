@@ -1,5 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.app.nav
 
+import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
@@ -7,20 +9,20 @@ import com.thompsonfabco.spoolwarden.BuildConfig
 import com.thompsonfabco.spoolwarden.alerts.AlertTarget
 import com.thompsonfabco.spoolwarden.alerts.SettingsAlertsRoute
 import com.thompsonfabco.spoolwarden.nav.LicencesRoute
-import com.thompsonfabco.spoolwarden.nav.PairGraph
 import com.thompsonfabco.spoolwarden.nav.SettingsAppearanceRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsDeveloperRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsGraph
 import com.thompsonfabco.spoolwarden.nav.SettingsHubRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsRoute
+import com.thompsonfabco.spoolwarden.nav.SettingsSecurityRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsUpdatesRoute
-import com.thompsonfabco.spoolwarden.nav.clearSavedStacks
 import com.thompsonfabco.spoolwarden.nav.hubAddress
 import com.thompsonfabco.spoolwarden.tags.TagEvents
 import com.thompsonfabco.spoolwarden.ui.app.route
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsActions
 import com.thompsonfabco.spoolwarden.ui.settings.AlertsFacts
 import com.thompsonfabco.spoolwarden.ui.settings.HubPage
+import com.thompsonfabco.spoolwarden.ui.settings.HubSecuritySource
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsActions
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsFacts
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsGroup
@@ -38,15 +40,24 @@ internal fun NavGraphBuilder.settingsNavGraph(
     navigation<SettingsGraph>(startDestination = SettingsRoute) {
         val settingsFacts = buildSettingsFacts(env)
         val settingsActions = buildSettingsActions(env)
+        // for the two places that draw Hub connection: a Forget's state is collected where the page is drawn
+        @Composable
+        fun hubFacts() = buildSettingsFacts(
+            env,
+            forgetting = env.app.forgetting.collectAsStateWithLifecycle().value,
+            forgetFailed = env.app.forgetFailed.collectAsStateWithLifecycle().value,
+        )
         composable<SettingsRoute> {
+            val facts = hubFacts()
             SettingsScreen(
-                facts = settingsFacts,
+                facts = facts,
                 onOpen = { group -> env.nav.navigate(group.route()) },
-                detail = { group -> SettingsGroupPage(group, settingsFacts, settingsActions) },
+                detail = { group -> SettingsGroupPage(group, facts, settingsActions) },
             )
         }
         composable<SettingsAppearanceRoute> { SettingsGroupPage(SettingsGroup.Appearance, settingsFacts, settingsActions) }
-        composable<SettingsHubRoute> { SettingsGroupPage(SettingsGroup.Hub, settingsFacts, settingsActions) }
+        composable<SettingsHubRoute> { SettingsGroupPage(SettingsGroup.Hub, hubFacts(), settingsActions) }
+        composable<SettingsSecurityRoute> { SettingsGroupPage(SettingsGroup.Security, settingsFacts, settingsActions) }
         composable<SettingsAlertsRoute> { SettingsGroupPage(SettingsGroup.Alerts, settingsFacts, settingsActions) }
         composable<SettingsVoiceRoute> { SettingsGroupPage(SettingsGroup.Voice, settingsFacts, settingsActions) }
         composable<SettingsUpdatesRoute> { SettingsGroupPage(SettingsGroup.Updates, settingsFacts, settingsActions) }
@@ -56,7 +67,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
     }
 }
 
-private fun buildSettingsFacts(env: NavGraphEnv): SettingsFacts {
+private fun buildSettingsFacts(env: NavGraphEnv, forgetting: Boolean = false, forgetFailed: Boolean = false): SettingsFacts {
     val connection = env.app.session.connection.value
     return SettingsFacts(
         appearance = env.appearance,
@@ -75,6 +86,9 @@ private fun buildSettingsFacts(env: NavGraphEnv): SettingsFacts {
             revision = env.alertsConfigUi.revision,
         ),
         voice = env.voiceUi,
+        skipFingerprintCheck = env.skipFingerprintCheck,
+        forgetting = forgetting,
+        forgetFailed = forgetFailed,
     )
 }
 
@@ -84,17 +98,11 @@ private fun buildSettingsActions(env: NavGraphEnv): SettingsActions = SettingsAc
     skipFingerprintCheck = env.skipFingerprintCheck,
     onSkipFingerprintCheck = env.app::setSkipFingerprintCheck,
     onPairAgain = env.app.router::pairAgain,
-    onForget = {
-        env.app.forget {
-            env.nav.clearSavedStacks()
-            env.nav.navigate(PairGraph) {
-                popUpTo(env.nav.graph.id) { inclusive = true }
-                launchSingleTop = true
-            }
-        }
-    },
+    onForget = env.app::forget,
     setupUrl = { HubPage.url(env.app.session.baseUrl()) },
     onOpenHubGlance = env.openHubGlance,
+    onOpenSecurity = { env.nav.navigate(SettingsGroup.Security.route()) { launchSingleTop = true } },
+    hubSecurity = HubSecuritySource(env.app.session.api, env.app.session.connection, env.app.router::report),
     update = UpdateActions(
         install = { env.app.updater.install() },
         cancel = { env.app.updater.cancel() },

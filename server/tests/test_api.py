@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -376,6 +377,9 @@ def test_apk(sm, tmp_path):
     assert r.headers["content-type"] == "application/vnd.android.package-archive"
     assert r.headers["content-disposition"] == 'attachment; filename="spoolwarden.apk"'
     assert installed_apk.read_bytes() == b"PK apk"
+    assert r.headers["x-content-sha256"] == hashlib.sha256(b"PK apk").hexdigest()
+    installed_apk.write_bytes(b"PK a newer apk")      # a replaced package is hashed anew
+    assert c.get("/app.apk").headers["x-content-sha256"] == hashlib.sha256(b"PK a newer apk").hexdigest()
 
 
 def test_unknown_route_json_404(sm):

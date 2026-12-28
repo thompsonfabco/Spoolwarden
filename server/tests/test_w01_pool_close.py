@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from spoolwarden import database_ask
 from spoolwarden.enterprise.store import pool
 from spoolwarden.enterprise.store.errors import StoreUnavailable
 
@@ -165,3 +166,20 @@ def test_a_refused_schema_put_right_leaves_no_session(web, caplog):
         admin.execute("UPDATE ops.schema_state SET version = %s, compatible_from = %s", right)
     _only_the_pools_own_sessions_stay(store, sessions)
     assert "schema" in _logged(caplog)
+
+
+@pytest.mark.parametrize("words,kept", [('FATAL:  password authentication failed for user "web"', True),
+                                        ("FATAL:  the database system is starting up", False),
+                                        ("connection timeout expired", False)])
+def test_a_server_that_refuses_a_login_on_an_open_pool_is_not_taken_for_a_silent_one(words, kept):
+    class Base:
+        @classmethod
+        def connect(cls, conninfo_str="", **kwargs):
+            raise OSError(words)
+
+    connector = pool._PooledConnector(CFG, "web_r", WEB_R)
+    with pytest.raises(OSError):
+        connector._connection_class(SimpleNamespace(Connection=Base)).connect("")
+    assert (getattr(connector._refusal, "reason", None) == "login_refused") is kept
+    if kept:
+        assert database_ask.server_refused(connector._refusal) and not database_ask.unanswered(connector._refusal)

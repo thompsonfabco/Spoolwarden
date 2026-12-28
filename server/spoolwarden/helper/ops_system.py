@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from spoolwarden import config, datastore_mode, hostlayout, modules, trusted
+from spoolwarden import config, datastore_mode, hostlayout, modules, setup_code, trusted
 from spoolwarden.backup import policy as backup_policy
 from spoolwarden.core.plugins import AccessRule, OpSpec
 
@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 JOURNAL_SECONDS = 20        # the longest wait for journalctl; the page waits 30 s for its whole answer (setup_static/setup_core.js)
 _PROMPT_KEYS = {v: k for k, v in modules._SETTING_PROMPTS.items()}
 _SETUP_NAME = {old: new for new, old in modules.MODE_ALIASES.items()}
+_OFFER_GONE = "this new setup code can no longer be used: make a new one"  # one answer for late, altered and overtaken
 _HOSTNAME = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}"
                        r"[A-Za-z0-9])?)*\.?")
 
@@ -76,6 +77,17 @@ def _restart_kit() -> None:
                         f"sudo systemctl restart {hostlayout.HUB_UNIT.removesuffix('.service')}")
 
 
+def _restart_web() -> None:
+    """Restart the web unit if it runs, so a setting it reads at start takes effect."""
+    if not _jobs._no_systemd():
+        try:
+            subprocess.run(["systemctl", "try-restart", "--no-block", hostlayout.WEB_UNIT], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=30, check=False)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            _incomplete(f"the change is saved, but the web service did not restart ({type(e).__name__}); at the Hub: "
+                        f"sudo systemctl restart {hostlayout.WEB_UNIT.removesuffix('.service')}")
+
+
 def _check(req: dict) -> dict:
     """Base install: {}. Enterprise ON: issues a 60 s per-request `auth.code_grant`."""
     if not _is_enterprise_request():
@@ -99,7 +111,9 @@ def _check(req: dict) -> dict:
     except store_errors.StoreUnavailable as exc:
         if _break_glass_active():
             rights = {"db_rights": True} if store_errors.rights_refused(exc) else {}
-            return {"db_unavailable": True, **rights}
+            from .. import database_ask
+            away = {"db_unanswered": True} if database_ask.unanswered(exc) else {}
+            return {"db_unavailable": True, **rights, **away}
         raise
 
 
@@ -689,6 +703,28 @@ def _trust_add(req: dict) -> dict:
     return {"id": got[0], "token": got[1]}
 
 
+def _typed_code_only(req: dict) -> None:
+    if str(req.get("code")).startswith(trusted.PREFIX):
+        raise Refused(403, "type the setup code to make a new one")
+
+
+def _setup_code_new(req: dict) -> dict:
+    """Offer a new code and change nothing: the old one works until the page sends this one back (`_setup_code_use`)."""
+    _typed_code_only(req)
+    code, expires, proof = setup_code.offer()
+    return {"new": setup_code.shown(code), "expires": expires, "proof": proof}
+
+
+def _setup_code_use(req: dict) -> dict:
+    _typed_code_only(req)
+    code = setup_code.normalize(req.get("new"))
+    if not setup_code.offered(code, req.get("expires"), req.get("proof")):
+        raise Refused(409, _OFFER_GONE)
+    setup_code.write(code)
+    _emit_settings_changed(group="security", names="setup_code")
+    return {}
+
+
 def _trust_list(req: dict) -> dict:
     return {"enabled": trusted.enabled(), "devices": trusted.listing(), "this": req.get("device")}
 
@@ -747,6 +783,9 @@ OP_SPECS: tuple[OpSpec, ...] = (
     OpSpec("journal", {"unit": _n_text(200), "lines": _n_int}, _LOG_RULE, _journal),
     OpSpec("report_open", {}, _LOG_RULE, _report_open),
     OpSpec("port_change", {"port": _n_port}, _SET_RULE, _port_change, "settings.changed"),
+    OpSpec("setup_code_new", {}, _ADMIN_RULE, _setup_code_new),
+    OpSpec("setup_code_use", {"new": _n_text(32), "expires": _n_int, "proof": _n_text(64)}, _ADMIN_RULE, _setup_code_use,
+           "settings.changed"),
     OpSpec("trust_status", {"token": _n_raw(512)}, AccessRule(), _trust_status),
     OpSpec("trust_add", {"name": _n_raw(400)}, _ADMIN_RULE, _trust_add),
     OpSpec("trust_list", {}, _ADMIN_RULE, _trust_list),

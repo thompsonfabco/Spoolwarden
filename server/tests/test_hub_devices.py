@@ -397,6 +397,27 @@ return out;
     assert page["toast"] == _T("devices_token_revoked", id=page["id"]) and page["sentRevoke"] == [{"code": CODE}] and page["rowsAfter"] == 2
 
 
+def test_while_enterprise_policy_decides_the_switch_the_trusted_card_says_so_and_shows_no_switch(devices_hub, tmp_path):
+    page = _page_drive(devices_hub, tmp_path, DEVICES_PRELUDE + """
+const { loadTrust } = await import("/setup/setup_trust.js");
+let governed = true;
+const through = window.fetch;
+window.fetch = async (u, o) => (governed && String(u).endsWith("/setup/api/trust") && !(o && o.method === "POST")
+  ? new Response(JSON.stringify({ enabled: false, trusted: false, id: null, name: null, expires: null, governed: true }), { headers: { "Content-Type": "application/json" } }) : through(u, o));
+const trust = () => card("Trusted");
+const redraw = async () => { await loadTrust(); location.hash = "#overview"; await sleep(300); location.hash = "#devices"; await until(() => trust(), "the card"); await sleep(300); };
+await redraw();
+out.governed = { badge: text($(".devices__badge", trust())), says: text(trust()).includes("Set by Enterprise policy"), off: text(trust()).includes("Trusted computers are off"),
+  href: $('a[href="#enterprise"]', trust())?.getAttribute("href"), switches: trust().querySelectorAll(".toggle__input").length };
+governed = false;
+await redraw();
+out.back = { badge: text($(".devices__badge", trust())), checked: $(".toggle__input", trust()).checked };
+return out;
+""")
+    assert page["governed"] == {"badge": "", "says": True, "off": False, "href": "#enterprise", "switches": 0}
+    assert page["back"] == {"badge": _T("status_on"), "checked": True}
+
+
 def test_trusted_computers_toggle_rename_revoke_and_revoke_all(devices_hub, tmp_path):
     page = _page_drive(devices_hub, tmp_path, DEVICES_PRELUDE + """
 unlock();

@@ -2108,6 +2108,8 @@ _BINDING_SAID = {       # why the database is not the record's -> (what `datasto
                       "sudo spoolwarden datastore rebind"),
     "cutover_unreadable": ("the record of the move cannot be read from it", ACTIONS["cutover_unreadable"]),
     "database_unreachable": ("it does not answer", "make the database answer, then run this again"),
+    "login_refused": ("it refuses the Hub's login",
+                      "check it with sudo spoolwarden enterprise db status, then run this again"),
 }
 
 
@@ -2122,6 +2124,9 @@ def _binding_lines(state: ModeState) -> list[str]:
     if not reason:
         return ["database: it answers and is the one this Hub is bound to"]
     found, way = _BINDING_SAID.get(reason, (reason, "sudo spoolwarden datastore show"))
+    from . import database_ask                  # it imports this module
+    if reason == "database_unreachable" and database_ask.hubs_own_database():
+        way = "start the database with sudo spoolwarden enterprise db start, then run this again"
     return [f"database: {found}", f"fix: {way}"]
 
 

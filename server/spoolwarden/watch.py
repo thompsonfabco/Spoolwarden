@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4, uuid5
 
-from . import alerts, config, database_ask, datastore_mode, elapsed, event_sink, iso_time, safe_fs
+from . import alerts, config, database_ask, datastore_mode, elapsed, event_sink, iso_time, rule_execution, safe_fs
 from .profiles import statexml
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
@@ -68,14 +68,19 @@ class _Printer:
 
 
 def _attempt(paused, name, fn, *args):
-    """Keep independent work running and log only changes to a store's refusal."""
+    """Keep independent work running and log only changes to a store's refusal or to the database being away."""
+    from .enterprise.store.errors import StoreUnavailable
+
     try:
         value = fn(*args)
     except Exception as exc:
         refused = datastore_mode.refusal_from(exc)
-        if refused is None:
+        if refused is not None:
+            state = (refused.reason, refused.action)
+        elif isinstance(exc, StoreUnavailable):
+            state = (exc.reason or "unavailable", "the database cannot be reached")
+        else:
             raise
-        state = (refused.reason, refused.action)
         if paused.get(name) != state:
             log.warning("watcher: %s paused (%s): %s", name, *state)
             paused[name] = state
@@ -668,27 +673,40 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                                rh, limit, dev.get("name") or "Weigh Station")
             elif f"station:{did}" in raised:    # it answers, without a humidity
                 ended(f"station:{did}", "reconciled")
+    printers = {pid: pr for pid, pr in registry.load().items() if pr.configured and pr.family == "bambu"}
+    for suffix in raised:
+        if suffix.startswith("ams:") and suffix.split(":")[1] not in printers:
+            ended(suffix, "subject_removed")
     if bambu is not None:
-        for pid, pr in registry.load().items():
-            if not pr.configured or pr.family != "bambu":
-                continue
+        for pid, pr in printers.items():
+            # taken before the status: a first report that arrives between the two ends nothing
+            report = (bambu.wait_report(pid, lambda r: True, 0)
+                      if any(s.startswith(f"ams:{pid}:") for s in raised) else None)
             st = bambu.status(pid)
             if not isinstance(st, dict):
                 continue
             pname = registry.display_name(pr)
             subject = {"type": "printer", "id": pid, "name": pname}
+            sent = {}    # this printer's units that send a humidity now, and the ones that send none
             for u in st.get("ams") or []:
                 if not isinstance(u, dict) or u.get("kind") == "ext":
                     continue
+                uid = u.get("unit")
                 rh = _ams_rh(u)
+                sent[str(uid)] = rh is not None
                 if rh is None:
                     continue
-                uid = u.get("unit")
                 ulabel = u.get("label") or str(uid)
                 if measurements is not None:
                     measurements.append(("environment.humidity", f"ams:{pid}:{uid}", rh))
                 _humidity_step(sink, raised, f"ams:{pid}:{uid}", subject,
                                rh, limit, f"{pname} AMS {ulabel}", unit=ulabel)
+            held = [s for s in raised if s.startswith(f"ams:{pid}:") and not sent.get(s.rsplit(":", 1)[1])]
+            # only a report that lists the units can say one is gone: before it, and out of reach, the alert stays
+            ams = report.get("ams") if held and isinstance(report, dict) else None
+            if isinstance(ams, dict) and isinstance(ams.get("ams"), list):
+                for suffix in held:
+                    ended(suffix, "reconciled" if suffix.rsplit(":", 1)[1] in sent else "subject_removed")
 
 
 def row_key(row) -> str:
@@ -876,6 +894,7 @@ class Loop:
         steps = [("printers", lambda: self.watcher.reconcile() if self.watcher else None),
                  ("disk", lambda: check_disk(self.sink)),
                  ("spools", lambda: check_low(self.sm, self.sink) if self.sm is not None else None),
+                 ("idle devices", self._expire_devices),     # before "devices": a removed station is cleared at once
                  ("devices", self._check_devices),
                  ("humidity", self._check_humidity),
                  ("klipper jobs", lambda: self.klipper_catch_up() if self.klipper_catch_up else None),    # before "checks"
@@ -884,6 +903,7 @@ class Loop:
                  ("hardware", self._check_hardware),
                  ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
+                 ("rule actions", lambda: rule_execution.dispatch(self.rule_journal) if self.rule_journal else None),
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
         with database_ask.once() as asked:
             database_ask.ask()
@@ -1000,6 +1020,13 @@ class Loop:
             from .hardware_readers import poll
 
             poll(self.hardware_readers, self.telemetry)
+
+    def _expire_devices(self) -> None:
+        from . import demo, pairing
+        days = (config.load().get("security") or {}).get("device_idle_days", 0)
+        if type(days) is not int or not (days == 0 or 7 <= days <= 730) or demo.is_on():
+            return              # a value the setting does not take removes nothing
+        pairing.expire_idle(days)
 
     def _check_devices(self) -> None:
         from . import pairing
