@@ -279,7 +279,12 @@ refuse_older_release() {
     [ -e "$record" ] || [ -L "$record" ] || return 0
     command -v python3 >/dev/null 2>&1 || die "python3 is missing, so the database mode cannot be checked; nothing was changed"
     version=${version#*-}
-    python3 -I - "$record" "$VENV" "${version%%-*}" unknown-goes-on <<'SW_MINIMUM_PY'
+    local VENV="$VENV" unknown=unknown-goes-on    # the folder to ask; only this function's
+    # After `uninstall` there is no program to ask: the removal script kept what the database answered, beside the record.
+    if [ ! -e "$VENV/bin/python" ] && [ ! -e "${VENV%/*}/oldest-release" ] && [ -f "$AUTHORITY_DIR/oldest-release" ]; then
+        VENV="$AUTHORITY_DIR/venv" unknown=""    # holds no program, so the check reads the answer kept in this folder
+    fi
+    python3 -I - "$record" "$VENV" "${version%%-*}" "$unknown" <<'SW_MINIMUM_PY'
 import glob
 import os
 import re
@@ -376,7 +381,10 @@ with tempfile.TemporaryDirectory() as new:    # this release, not yet installed
     zipfile.ZipFile(sys.argv[1]).extractall(new)
     sys.path.insert(0, new)
     from spoolwarden.enterprise.store.restore import models
-    print(models.newer_server_refusal())' "$WHEEL" 2>/dev/null) || why=""
+    print(models.newer_server_refusal())' "$WHEEL" 2>/dev/null) || {
+        why=""
+        echo "note: whether the database server is newer than this computer's pg_dump could not be checked; going on" >&2
+    }
     [ -z "$why" ] || die "$why. Nothing was changed"
 }
 

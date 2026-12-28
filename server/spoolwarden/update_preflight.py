@@ -35,6 +35,10 @@ _PIP_ERROR = re.compile(r"\bERROR: (.+)")  # an error line of pip's log; the las
 _URL = re.compile(r"(?: for help visit)?\s*\S*https?://\S*")  # never quoted: the Updates tab shows the refusal
 
 
+# said when the question about a newer database server itself fails
+UNCHECKED_SERVER = "note: whether the database server is newer than this computer's pg_dump could not be checked; going on"
+
+
 class Unready(release.ReleaseError):
     """The update cannot work here. Nothing was stopped or changed, so the release is not recorded as failed."""
 
@@ -219,8 +223,14 @@ def site(cfg, *, older=False, target=None, live=True):
             if why:
                 return why
         if not older:     # an own database server newer than the Hub's pg_dump: the backup before the migration fails
+            from . import updates
             from .enterprise.store.restore import models
-            why = models.newer_server_refusal()
+            try:
+                due = updates._target_schema_requirement(target) if target else None
+                why = models.newer_server_refusal(due[0] if due else None)
+            except Exception:  # noqa: BLE001 - said, and the update's own steps go on to find what is wrong
+                print(UNCHECKED_SERVER, file=sys.stderr)
+                why = ""
             if why:
                 return why
         printers = registry.peek()

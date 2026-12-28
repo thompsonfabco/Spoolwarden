@@ -403,21 +403,29 @@ def client_too_old(client: int, server: int) -> str:
             "(apt.postgresql.org) on this computer, then try again")
 
 
-def newer_server_refusal() -> str:
-    """Why nothing is installed over a Hub whose own database server is newer than the pg_dump the backup would take,
-    or "". The local database is never asked for more, and a server that cannot be asked is left to what follows."""
-    from .. import conninfo
+def newer_server_refusal(required: int | None = None) -> str:
+    """Why nothing is installed over a Hub whose own database server is newer than the pg_dump that the backup before a
+    migration would take, or "". The local database is never asked for more, and no migration due (to schema `required`,
+    this release's own when not given) means no backup. Raises when it cannot be found out: the caller says so."""
+    from .. import conninfo, migrate, server_ca
 
-    try:
-        if config.files_say_enterprise_off() or conninfo.load_config().mode != "remote":
-            return ""
-        conninfo_str, _params, _role = _build_conninfo_for_role("backup")
-        psycopg, _sql, _ts = _psycopg()
-        with psycopg.connect(conninfo_str, connect_timeout=10) as conn:
-            server = conn.info.server_version // 10000
-        client = _pg_tool_major(find_pg_binary("pg_dump", preferred_major=server))
-    except Exception:  # noqa: BLE001 - not known: the backup before the update says what is wrong
+    if config.files_say_enterprise_off() or not os.path.lexists(config.paths().etc / "enterprise" / "database.xml"):
         return ""
+    cfg = conninfo.load_config()
+    if cfg.mode != "remote":
+        return ""
+    # 0.8.2 made no copy of the CA file: the file that the Hub's settings name is trusted then, as 0.8.2 does
+    ca_file = "" if server_ca.problem() is None else cfg.sslrootcert
+    psycopg, _sql, _ts = _psycopg()
+    with psycopg.connect(**conninfo.build_conninfo_params(cfg, "backup", ca_file=ca_file)) as conn:
+        server = conn.info.server_version // 10000
+        try:
+            state = migrate.read_schema_state(conn)
+        except Exception:  # noqa: BLE001 - not known: taken as due
+            state = None
+    if state and state[0] >= (required or migrate.schema_requirement()[0]):
+        return ""
+    client = _pg_tool_major(find_pg_binary("pg_dump", preferred_major=server))
     return "" if client >= server else client_too_old(client, server)
 
 

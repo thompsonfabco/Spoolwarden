@@ -13,65 +13,95 @@ from pathlib import Path
 import pytest
 
 from spoolwarden import config, update_preflight, work_admission
-from spoolwarden.enterprise.store import conninfo
+from spoolwarden.enterprise.store import conninfo, migrate, server_ca
 from spoolwarden.enterprise.store.errors import RightMissing
 from spoolwarden.enterprise.store.restore import models
+from test_w01_remote_ca import ADDRESS, pki, server    # noqa: F401 - a PostgreSQL that speaks TLS
 from test_w01_held_update import wheel    # noqa: F401 - the fixture
 
 _ROOT = Path(__file__).resolve().parents[2]    # the checkout
 _TEXT = (_ROOT / "install" / "install.sh").read_text(encoding="utf-8")    # the installer
 
 
-class _Server:
-    """A connection to a server of one major version."""
+def _remote_hub(pki, port: int) -> None:
+    """database.xml of a remote server as 0.8.2 left it: the CA file it names, and no copy of the program's own."""
+    etc = config.paths().etc
+    (etc / "enterprise").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pki.server["ca"], etc / "ca-named.pem")
+    roles = " ".join(f'{key}="{role}"' for key, role in conninfo.DEFAULT_ROLES.items())
+    (etc / "enterprise" / "database.xml").write_text(
+        f'<enterprise-database version="1"><server mode="remote" host="pg.remote.test" hostaddr="{ADDRESS}" '
+        f'port="{port}" dbname="sw" sslmode="verify-full" sslrootcert="{(etc / "ca-named.pem").as_posix()}" '
+        f'auth="cert" credentials_dir="{etc.as_posix()}"/><roles {roles}/></enterprise-database>', encoding="utf-8")
 
-    def __init__(self, major: int):
-        self.info = types.SimpleNamespace(server_version=major * 10000 + 4)
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_a):
-        return False
-
-
-def _own_server(monkeypatch, *, server=18, client=16, mode="remote", off=False, down=False) -> list:
-    asked: list = []    # the connections tried
-
-    def connect(*args, **kw):
-        asked.append(args)
-        if down:
-            raise OSError("no answer")
-        return _Server(server)
-
-    monkeypatch.setattr(config, "files_say_enterprise_off", lambda: off)
-    monkeypatch.setattr(conninfo, "load_config", lambda *a: types.SimpleNamespace(mode=mode))
-    monkeypatch.setattr(models, "_build_conninfo_for_role", lambda role: ("host=db", {}, "sw_backup"))
-    monkeypatch.setattr(models, "_psycopg", lambda: (types.SimpleNamespace(connect=connect), None, None))
+@pytest.fixture
+def client(monkeypatch):
+    """The major version the Hub's pg_dump says it has; 0 is older than every server."""
+    said = [0]
+    monkeypatch.setattr(config, "files_say_enterprise_off", lambda: False)
     monkeypatch.setattr(models, "find_pg_binary", lambda tool, **kw: Path(tool))
-    monkeypatch.setattr(models, "_pg_tool_major", lambda path: client)
-    return asked
+    monkeypatch.setattr(models, "_pg_tool_major", lambda path: said[0])
+    return said
 
 
-def test_an_own_server_newer_than_pg_dump_is_refused_with_the_package_to_install(monkeypatch):
-    _own_server(monkeypatch)
+@pytest.mark.skipif(os.name == "nt", reason="a remote database is a Linux Hub's")
+def test_a_newer_server_is_refused_on_a_hub_without_the_copy_of_the_ca_file(pki, server, client):
+    _remote_hub(pki, server)
+    assert not server_ca.path().exists()
     why = models.newer_server_refusal()
-    assert "older than server major version 18" in why
-    assert "postgresql-client-18" in why and "apt.postgresql.org" in why
-
-
-@pytest.mark.parametrize("case", [dict(client=18), dict(mode="local"), dict(off=True), dict(down=True)])
-def test_nothing_is_refused_otherwise(monkeypatch, case):
-    asked = _own_server(monkeypatch, **case)
+    found = re.search(r"server major version (\d+)", why)
+    assert found and f"postgresql-client-{found[1]}" in why and "apt.postgresql.org" in why, why
+    client[0] = int(found[1])
     assert models.newer_server_refusal() == ""
-    if case.get("mode") == "local" or case.get("off"):
-        assert asked == []      # the Hub's own database is not asked for anything more
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a remote database is a Linux Hub's")
+def test_nothing_is_refused_where_no_migration_is_due(pki, server, client, pg_cluster):
+    _remote_hub(pki, server)
+
+    def owner(sql: str) -> None:
+        import psycopg
+
+        with psycopg.connect(host="pg.remote.test", hostaddr=ADDRESS, port=server, dbname="sw", user="postgres",
+                             sslmode="verify-full", sslrootcert=str(pki.server["ca"]), autocommit=True) as conn:
+            conn.execute(sql)
+
+    needs = migrate.schema_requirement()[0]
+    owner("CREATE SCHEMA ops; CREATE TABLE ops.schema_state (singleton boolean, version int, compatible_from int);"
+          f"INSERT INTO ops.schema_state VALUES (true, {needs}, 1); GRANT USAGE ON SCHEMA ops TO PUBLIC;"
+          "GRANT SELECT ON ops.schema_state TO PUBLIC")
+    try:
+        assert models.newer_server_refusal() == ""
+        assert models.newer_server_refusal(needs + 1) != ""    # the release that is asked about needs more
+    finally:
+        owner("DROP SCHEMA ops CASCADE")
+
+
+@pytest.mark.parametrize("case", ["no database", "local", "off"])
+def test_a_hub_without_a_server_of_its_own_is_not_asked(monkeypatch, client, case):
+    etc = config.paths().etc
+    if case != "no database":
+        (etc / "enterprise").mkdir(parents=True, exist_ok=True)
+        (etc / "enterprise" / "database.xml").write_text(
+            '<enterprise-database version="1"><server mode="local" port="1"/></enterprise-database>', encoding="utf-8")
+    monkeypatch.setattr(config, "files_say_enterprise_off", lambda: case == "off")
+    assert models.newer_server_refusal() == ""
+
+
+def test_a_check_that_fails_says_so_and_the_update_goes_on(monkeypatch, capsys):
+    def broken(*_a):
+        raise OSError("no answer")
+
+    monkeypatch.setattr(models, "newer_server_refusal", broken)
+    assert "pg_dump" not in (update_preflight.site(config.load(), live=False) or "")
+    assert update_preflight.UNCHECKED_SERVER in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("older", [False, True])
 def test_the_updater_refuses_it_before_an_update_and_not_on_the_way_back(monkeypatch, older):
-    monkeypatch.setattr(models, "newer_server_refusal", lambda: "the client is too old")
-    why = update_preflight.site(config.load(), older=older, target="0.9.0", live=False)
+    monkeypatch.setattr(models, "newer_server_refusal", lambda *_a: "the client is too old")
+    why = update_preflight.site(config.load(), older=older, target=None, live=False)
     assert (why == "the client is too old") != older, why
 
 
@@ -84,7 +114,7 @@ def test_the_installer_refuses_it_before_anything_changes(tmp_path, wheel, newer
     child.write_text(
         "import sys\ncode, sys.argv = sys.argv[3], ['-c', *sys.argv[4:]]\n"
         "stand = \"from spoolwarden.enterprise.store.restore import models\\n    "
-        f"models.newer_server_refusal = lambda: {'too old' if newer else ''!r}\\n    print(\"\n"
+        f"models.newer_server_refusal = lambda *_a: {'too old' if newer else ''!r}\\n    print(\"\n"
         "exec(code.replace('from spoolwarden.enterprise.store.restore import models\\n    print(', stand))\n",
         encoding="utf-8")
     program = tmp_path / "venv" / "bin" / "python"
@@ -197,3 +227,21 @@ def test_a_printer_whose_moonraker_did_not_restart_is_not_counted(monkeypatch):
     said: list = []    # the lines the owner sees
     update_migration.repoint_printers(None, out=said.append)
     assert "1 printers now report to this Hub." in said and stayed in said, said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="install.sh runs on a Linux Hub only")
+@pytest.mark.parametrize("kept, goes", [("0.9.0", False), ("0.8.0", True), (None, True)])
+def test_after_uninstall_an_older_release_than_the_database_allows_is_refused(tmp_path, kept, goes):
+    found = re.search(r"^refuse_older_release\(\) \{\n.*?^\}\n", _TEXT, re.M | re.S)
+    authority = tmp_path / "authority"    # what a plain uninstall leaves; the program folder is gone
+    authority.mkdir()
+    (authority / "datastore-mode.xml").write_text("<datastore-mode><mode>ENTERPRISE_PG</mode></datastore-mode>",
+                                                  encoding="utf-8")
+    if kept:
+        (authority / "oldest-release").write_text(kept + "\n", encoding="utf-8")
+    code = ('set -eu\ndie() { echo "$*" >&2; exit 1; }\nAUTHORITY_DIR="$1"; VENV="$2"; WHEEL=spoolwarden-0.8.90-py3.whl\n'
+            + found.group(0) + "refuse_older_release\necho went-on\n")
+    done = subprocess.run([shutil.which("bash"), "-c", code, "bash", str(authority), str(tmp_path / "opt" / "venv")],
+                          capture_output=True, text=True, timeout=60, check=False)
+    assert ("went-on" in done.stdout) == goes, done.stderr
+    assert goes or "oldest release this Hub's database allows" in done.stderr
