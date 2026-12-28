@@ -25,7 +25,19 @@ kit_installing() {
         filament-kit-setup-job@rollback.service filament-kit-setup-job@apply.service 2>/dev/null && return 0
     pgrep -f '(^|/)install\.sh' >/dev/null 2>&1
 }
-if [ -d "$KIT_OPT" ] && [ ! -f "$KIT_OPT/.fk-installed" ] && ! kit_installing; then
+MARKER="$KIT_OPT/.fk-installed"
+# An install that was cut left the program that ran before whole beside the new one: `update` puts it back first, which
+# needs no network (D1119).
+KEPT="$KIT_OPT/program-before"
+case " $* " in *" update "*)
+    if [ "$(id -u)" = 0 ] && [ -f "$KEPT.marker" ] && ! kit_installing; then
+        if [ -d "$KEPT" ]; then rm -rf "$KIT_OPT/venv" && mv "$KEPT" "$KIT_OPT/venv"; fi
+        mv -f "$KEPT.marker" "$MARKER" && rm -f "$KIT_OPT/installing-release" && sync "$KIT_OPT"
+        echo "the last install or update was cut: the program that ran before it is back" >&2
+        systemctl start "${KIT_OPT##*/}.service" || echo "warning: the Hub did not start; run the install command again" >&2
+    fi ;;
+esac
+if [ -d "$KIT_OPT" ] && [ ! -f "$MARKER" ] && ! kit_installing; then
     repair='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
     # the state as the program reads it: the kit's own Python, through statexml.read as updates.py does, so a
     # state.json that an older release changed wins; the state.json of an earlier release when that cannot

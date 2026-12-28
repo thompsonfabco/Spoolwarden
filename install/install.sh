@@ -141,7 +141,7 @@ end_program_files() {
     umask "$PROGRAM_UMASK"
     trap - EXIT
     # timers this run stopped are still its to start, however it ends
-    [ -z "${HELD_TIMERS[0]:-}" ] || trap timers_on_the_way_out EXIT
+    [ -z "${HELD_TIMERS[0]:-}${PROGRAM_KEPT:-}" ] || trap timers_on_the_way_out EXIT
 }
 
 # Only the clean side makes requests. The two pipes are opened by one builtin
@@ -166,7 +166,7 @@ preparation_done() {
 INSTALL_FIELDS=(SELF_DIR MIGRATE_PREFLIGHT SAVED_ETC STATE_DIR OPT_DIR LIB_DIR HUB_CLI MIGRATE
                 MODE CUSTOM SERVER_ADDR SETS RESTORE PASSWORD_FILE KEY_FILE WITH_HOST_FILES GUIDED GUIDED_DEFAULT ASKED
                 HUB_PORT STATION_PORT SAVED_DIR HERE RES WHEEL STUB_WHEEL FIRST_INSTALL
-                PYVER FK_MARKER OLD_NAME)
+                PYVER FK_MARKER MARKER OLD_NAME)
 
 # The one refusal gone past (D936): an earlier build held a Hub with Enterprise off because its database, which is off,
 # was not asked. Only this release's program ends that hold, so it has to get in. Its own rules say which hold that is,
@@ -455,6 +455,7 @@ program_space_check() {
         *[!0-9:]* | :* | *:) echo "the free space for the new program in $VENV could not be read; not checked"; return 0 ;;
     esac
     need=$((used + 65536))
+    [ ! -f "${MARKER:-}" ] || need=$((need + used))    # a whole program is kept beside the new one until the end
     [ "$free" -ge "$need" ] || die "not enough free space for the new program on the disk of $VENV: $((free / 1024)) MB free, $(((need + 1023) / 1024)) MB needed; nothing was changed"
 }
 
@@ -917,7 +918,7 @@ install -d -m 700 -o root -g root /var/backups/filament-kit
 # Both reach the disk in that order, so a reset never leaves a marker over empty or missing files.
 # It carries the system Python version, so a distro Python upgrade rebuilds the venv.
 PYVER=$(python3 --version 2>&1)
-FK_MARKER="$OPT/.fk-installed"
+FK_MARKER="$OPT/.fk-installed"; MARKER=$FK_MARKER    # written when the program is whole
 OLD_NAME=0                 # asked before the new command is installed below
 if from_old_name /usr/local/bin; then OLD_NAME=1; fi
 say "Installing Spoolwarden ($(basename "$WHEEL"))"
@@ -1445,6 +1446,23 @@ newest=$(for info in "$VENV"/lib/python*/site-packages/spoolwarden-*.dist-info; 
     printf '%s\n' "${info%.dist-info}"
 done | sort -V | tail -n 1)
 [ -z "$newest" ] || printf '%s\n' "$newest" > "$OPT/installed-release"
+# BEGIN program kept
+# The program that runs now stays whole beside the new one until this run has ended well, so that putting it back needs
+# no network (D1119). Its marker is written last and says that the copy is complete.
+KEPT="$OPT/program-before"
+keep_program() {
+    rm -rf "$KEPT" "$KEPT.marker" \
+        && cp -a "$VENV" "$KEPT" && cp "$MARKER" "$KEPT.marker.tmp" && sync -f "$KEPT" \
+        && mv -f "$KEPT.marker.tmp" "$KEPT.marker" && sync "$OPT"
+}
+put_program_back() {    # also after a cut between its own two moves
+    [ -f "$KEPT.marker" ] || return 0
+    if [ -d "$KEPT" ]; then rm -rf -- "$VENV" && mv "$KEPT" "$VENV" || return 1; fi
+    mv -f "$KEPT.marker" "$MARKER" && rm -f "$OPT/installing-release" && sync "$OPT"
+}
+drop_kept_program() { rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.marker.tmp"; }
+# END program kept
+put_program_back || die "the program that was installed before could not be put back from $KEPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 begin_program_files
 rebuild=0    # 1: no whole program of this Python is here, so the venv is made again
 venv_stays || rebuild=1
@@ -1485,13 +1503,27 @@ install -m 755 "$RES/spoolwarden-cli.sh" /usr/local/bin/spoolwarden.new
 if ! { sync /usr/local/bin/spoolwarden.new && mv -f /usr/local/bin/spoolwarden.new /usr/local/bin/spoolwarden && sync /usr/local/bin; }; then
     die "the disk did not take the new spoolwarden command (check df -h and journalctl -k); run the install command again: $AGAIN"
 fi
+PROGRAM_KEPT=""
+if [ "$rebuild" -eq 0 ] && [ -f "$MARKER" ]; then    # a venv of another Python is of no use to put back
+    keep_program || { drop_kept_program; die "the program that runs now could not be copied to $KEPT (check df -h); nothing was changed. Run the install command again: $AGAIN"; }
+    PROGRAM_KEPT=1
+fi
 rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 sync "$OPT" || die "the disk did not take the removal of the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
 # BEGIN timers on the way out
 # A run that stops with an error starts the timers it stopped, or names them while the driver is missing (D1111).
 HELD_TIMERS=()
 timers_on_the_way_out() {
-    local timer
+    local timer rc=$?
+    if [ -n "${PROGRAM_KEPT:-}" ]; then    # first: the timers need the program they ran with
+        if [ "$rc" -eq 0 ]; then
+            drop_kept_program
+        elif put_program_back; then
+            echo "the program that was installed before is back, without a download. To finish, run the install command again: ${AGAIN:-}" >&2
+        else
+            echo "the program that was installed before is kept in $KEPT and could not be put back; the next run of the install command does it" >&2
+        fi
+    fi
     [ "${#HELD_TIMERS[@]}" -gt 0 ] || return 0
     if "$VENV/bin/python" -I -c 'import sys
 from spoolwarden import config, datastore_mode as dm
@@ -1506,6 +1538,7 @@ sys.exit(dm._enterprise_installed() and not config.files_say_enterprise_off() an
     fi
 }
 trap timers_on_the_way_out EXIT
+trap 'exit 143' TERM HUP INT    # a stopped run ends by the same way
 # END timers on the way out
 # BEGIN timers held
 # D1106: a rebuilt venv has no database driver until the block below, so no timer may start a job in between. Those
