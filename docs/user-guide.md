@@ -364,7 +364,7 @@ and what off means: [Security settings](security-settings.md).
 
 ## Everyday commands
 
-Run these in a Terminal on the Ubuntu computer, with `sudo spoolwarden` in front (for example `sudo spoolwarden status`). Without `sudo` a command is refused.
+Run these in a Terminal on the Ubuntu computer, with `sudo spoolwarden` in front (for example `sudo spoolwarden status`). Without `sudo` nearly every command is refused, and the message shows the line to type.
 
 | Command | What it does | Hub page place |
 | --- | --- | --- |
@@ -2121,15 +2121,17 @@ only says whether there is a newer release. It does nothing while a printer is m
 
 **Before you update from 0.8.2:**
 
-- First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts).
+- With your own PostgreSQL server of version 17 or 18 and the Hub on Ubuntu 24.04, first install `postgresql-client-17` or `postgresql-client-18` on the Hub computer, from the PostgreSQL project's own package source. Without it neither the backup nor the update goes through.
+- First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts). With Enterprise on, a backup needs a backup password: set it first with `sudo spoolwarden backup password`.
 - Switch your printers on. While a set-up printer is off, both the button on the Hub page and `sudo spoolwarden update` refuse ("A configured printer is active or has unknown job status" or "Active managed work prevents updating") without naming it. For a printer that is gone, run `sudo spoolwarden printer forget <printer>`. A Klipper printer saved while the Klipper Feature is off counts too: switch the Feature on and forget it.
 - If the page says only that the update failed, press **Show the whole log** for the reason.
-- You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` is not possible: make a backup and copy it off the Hub first.
+- You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` does not bring 0.8.2 back: it finds no version, or an older one. Do not use it; make a backup and copy it off the Hub first.
 
-**After an Ubuntu upgrade** (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, with the same line as for the first install. Your data stays. Make a backup before the upgrade. With Enterprise, see also [PostgreSQL major versions](enterprise.md#7-upgrades-and-rollbacks).
+**After an Ubuntu upgrade** (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, **without options**: `curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh` (or `sudo ./install.sh` in the unpacked folder). It keeps your Features and data. Do not repeat `--mode`, `--modules`, `--set` or `--restore` from the first install. Make a backup before the upgrade. With Enterprise, see also [PostgreSQL major versions](enterprise.md#7-upgrades-and-rollbacks).
 
 **Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
-Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses, changing nothing,
+Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`; a backup then needs a backup password, set with
+`sudo spoolwarden backup password`, and without it no backup is made, the nightly one neither). `update --rollback` refuses, changing nothing,
 and most refusals have a cure:
 
 - no checked backup from the last 24 hours: run `sudo spoolwarden backup create`, then roll back again;
@@ -2178,7 +2180,7 @@ token in a file only root can read and run `sudo spoolwarden config set updates.
 Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing Slicer presets and previewing changes.
 
 To update by hand, make a backup with `sudo spoolwarden backup create` and copy it off the Hub first: after an install by hand `sudo spoolwarden update --rollback`
-is not possible. Then download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
+does not bring the version you replaced back (it finds no version, or an older one), so do not use it. Then download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 For upgrades or rollbacks involving v0.2.x–v0.4.x, consult the [historical upgrade instructions](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/user-guide.md#update). Those procedures are not instructions for a current installation.
 
