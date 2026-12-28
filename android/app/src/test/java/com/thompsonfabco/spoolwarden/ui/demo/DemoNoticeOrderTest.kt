@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.thompsonfabco.spoolwarden.DemoNoticeBanner
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.alerts.FakeHub
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.hubVmKey
@@ -68,7 +69,7 @@ class DemoNoticeOrderTest {
             val demo = if (path == INFO) publicDemo else pairedDemo
             val fails = path in broken
             entered += path
-            gates[path]?.let { check(it.await(60, TimeUnit.SECONDS)) }
+            gates[path]?.let { check(it.await(WAIT_MS, TimeUnit.MILLISECONDS)) }
             if (fails) 503 to """{"error":"unavailable"}"""
             else 200 to """{"name":"$name","version":"1","api":1,"language":"en","demo":$demo}"""
         }
@@ -121,7 +122,7 @@ class DemoNoticeOrderTest {
         rule.waitForIdle()
         rule.mainClock.advanceTimeByFrame()
         rule.waitForIdle()
-        rule.waitUntil(10_000L) { condition() }
+        rule.waitUntil(WAIT_MS) { condition() }
         rule.waitForIdle()
     }
 

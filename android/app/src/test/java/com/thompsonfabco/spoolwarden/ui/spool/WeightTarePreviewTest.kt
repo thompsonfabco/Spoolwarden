@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.alerts.FakeHub
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
@@ -169,7 +170,7 @@ class WeightTarePreviewTest {
         val retry = rule.onNodeWithText("Try again")
         fun preview(left: Int) = rule.onNodeWithText("Remaining becomes $left g (now 620 g).")
         fun settled(count: Int) {
-            rule.waitUntil(10_000L) {
+            rule.waitUntil(WAIT_MS) {
                 val w = vm.state.value.weight
                 patches.size >= count && w?.saving != true && w?.previewing != true
             }
@@ -240,13 +241,13 @@ class WeightTarePreviewTest {
         try {
             retry.performClick()
             if (mode == "late") {
-                rule.waitUntil(10_000L) { held.isCompleted || vm.state.value.weight == null }
+                rule.waitUntil(WAIT_MS) { held.isCompleted || vm.state.value.weight == null }
                 check(held.isCompleted && writes.isEmpty())
                 save.assertIsNotEnabled()
                 field.performTextReplacement("300")
                 settled(4)
                 release.complete(Unit)
-                rule.waitUntil(10_000L) { done.isCompleted }
+                rule.waitUntil(WAIT_MS) { done.isCompleted }
                 preview(70).assertIsDisplayed()
                 preview(20).assertDoesNotExist()
                 save.assertIsEnabled()

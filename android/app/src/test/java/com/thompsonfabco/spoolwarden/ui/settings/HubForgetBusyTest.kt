@@ -24,6 +24,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.SpoolwardenApp
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.data.Settings
 import com.thompsonfabco.spoolwarden.nav.HubState
@@ -86,7 +87,7 @@ class HubForgetBusyTest {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (request.method != "DELETE" || request.url.encodedPath != "/api/pair") return MockResponse(code = 404)
-                hubMayAnswer.await(20, TimeUnit.SECONDS)
+                hubMayAnswer.await(WAIT_MS, TimeUnit.MILLISECONDS)
                 return MockResponse(code = 200)
             }
         }
@@ -115,7 +116,7 @@ class HubForgetBusyTest {
     }
 
     private fun settle(condition: () -> Boolean) {
-        rule.waitUntil(20_000L) {
+        rule.waitUntil(WAIT_MS) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
             condition()
         }

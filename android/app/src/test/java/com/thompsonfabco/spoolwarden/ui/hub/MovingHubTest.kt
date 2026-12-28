@@ -2,6 +2,7 @@ package com.thompsonfabco.spoolwarden.ui.hub
 
 import android.content.Context
 import android.os.Build
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.nav.HubState
 import com.thompsonfabco.spoolwarden.nav.hubState
@@ -130,7 +131,7 @@ class MovingHubTest {
         val server = hub()
         val configs = MutableStateFlow<ServerConfig?>(ServerConfig(listOf("127.0.0.3"), server.port, cert.fingerprint(), "tok", "Hub"))
         val s = ServerSession(scope, configs, { configs.value = it }, { emptyList() }, PairRouter())
-        withTimeout(10_000) { s.connection.first { it == Connection.Refusing("127.0.0.3", moving = true) } }
+        withTimeout(WAIT_MS) { s.connection.first { it == Connection.Refusing("127.0.0.3", moving = true) } }
     }
 
     /** What the app's own session makes of the Hub's answer. */
@@ -138,7 +139,7 @@ class MovingHubTest {
         val server = hub()
         val configs = MutableStateFlow<ServerConfig?>(ServerConfig(listOf("127.0.0.3"), server.port, cert.fingerprint(), "tok", "Hub"))
         val s = ServerSession(scope, configs, { configs.value = it }, { emptyList() }, PairRouter())
-        withTimeout(10_000) { s.connection.first { it is Connection.Refusing } }
+        withTimeout(WAIT_MS) { s.connection.first { it is Connection.Refusing } }
     }
 
     private val paired = ServerConfig(listOf("127.0.0.3"), 8710, "ab", "tok", "Hub") // a phone paired with that Hub

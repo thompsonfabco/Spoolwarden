@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.thompsonfabco.spoolwarden.LookedAppFrame
 import com.thompsonfabco.spoolwarden.RememberHubLook
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.Settings
 import com.thompsonfabco.spoolwarden.session.Startup
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
@@ -121,9 +122,9 @@ class LookedAppFrameTest {
             rule.waitForIdle()
             assertEquals(Look.Console, seen.last())
             runBlocking { settings.setHubLook(Look.Panes) }
-            rule.waitUntil(5_000) { seen.last() == Look.Panes }
+            rule.waitUntil(WAIT_MS) { seen.last() == Look.Panes }
             runBlocking { settings.setLook(Look.Workbench) }
-            rule.waitUntil(5_000) { seen.last() == Look.Workbench }
+            rule.waitUntil(WAIT_MS) { seen.last() == Look.Workbench }
         } finally {
             scope.cancel()
             dir.deleteRecursively()

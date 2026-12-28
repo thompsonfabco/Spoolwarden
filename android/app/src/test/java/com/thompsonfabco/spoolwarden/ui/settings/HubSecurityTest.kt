@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.AppSecurityPrefs
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
@@ -76,7 +77,7 @@ class HubSecurityTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     asked++
                     val reply = MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
-                    gate?.await(10, TimeUnit.SECONDS)
+                    gate?.await(WAIT_MS, TimeUnit.MILLISECONDS)
                     return reply
                 }
             }
@@ -136,7 +137,7 @@ class HubSecurityTest {
     }
 
     private fun there(shown: String) = rule.onAllNodes(hasText(shown)).fetchSemanticsNodes().isNotEmpty()
-    private fun waitFor(shown: String) = rule.waitUntil(5_000) { there(shown) }
+    private fun waitFor(shown: String) = rule.waitUntil(WAIT_MS) { there(shown) }
     private fun reads(label: String, value: String) = rule.onNode(hasText(label) and hasText(value)).assertExists()
 
     private fun onlyTheLine(line: Int) {
@@ -275,7 +276,7 @@ class HubSecurityTest {
         onlyTheLine(R.string.settings_hub_none)
         rule.onNodeWithText("Open the Hub page").assertDoesNotExist()
         rule.onNodeWithText(text(R.string.settings_app_security_update_check)).performClick()
-        rule.waitUntil(5_000) { runBlocking { !prefs.updateCheck.first() } }
+        rule.waitUntil(WAIT_MS) { runBlocking { !prefs.updateCheck.first() } }
     }
 
     @Test fun whileTheHubIsStillLookedForThePageSaysCheckingAndShowsNoRow() {
@@ -313,7 +314,7 @@ class HubSecurityTest {
         connection.value = Connection.Offline
         rule.waitForIdle()
         connection.value = Connection.Online("hub")
-        rule.waitUntil(5_000) { hub.asked == 2 } // the first Hub holds its second answer back
+        rule.waitUntil(WAIT_MS) { hub.asked == 2 } // the first Hub holds its second answer back
         other.body = answer(row("lan", "list", """{"count":2}"""))
         api.value = other.api()
         waitFor("Home network ranges")

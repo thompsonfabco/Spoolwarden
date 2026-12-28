@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.add
 
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.drafts.Draft
 import com.thompsonfabco.spoolwarden.drafts.DraftStore
 import com.thompsonfabco.spoolwarden.net.Api
@@ -82,7 +83,7 @@ class SaveOnceTest {
     private fun id(text: String) = inner(text).getValue("save_id").jsonPrimitive.content.also { UUID.fromString(it) }
 
     private fun flowTest(block: suspend CoroutineScope.() -> Unit) = runBlocking {
-        withTimeout(10_000) {
+        withTimeout(WAIT_MS) {
             try {
                 block()
             } finally {

@@ -31,6 +31,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
@@ -93,13 +94,13 @@ class FieldsDraftTest {
     private fun refresh() {
         val before = vm.state.value
         rule.runOnIdle { vm.refresh() }
-        rule.waitUntil(10_000L) { vm.state.value !== before }
+        rule.waitUntil(WAIT_MS) { vm.state.value !== before }
         settle()
     }
 
     /** Waits until the screen shows the model's state: the answers come in on another thread than the one that draws. */
     private fun settle() {
-        rule.waitUntil(10_000L) { drawn === vm.state.value }
+        rule.waitUntil(WAIT_MS) { drawn === vm.state.value }
         rule.waitForIdle()
     }
 
@@ -138,7 +139,7 @@ class FieldsDraftTest {
     }
 
     private fun settled() {
-        rule.waitUntil(10_000L) { !vm.state.value.busy && vm.state.value.note != null }
+        rule.waitUntil(WAIT_MS) { !vm.state.value.busy && vm.state.value.note != null }
         settle()
     }
 
@@ -216,7 +217,7 @@ class FieldsDraftTest {
         hub.onRead = { null }
         after()
         press(R.string.common_try_again)
-        rule.waitUntil(10_000L) { !vm.state.value.failed }
+        rule.waitUntil(WAIT_MS) { !vm.state.value.failed }
         assertEquals(expected, rows())
     }
 
@@ -287,7 +288,7 @@ class FieldsDraftTest {
         assertEquals(listOf("""POST spool/dryer {"name":"Dryer draft"}""", "GET spool"), hub.log)
         hub.onRead = { null }
         press(R.string.common_refresh)
-        rule.waitUntil(10_000L) { vm.state.value.note == null }
+        rule.waitUntil(WAIT_MS) { vm.state.value.note == null }
         assertEquals(listOf("Dryer draft", "Rack draft*"), rows())
     }
 
@@ -304,7 +305,7 @@ class FieldsDraftTest {
         assertEquals(0, editors().count { enabled(it) })
         hub.onRead = { null }
         press(R.string.common_refresh)
-        rule.waitUntil(10_000L) { !vm.state.value.needsRead }
+        rule.waitUntil(WAIT_MS) { !vm.state.value.needsRead }
         assertEquals(listOf("Dryer draft*", "spool rack"), rows())
         assertFalse(shown(R.string.inventory_field_list_stale))
         assertEquals(1, hub.log.count { it.startsWith("POST") })
@@ -353,12 +354,12 @@ class FieldsDraftTest {
         val release = CountDownLatch(1)
         hub.onWrite = { _, apply ->
             entered.countDown()
-            check(release.await(30, TimeUnit.SECONDS))
+            check(release.await(WAIT_MS, TimeUnit.MILLISECONDS))
             answer(apply)
         }
         try {
             saveRow(0)
-            rule.waitUntil(10_000L) { entered.count == 0L }
+            rule.waitUntil(WAIT_MS) { entered.count == 0L }
             assertEquals(ADDED, addForm(rows = 0))
             assertEquals(0, offered())
         } finally {
@@ -409,7 +410,7 @@ class FieldsDraftTest {
         assertEquals(InventoryNote.SavedRefreshFailed, vm.state.value.note)
         hub.onRead = { null }
         press(R.string.common_refresh)
-        rule.waitUntil(10_000L) { vm.state.value.note == null }
+        rule.waitUntil(WAIT_MS) { vm.state.value.note == null }
         assertEquals(listOf("Surface finish"), rows())
         assertEquals(listOf("", "", ""), addForm(rows = 1))
     }
@@ -449,7 +450,7 @@ class FieldsDraftTest {
         }
         fun open(): FieldsViewModel {
             rule.onNodeWithText("Open fields").performClick()
-            rule.waitUntil(10_000L) { current?.state?.value?.loaded == true }
+            rule.waitUntil(WAIT_MS) { current?.state?.value?.loaded == true }
             rule.waitForIdle()
             return current!!
         }
@@ -458,17 +459,17 @@ class FieldsDraftTest {
         type("spool dryer", "Dryer draft")
         hub.onRead = { throw IOException("offline") }
         rule.runOnIdle { first.refresh() }
-        rule.waitUntil(10_000L) { first.state.value.failed }
+        rule.waitUntil(WAIT_MS) { first.state.value.failed }
         rule.waitForIdle()
         assertTrue(shown(R.string.common_offline_text) && enabled(draft().single()))
         hub.onRead = { FieldsHub.refuse(403, "forbidden", "permission denied: spools.inventory required") }
         press(R.string.common_try_again)
-        rule.waitUntil(10_000L) { first.state.value.readOnly }
+        rule.waitUntil(WAIT_MS) { first.state.value.readOnly }
         rule.waitForIdle()
         assertFalse(enabled(draft().single()))
         hub.onRead = { null }
         press(R.string.common_try_again)
-        rule.waitUntil(10_000L) { !first.state.value.failed }
+        rule.waitUntil(WAIT_MS) { !first.state.value.failed }
         rule.waitForIdle()
         assertTrue(enabled(draft().single()))
         assertEquals(1, offered())

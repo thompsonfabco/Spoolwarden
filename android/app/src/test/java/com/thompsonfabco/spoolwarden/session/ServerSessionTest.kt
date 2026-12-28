@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.session
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.data.Settings
 import com.thompsonfabco.spoolwarden.net.ApiError
@@ -110,7 +111,7 @@ class ServerSessionTest {
         assertEquals("Bearer new", req.headers["Authorization"])
     }
 
-    private fun <T> await(block: suspend () -> T): T = runBlocking { withTimeout(15_000) { block() } }
+    private fun <T> await(block: suspend () -> T): T = runBlocking { withTimeout(WAIT_MS) { block() } }
 
     @Test fun buildsOneClientPerFingerprint() {
         val configs = MutableStateFlow<ServerConfig?>(config(listOf("127.0.0.9"), 1))
@@ -366,7 +367,7 @@ class ServerSessionTest {
         val recheckDone = CountDownLatch(1)
         onDiscover.set { recheckDone.countDown() }
         s.recheck()
-        assertTrue(recheckDone.await(5, TimeUnit.SECONDS))
+        assertTrue(recheckDone.await(WAIT_MS, TimeUnit.MILLISECONDS))
         drainScope()
         assertTrue(s.connection.value is Connection.CertChanged)
         assertEquals(requests, router.requests.value)

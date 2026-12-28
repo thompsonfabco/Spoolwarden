@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.settings
 
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
 import com.thompsonfabco.spoolwarden.net.pinnedClient
@@ -57,7 +58,7 @@ class VoiceModelTest {
 
     /** The requests are answered off this thread; wait for the call to finish by asking the server for it. */
     private fun settle(check: () -> Boolean) = runBlocking {
-        val end = System.currentTimeMillis() + 5_000
+        val end = System.currentTimeMillis() + WAIT_MS
         while (!check() && System.currentTimeMillis() < end) kotlinx.coroutines.delay(10)
         assertTrue("did not settle", check())
     }

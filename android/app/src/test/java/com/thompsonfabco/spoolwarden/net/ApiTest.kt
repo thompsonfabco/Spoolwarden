@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.net
 
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -387,7 +388,7 @@ class ApiTest {
             api.downloadApk(f) { done, _ -> written = done }
         }
         while (written == 0L) kotlinx.coroutines.delay(10)
-        kotlinx.coroutines.withTimeout(5_000) { job.cancelAndJoin() }
+        kotlinx.coroutines.withTimeout(WAIT_MS) { job.cancelAndJoin() }
         assertTrue(job.isCancelled)
         assertTrue("it stopped well before the end", written < 2_000_000)
         assertFalse(f.exists())

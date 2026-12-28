@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.ui
 
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.ui.components.SwToastState
 import com.thompsonfabco.spoolwarden.ui.components.SwToastHost
 import com.thompsonfabco.spoolwarden.ui.components.LocalToast
@@ -1268,7 +1269,7 @@ open class ScreenSemanticsTest {
 
     @Test fun settingsLicences() {
         host("Licences") { LicencesScreen() }
-        rule.waitUntil(timeoutMillis = 10_000) {
+        rule.waitUntil(timeoutMillis = WAIT_MS) {
             rule.onAllNodesWithText("The Android app").fetchSemanticsNodes().isNotEmpty()
         }
         auditAllFour("Show the GPL-3.0 text")

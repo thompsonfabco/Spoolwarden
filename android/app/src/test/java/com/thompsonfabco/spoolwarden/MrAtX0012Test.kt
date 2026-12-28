@@ -63,7 +63,7 @@ class MrAtX0012Test {
         val router = PairRouter()
         val configs = MutableStateFlow<ServerConfig?>(ServerConfig(listOf("127.0.0.1"), server.port, "fp", "device-tok", "Hub"))
         val session = sessionWith(router, configs)
-        runBlocking { withTimeout(5_000) { session.config.first { it != null } } } // the session has read the pairing
+        runBlocking { withTimeout(WAIT_MS) { session.config.first { it != null } } } // the session has read the pairing
         router.report(err)
 
         assertEquals(1, router.loginRequests.value) // the navigation host opens EnterpriseLogin by this

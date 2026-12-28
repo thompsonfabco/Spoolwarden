@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.ui.printers
 
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -65,9 +66,9 @@ class MjpegStreamTest {
         val job = CoroutineScope(Dispatchers.Default + handler).launch {
             streamMjpeg(OkHttpClient(), url(), mapOf("Authorization" to "Bearer t")) { reading.complete(Unit) }
         }
-        assertTrue(accepted.await(5, TimeUnit.SECONDS))
+        assertTrue(accepted.await(WAIT_MS, TimeUnit.MILLISECONDS))
         // Observable signal that the client parsed the header/frame and is now blocked on the silent open socket.
-        withTimeout(5000) { reading.await() }
+        withTimeout(WAIT_MS) { reading.await() }
         val t0 = System.nanoTime()
         job.cancel()
         withTimeout(2000) { job.join() }
@@ -95,8 +96,8 @@ class MjpegStreamTest {
         val job = CoroutineScope(Dispatchers.Default + handler).launch {
             streamMjpeg(OkHttpClient(), url(), emptyMap()) { reading.complete(Unit) }
         }
-        assertTrue(accepted.await(5, TimeUnit.SECONDS))
-        withTimeout(5000) { reading.await() }
+        assertTrue(accepted.await(WAIT_MS, TimeUnit.MILLISECONDS))
+        withTimeout(WAIT_MS) { reading.await() }
         call.await().cancel()
         withTimeout(2000) { job.join() }
         assertTrue("a closed stream must not fail the job: $uncaught", uncaught.isEmpty())
@@ -110,7 +111,7 @@ class MjpegStreamTest {
         val job = CoroutineScope(Dispatchers.Default + handler).launch {
             streamMjpeg(OkHttpClient(), url(), emptyMap()) { got += it }
         }
-        withTimeout(5000) { while (got.isEmpty()) kotlinx.coroutines.delay(20) }
+        withTimeout(WAIT_MS) { while (got.isEmpty()) kotlinx.coroutines.delay(20) }
         job.cancel()
         withTimeout(2000) { job.join() }
         assertTrue("$uncaught", uncaught.isEmpty())

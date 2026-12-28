@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.alerts.FakeHub
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
@@ -110,7 +111,7 @@ class WeightPreviewOrderTest {
             }
         }
         fun settled(count: Int) {
-            rule.waitUntil(timeoutMillis = 10_000) {
+            rule.waitUntil(timeoutMillis = WAIT_MS) {
                 vm.state.value.weight?.previewing == false && hub.requests.count { it.method != "GET" } >= count
             }
             rule.waitForIdle()
@@ -119,7 +120,7 @@ class WeightPreviewOrderTest {
         val field = rule.onNode(hasSetTextAction())
         val save = rule.onNodeWithText("Save weight")
         fun awaitSignal(signal: CompletableDeferred<Unit>) {
-            rule.waitUntil(timeoutMillis = 10_000) { signal.isCompleted }
+            rule.waitUntil(timeoutMillis = WAIT_MS) { signal.isCompleted }
             rule.waitForIdle()
         }
         val fresh = rule.onNodeWithText("Remaining becomes 450 g (now 620 g).")
@@ -169,7 +170,7 @@ class WeightPreviewOrderTest {
             save.assertIsEnabled()
             assertEquals(620.0, vm.state.value.spool!!.remaining!!, 0.0)
             save.performClick()
-            rule.waitUntil(timeoutMillis = 10_000) { vm.state.value.weight == null }
+            rule.waitUntil(timeoutMillis = WAIT_MS) { vm.state.value.weight == null }
             assertEquals(450.0, vm.state.value.spool!!.remaining!!, 0.0)
             val patches = hub.requests.filter { it.method != "GET" }.map { request ->
                 assertEquals("PATCH", request.method)
