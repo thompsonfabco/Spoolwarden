@@ -35,17 +35,23 @@ for word in "$@"; do
 done
 if [ "$word" = update ] && [[ " $* " != *" --check "* ]] && [ "$(id -u)" = 0 ] && [ -f "$KEPT.marker" ] && ! kit_installing; then
     if [ -f "$MARKER" ]; then    # the new program is whole: the copy is of no use any more
-        rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.files"
+        rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.files" "$KEPT.files.old"
     else
         trap '' TERM HUP INT    # a stop here would leave no program
         if [ -d "$KEPT" ]; then rm -rf "$KIT_OPT/venv" && mv "$KEPT" "$KIT_OPT/venv"; fi
         if [ -d "$KEPT.files" ]; then    # the removal script and the release, as they were
-            rm -f "$KIT_OPT/uninstall.sh" "$KIT_OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$KIT_OPT/" && rm -rf "$KEPT.files"
+            rm -f "$KIT_OPT/uninstall.sh" "$KIT_OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$KIT_OPT/" \
+                && rm -rf "$KEPT.files.old" && mv "$KEPT.files" "$KEPT.files.old" && rm -rf "$KEPT.files.old"
         fi
         mv -f "$KEPT.marker" "$MARKER" && rm -f "$KIT_OPT/installing-release" && sync "$KIT_OPT"
         trap - TERM HUP INT
         echo "the last install or update was cut: the program that ran before it is back" >&2
-        systemctl start "${KIT_OPT##*/}.service" || echo "warning: the Hub did not start; run the install command again" >&2
+        # restarted, not only started: a running one goes on with the files it started from; one that is off stays off
+        for unit in "${KIT_OPT##*/}.service" "${KIT_OPT##*/}-inventory.service"; do
+            verb=try-restart
+            ! systemctl is-enabled --quiet "$unit" 2>/dev/null || verb=restart
+            systemctl "$verb" "$unit" || echo "warning: $unit did not restart; run the install command again" >&2
+        done
     fi
 fi
 if [ -d "$KIT_OPT" ] && [ ! -f "$MARKER" ] && ! kit_installing; then

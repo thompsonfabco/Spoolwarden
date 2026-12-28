@@ -472,7 +472,7 @@ def _run_part(script, venv, env, tmp_path):
 def test_install_modules_closed_before_address_check(tmp_path):
     # --modules station,printers: printers pulls in the server, so no server address is needed (no terminal here)
     venv, env = _stub_venv(tmp_path)
-    part = _install_part("# A custom list is closed first", '[ "$NEED_ADDR" -eq 1 ] || SERVER_ADDR=""')
+    part = _install_part("# A custom list is closed first", "# END words checked early")
     script = ('die() { echo "error: $*" >&2; exit 1; }\nbad_addr() { return 1; }\n'
               'MODE=custom\nCUSTOM=",station,printers"\nSERVER_ADDR=""\n' + part +
               'echo "NEED=$NEED_ADDR CUSTOM=$CUSTOM"\n')
@@ -485,7 +485,7 @@ def test_install_modules_closed_before_address_check(tmp_path):
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_modules_station_alone_still_needs_address_without_terminal(tmp_path):
     venv, env = _stub_venv(tmp_path)
-    part = _install_part("# A custom list is closed first", '[ "$NEED_ADDR" -eq 1 ] || SERVER_ADDR=""')
+    part = _install_part("# A custom list is closed first", "# END words checked early")
     script = ('die() { echo "error: $*" >&2; exit 1; }\nbad_addr() { return 1; }\n'
               'MODE=custom\nCUSTOM=",station"\nSERVER_ADDR=""\n' + part)
     r = _run_part(script, venv, env, tmp_path)
@@ -495,7 +495,7 @@ def test_install_modules_station_alone_still_needs_address_without_terminal(tmp_
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_modules_unknown_name_fails(tmp_path):
     venv, env = _stub_venv(tmp_path)
-    part = _install_part("# A custom list is closed first", "# A station whose server is on another machine")
+    part = _install_part("# A custom list is closed first", "# END words checked early")
     from spoolwarden import modules
     r = _run_part('MODE=custom\nCUSTOM=",bogus"\n' + part, venv, env, tmp_path)
     assert r.returncode == 1 and "bogus" in r.stderr and "use feature names from:" in r.stderr

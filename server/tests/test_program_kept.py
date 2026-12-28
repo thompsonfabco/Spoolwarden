@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def test_update_puts_back_the_program_a_cut_run_left(tmp_path, command, restores
                           timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     assert (_program(opt) == "old") == restores == marker.exists(), done.stderr
-    assert ("systemctl start" in done.stdout) == restores
+    assert ("systemctl restart" in done.stdout) == restores
 
 
 @pytest.mark.parametrize("has, command, says", [("python3.12", "status", True), ("python3.14", "status", False),
@@ -125,11 +126,12 @@ def _wrapper() -> str:
     return (Path(__file__).resolve().parents[2] / "install" / "spoolwarden-cli.sh").read_text(encoding="utf-8")
 
 
-def _put_back(opt: Path, *words: str, before: str = "") -> subprocess.CompletedProcess:
+def _put_back(opt: Path, *words: str, before: str = "",
+              systemctl: str = "systemctl() { :; }\n") -> subprocess.CompletedProcess:
     wrapper = _wrapper()
     part = wrapper[wrapper.index('MARKER="$KIT_OPT/'):wrapper.index('if [ -d "$KIT_OPT" ] && [ ! -f "$MARKER" ]')]
     code = ('set -euo pipefail\nKIT_OPT="$1"; shift\nid() { echo 0; }\nkit_installing() { return 1; }\n'
-            'systemctl() { :; }\n' + before + part)
+            + systemctl + before + part)
     return subprocess.run([shutil.which("bash"), "-c", code, "bash", str(opt), *words], capture_output=True, text=True,
                           timeout=60, check=False)
 
@@ -207,3 +209,55 @@ def test_a_half_finished_hub_with_a_kept_program_is_told_the_update_command(tmp_
     assert (updates.half_install() == "sudo spoolwarden update") == kept
     wrapper = _wrapper()
     assert 'repair="sudo spoolwarden update"' in wrapper
+
+
+@pytest.mark.parametrize("by", ["installer", "command"])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_put_back_restarts_the_hub_and_the_inventory_service_and_leaves_a_unit_off(tmp_path, by, enabled):
+    opt = _hub(tmp_path)
+    assert _bash(opt, "keep_program\n" + _HALF_NEW).returncode == 0
+    # `is-enabled` answers as asked; every other call is written down
+    stub = f'systemctl() {{ [ "$1" = is-enabled ] && return {0 if enabled else 1}; echo "systemctl $*" >> "{opt}/calls"; }}\n'
+    if by == "installer":
+        done = _bash(opt, stub + "put_program_back\n")
+    else:
+        done = _put_back(opt, "update", systemctl=stub)
+    assert done.returncode == 0 and _program(opt) == "old", done.stderr
+    calls = (opt / "calls").read_text(encoding="utf-8").splitlines()
+    verb = "restart" if enabled else "try-restart"    # try-restart does nothing to a unit that is off
+    unit = opt.name
+    assert calls == [f"systemctl {verb} {unit}.service", f"systemctl {verb} {unit}-inventory.service"]
+
+
+@pytest.mark.parametrize("by", ["installer", "command"])
+def test_a_cut_while_the_kept_files_are_removed_keeps_the_removal_script(tmp_path, by):
+    opt = _hub(tmp_path)
+    (opt / "uninstall.sh").write_text("old", encoding="utf-8")
+    assert _bash(opt, "keep_program\n" + _HALF_NEW).returncode == 0
+    (opt / "uninstall.sh").write_text("new", encoding="utf-8")
+    cut = ('rm() { case "${*: -1}" in *program-before.files*) command rm -f "${@: -1}/uninstall.sh"; kill -KILL $$ ;; '
+           'esac; command rm "$@"; }\n')
+    put = (lambda before: _bash(opt, before + "put_program_back\n")) if by == "installer" else (
+        lambda before: _put_back(opt, "update", before=before))
+    assert put(cut).returncode != 0
+    assert put("").returncode == 0
+    assert (opt / "uninstall.sh").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize("mode, custom, addr, sets, says", [
+    ("custom", ",station", "", "", "--server"), ("station", "", "", "", "--server"),
+    ("custom", ",server,station", "", "set station.allow=hub", "drop --set station.allow"),
+    ("custom", ",nothing", "", "", "use feature names"), ("custom", ",station", "hub", "", "")])
+def test_a_refused_word_stops_the_run_before_the_new_marker(tmp_path, mode, custom, addr, sets, says):
+    opt = _hub(tmp_path)
+    (opt / "venv" / "bin").mkdir()
+    server = Path(__file__).resolve().parents[1]
+    (opt / "venv" / "bin" / "python").write_text(
+        f'#!/bin/sh\nshift\nPYTHONPATH="{server}" exec "{sys.executable}" "$@"\n', encoding="utf-8")
+    (opt / "venv" / "bin" / "python").chmod(0o755)
+    body = (f'MODE={mode}; CUSTOM="{custom}"; SERVER_ADDR="{addr}"; SETS="{sets}"\n'
+            + _function("check_words") + _block("words checked early") + "echo went-on\n")
+    done = _bash(opt, body)
+    assert ("went-on" in done.stdout) == (not says), done.stderr
+    assert says in done.stderr
+    assert _TEXT.index("# END words checked early\n") < _TEXT.index("marker=$" + "FK" + "_MARKER\n")
