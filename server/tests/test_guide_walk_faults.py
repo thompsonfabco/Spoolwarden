@@ -140,7 +140,8 @@ def test_the_first_run_command_names_sudo(monkeypatch):
 # ---------------------------------------------------------------- the purge refusal, a move's end, small wordings
 
 def test_the_purge_refusal_names_the_command_a_get_sh_user_has():
-    assert "uninstall.sh" not in purge_proof.WAY_ON
+    assert "uninstall.sh" not in purge_proof.WAY_ON and "\\" not in purge_proof.WAY_ON
+    assert purge_proof.WAY_ON.splitlines()[-1].startswith("  sudo spoolwarden ")       # the wrapper repeats this line
     assert "sudo spoolwarden uninstall --purge --backup /root/FILE --backup-password-file " in purge_proof.WAY_ON
     assert "./uninstall.sh --purge " not in Path(purge_proof.__file__).read_text(encoding="utf-8")
 

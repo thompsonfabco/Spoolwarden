@@ -798,7 +798,8 @@ def test_every_command_the_refusal_prints_is_one_the_hub_has():
 
     printed = [ln.strip() for ln in pp.WAY_ON.splitlines() if ln.strip().startswith("sudo spoolwarden ")]
     assert [ln.split()[2:4] for ln in printed] == [["backup", "password"], ["datastore", "export-legacy"],
-                                                   ["backup", "create"]]
+                                                   ["uninstall", "--purge"], ["backup", "create"],
+                                                   ["uninstall", "--purge"]]
     for line in printed:
         cli._build_parser()[0].parse_args(line.split()[2:])
 
