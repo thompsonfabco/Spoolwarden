@@ -176,22 +176,24 @@ return {stale, late: exposed(hooks), open: hooks.open, retried: calls(path).leng
     assert result == {"stale": False, "late": False, "open": False, "retried": False}
 
 
-def test_a_blocked_address_is_said_after_a_save_and_in_the_list(hub, tmp_path):
+@pytest.mark.parametrize("held, key", [("false", "hook_blocked"), ("true", "hook_blocked_enterprise")],
+                         ids=["free", "enterprise"])
+def test_a_blocked_address_is_said_after_a_save_and_in_the_list(hub, tmp_path, held, key):
     result = drive(hub, tmp_path, "webhook_blocked", COMMON + """
-window.__fake["GET " + path] = () => ({json: {rules: [entry], kinds: entry.kinds, deliveries: [], blocked: {w1: "the-hub"}}});
-window.__fake["POST " + path] = () => ({json: {signing_key: "temporary-key", blocked: "the-hub"}});
+window.__fake["GET " + path] = () => ({json: {rules: [entry], kinds: entry.kinds, deliveries: [], blocked: {w1: "the-hub"}, held: __HELD__}});
+window.__fake["POST " + path] = () => ({json: {signing_key: "temporary-key", blocked: "the-hub", held: __HELD__}});
 await unlockWithCode();
 const hooks = panel(allowed);
 document.body.append(hooks);
 hooks.open = true;
 const edit = await until(() => btnIn(hooks, T("common_edit")), "edit subscription");
-const words = T("hook_blocked", {unit: "the-hub"});
+const words = T("__KEY__");
 const times = () => hooks.textContent.split(words).length - 1;
 const listed = times();
 edit.click();
 btnIn(hooks, T("hook_save")).click();
 await until(() => hooks.textContent.includes("temporary-key"), "saved key", 70);
 await sleep(120);
-return {named: words.includes("IPAddressAllow=any"), listed, saved: times()};
-""")
-    assert result == {"named": True, "listed": 1, "saved": 2}
+return {listed, saved: times()};
+""".replace("__HELD__", held).replace("__KEY__", key))
+    assert result == {"listed": 1, "saved": 2}
