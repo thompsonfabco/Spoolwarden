@@ -293,7 +293,7 @@ class IntakeStateMixin:
         except Exception:  # noqa: BLE001
             return False
 
-    def _db_unavailable_page(self, exc: BaseException | None = None) -> HTMLResponse:
+    def _db_unavailable_page(self, request: Request, exc: BaseException | None = None) -> HTMLResponse:
         from ... import datastore_mode
         refused = datastore_mode.refusal_from(exc) if exc is not None else None
         fields = datastore_mode.refusal_fields(refused) if refused is not None else None
@@ -303,7 +303,8 @@ class IntakeStateMixin:
             from ...enterprise.store.errors import rights_refused
             rights = rights_refused(exc)
         return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields, damaged_policy=_policy_unreadable(exc),
-                                                 busy=busy, rights=rights),
+                                                 busy=busy, rights=rights,
+                                                 query=request.url.query),
                             503, headers={**HEADERS, "Retry-After": "2", "Cache-Control": "no-store"} if busy else HEADERS)
 
     @staticmethod
@@ -584,7 +585,7 @@ class IntakeStateMixin:
             pub = await anyio.to_thread.run_sync(self._public_policy)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page(exc)
+                return None, self._db_unavailable_page(request, exc)
             raise
         user = None
         if pub is not None and "multiuser_login" in pub.toggles_on:
@@ -593,14 +594,15 @@ class IntakeStateMixin:
                 return None, denied
         elif pub is not None:
             denied = await self._unsigned_refusal(
-                request, lambda: self._refusal(request, reason="admin IP not allowed"), self._db_unavailable_page)
+                request, lambda: self._refusal(request, reason="admin IP not allowed"),
+                functools.partial(self._db_unavailable_page, request))
             if denied is not None:
                 return None, denied
         try:
             await anyio.to_thread.run_sync(self._need_settings)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page(exc)
+                return None, self._db_unavailable_page(request, exc)
             raise
         return user, None
 
@@ -629,7 +631,7 @@ class IntakeStateMixin:
             user = await anyio.to_thread.run_sync(self._session_user, request)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page(exc)
+                return None, self._db_unavailable_page(request, exc)
             raise
         if user is None:
             return None, self._page_sign_in(request)
@@ -640,7 +642,7 @@ class IntakeStateMixin:
                 return None, self._page_sign_in(request)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return None, self._db_unavailable_page(exc)
+                    return None, self._db_unavailable_page(request, exc)
                 raise
             if ip_denied:
                 return None, self._refusal(request, reason="admin IP not allowed")
