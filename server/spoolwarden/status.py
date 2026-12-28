@@ -44,6 +44,8 @@ _ROOT_UID = 0                    # whose mark names a command; tests stand in fo
 _ASKED_UNITS: contextvars.ContextVar[dict[str, dict[str, str]] | None] = contextvars.ContextVar("asked_units", default=None)
 UNITS_KEEP_S = 15.0    # how long the Hub keeps the job units' answer that holds no failed unit
 _KEEP_UNITS: contextvars.ContextVar[bool] = contextvars.ContextVar("keep_units", default=False)    # set in kept_unit_answers
+_REPORT_PROPERTIES = ("ActiveState", "Result", "ExecMainStatus", "ExecMainStartTimestampMonotonic",  # asked of the
+                      "InactiveEnterTimestampMonotonic")                  # backup unit and the job units
 # (units asked, properties) -> (when asked, on time.monotonic(); the answer of each unit)
 _unit_answers: dict[tuple[frozenset[str], tuple[str, ...]], tuple[float, dict[str, dict[str, str]]]] = {}
 
@@ -677,18 +679,22 @@ def _job_units(units: tuple[str, ...], names: tuple[str, ...]) -> list[dict[str,
     return answers
 
 
+def _report_unit(unit: str) -> dict[str, str]:
+    """What systemd holds of the backup unit or of a job unit. Inside one report (`collect`) all of them come from one
+    `systemctl show`."""
+    asked = _ASKED_UNITS.get()
+    if asked is None:
+        return _unit_values(unit, *_REPORT_PROPERTIES)
+    if unit not in asked:
+        units = tuple(dict.fromkeys((unit, LIBRARY_UNIT, BUILD_UNIT, hostlayout.BACKUP_UNIT)))
+        asked.update(zip(units, _job_units(units, _REPORT_PROPERTIES)))
+    return asked[unit]
+
+
 def _unit_failure(unit: str) -> tuple[float, float] | None:
     """When systemd holds `unit` as failed (its last run ended with an error): when that run started and when it failed,
     in epoch seconds (0.0: systemd does not say). None when it is not failed."""
-    names = ("ActiveState", "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
-    asked = _ASKED_UNITS.get()
-    if asked is None:
-        values = _unit_values(unit, *names)
-    else:
-        if unit not in asked:      # one report: both job units in one call
-            units = tuple(dict.fromkeys((unit, LIBRARY_UNIT, BUILD_UNIT)))
-            asked.update(zip(units, _job_units(units, names)))
-        values = asked[unit]
+    values = _report_unit(unit)
     if values.get("ActiveState") != "failed":
         return None
 
@@ -1708,8 +1714,8 @@ def backup_rows() -> Iterator[Row]:
     done = [(at, e) for at, e in ours if e["kind"] == "backup.finished"]
     cleared = max(done[-1][0] if done else 0.0, restored)    # a failure up to then is over
     old = bool(done) and time.time() - done[-1][0] > BACKUP_STALE.total_seconds()
-    unit = _unit_values(hostlayout.BACKUP_UNIT, "ActiveState", "Result", "ExecMainStatus",
-                        "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
+    pretend = demo.is_on()      # the demo starts no process, so systemd is not asked
+    unit = {} if pretend else _report_unit(hostlayout.BACKUP_UNIT)
     ended = _unit_epoch(unit, "InactiveEnterTimestampMonotonic")
     broke = unit.get("Result", "success") != "success" and (not ended or ended > cleared)
     began = _unit_epoch(unit, "ExecMainStartTimestampMonotonic") or ended
@@ -1730,7 +1736,8 @@ def backup_rows() -> Iterator[Row]:
         else:
             yield Row(FAIL, "no backup result has been recorded yet", make, group="Hub", key="hub.backup")
     # not moved: a nightly that is switched off, or one that is running (the catch-up after days off), is not late
-    elif old and (moved or unit.get("ActiveState") != "activating" and hub_view.nightly_enabled(config.load())):
+    elif old and (moved or not pretend and unit.get("ActiveState") != "activating"
+                  and hub_view.nightly_enabled(config.load())):
         yield Row(FAIL, f"no backup was finished since {done[-1][1]['at']}", journal, group="Hub", key="hub.backup")
 
 
