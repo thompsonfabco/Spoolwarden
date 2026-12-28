@@ -2343,6 +2343,7 @@
   "add_search_label": "Vorhandenes Filament suchen",
   "add_tag_conflict": "Es wurde nichts hinzugefügt.",
   "add_without_tag": "Ohne den Tag hinzufügen",
+  "add_save_older_hub": "Dieser Hub ist älter und kann dein letztes Hinzufügen nicht abschließen. Sieh zuerst in der Spulenliste nach: Die Spulen sind vielleicht schon dort. Dann verwirf es oder füge sie erneut hinzu.",
   "add_open_save": "Dein letztes Hinzufügen hat noch keine Antwort. Versuche es erneut: Der Hub fügt diese Spulen nicht doppelt hinzu.",
   "add_open_discard_body": "Diese Spulen stehen vielleicht schon in der Liste. Prüfe die Liste, bevor du sie erneut hinzufügst.",
   "add_save_not_kept": "Dieses Telefon kann das Hinzufügen nicht speichern, daher wurde nichts gesendet. Gib Speicherplatz frei und versuche es erneut.",

@@ -470,6 +470,24 @@ class AddViewModel(
 
     fun cancelAddAgain() = _state.update { it.copy(askAddAgain = false) }
 
+    /**
+     * "Add again" at an older Hub: the person gives the waiting save up, and the spools go through the check as a new
+     * Add, which asks once more because they may be there already.
+     */
+    fun addAgainOnOlderHub() {
+        if (_state.value.error?.olderHub != true) return
+        val sent = draft?.pendingSave ?: return
+        val id = draft?.id ?: return
+        draft = draft?.copy(pendingSave = null)
+        _state.update { it.copy(stage = Stage.Review, error = null, previewLines = emptyList(), saveReplayV1 = false) }
+        scope.launch {
+            withContext(io) { runCatching { store.endSave(id, sent.saveId) } }
+            _state.update { it.copy(waiting = false, addedBefore = AddedBefore(it.addedBefore?.spoolIds.orEmpty())) }
+            save()
+            preview()
+        }
+    }
+
     private fun runAdd(dryRun: Boolean) {
         val s = _state.value
         prepareAddState(dryRun)
@@ -522,16 +540,19 @@ class AddViewModel(
 
     /**
      * A save with an id did not end in spools. Only the Hub ends it: `save_state` "none" (nothing was saved) or "over" (it
-     * must not be sent again). Any other answer, also an older Hub's, leaves it as it is for the next try.
+     * must not be sent again). Any other answer leaves it as it is for the next try; after an older Hub's (400 or 404
+     * with no `save_state`) there is no next try, and the person chooses: discard, or [addAgainOnOlderHub].
      */
     private suspend fun handleSaveFailure(e: Exception, s: AddUiState, sent: IntakeSave) {
         val failure = e as? ApiError
         val said = (failure?.extra?.get("save_state") as? JsonPrimitive)?.contentOrNull
         if (failure == null || (said != "none" && said != "over")) {
+            val older = failure != null && said == null && failure.status in OLDER_HUB_STATUS && failure.code != ApiError.BAD_RESPONSE
             val err = describe(e).takeIf { it.pairAgain }
-                ?: AddError(if (said == "open") AddText.hub(failure?.message.orEmpty()) else AddText.of(R.string.add_open_save), canRetry = true)
+                ?: if (older) AddError(AddText.of(R.string.add_save_older_hub), olderHub = true)
+                else AddError(if (said == "open") AddText.hub(failure?.message.orEmpty()) else AddText.of(R.string.add_open_save), canRetry = true)
             _state.update { it.copy(stage = Stage.Preview, previewFailed = false, waiting = true) }
-            retryAction = ::confirm
+            retryAction = if (err.olderHub) null else ::confirm
             showError(err)
             _finished.tryEmit(false)
             return
@@ -727,6 +748,7 @@ class AddViewModel(
         internal const val FROM_FILAMENT = "app_filament_id"
         internal const val FROM_SPOOLS = "app_filament_spools"
         internal const val FILAMENT_DEBOUNCE_MS = 300L
+        private val OLDER_HUB_STATUS = setOf(400, 404) // what a Hub without save ids answers a save with
         private val BUSY = setOf(Stage.Reading, Stage.Previewing, Stage.Adding)
         /** App-only item key (never sent): the fields the person has edited (their confidence mark is gone). */
         internal const val TOUCHED = "app_touched"

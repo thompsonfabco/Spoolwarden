@@ -137,7 +137,36 @@ def test_an_older_hub_never_gets_the_waiting_save_without_its_id(station, tmp_pa
     rig.api.keyed, rig.api.answers = False, [(400, {"error": "bad_request", "display": ["No tag", "scan a tag first"]})]
     nfc.on_tag(TAG)
     press_save()
-    assert rig.api.sent[0] == rig.api.sent[1] and rig.row(4) == "Update the Hub" and len(files(tmp_path)) == 1
+    assert rig.api.sent[0] == rig.api.sent[1] and rig.row(4) == "Hold red, scan again" and len(files(tmp_path)) == 1
+
+
+def test_at_an_older_hub_the_way_out_of_an_offered_save_is_a_plain_one(station, tmp_path):
+    rig = station(LOST)
+    recognised_and_weighed(rig)
+    press_save()
+    restart()
+    rig.api.keyed, rig.api.answers = False, [SAVED]
+    nfc.on_tag(TAG)                     # the old save is offered again
+    panel.on_line(b"L D")               # long red: the user gives it up
+    panel.on_line(b"L H")
+    scale(1098.0)
+    panel.on_line(b"P H")
+    press_save()
+    assert "save_replay_v1" not in rig.api.sent[-1] and rig.step() == "done" and files(tmp_path) == []
+
+
+def test_a_hub_that_fell_back_after_the_tap_is_left_by_red_and_a_new_scan(station, tmp_path, monkeypatch):
+    said = []
+    monkeypatch.setattr(flow.speech, "say", lambda text, opts=None: said.append(text))
+    rig = station((400, {"error": "bad_request"}), SAVED)
+    recognised_and_weighed(rig)         # the tap was answered by the newer Hub
+    press_save()
+    assert rig.row(4) == "Hold red, scan again" and "spool list" in said[-1]
+    rig.api.keyed = False
+    panel.on_line(b"L D")
+    recognised_and_weighed(rig)
+    press_save()
+    assert "save_replay_v1" not in rig.api.sent[-1] and rig.step() == "done" and files(tmp_path) == []
 
 
 def test_a_hub_that_knows_no_ids_gets_the_plain_save(station, tmp_path):

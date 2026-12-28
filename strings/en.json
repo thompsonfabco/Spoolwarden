@@ -2343,6 +2343,7 @@
   "add_search_label": "Find a filament you already have",
   "add_tag_conflict": "Nothing was added.",
   "add_without_tag": "Add without the tag",
+  "add_save_older_hub": "This Hub is older and cannot finish your last Add. Look at the spool list first: the spools may already be there. Then discard or add again.",
   "add_open_save": "Your last Add has no answer yet. Try again: the Hub will not add these spools twice.",
   "add_open_discard_body": "These spools may be in the list already. Check the list before you add them again.",
   "add_save_not_kept": "This phone cannot store the Add, so nothing was sent. Free some space and try again.",

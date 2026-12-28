@@ -37,6 +37,7 @@ fun AddSpoolsScreen(
     onOpenRecord: (String) -> Unit,
     modifier: Modifier = Modifier,
     camera: @Composable (photos: Int, onPhoto: (ByteArray) -> Unit) -> Unit = { n, onPhoto -> CameraCapture(n, onPhoto) },
+    onDiscard: () -> Unit = {}, // the person throws this add's draft away
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val toast = LocalToast.current
@@ -69,7 +70,7 @@ fun AddSpoolsScreen(
     when (step) {
         AddStep.Photos -> CaptureScreen(state, vm, onPairAgain, onAddByHand, modifier, camera)
         AddStep.Check -> ReviewScreen(state, vm, onPairAgain, onAddByHand, onAddCatalogLine, modifier)
-        AddStep.Preview -> PreviewScreen(state, vm, onPairAgain, onAddByHand, modifier)
+        AddStep.Preview -> PreviewScreen(state, vm, onPairAgain, onAddByHand, modifier, onDiscard)
         AddStep.Done -> DoneScreen(state, onDone, onAddMore, onOpenRecord, modifier)
     }
 }

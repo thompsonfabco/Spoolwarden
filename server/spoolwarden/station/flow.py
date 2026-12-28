@@ -129,7 +129,7 @@ def lookup(seq, nfc_id):
     left = waiting.load(client, nfc_id)  # a save of this tag that never got its answer
     if left and status == 200:
         if not r.get("known"):
-            offer_again(seq, left)
+            offer_again(seq, left, r.get("save_replay_v1") is True)
             return
         waiting.drop(client, left)      # the tag has its spool, so that save is over
     with st.lock:
@@ -153,13 +153,14 @@ def lookup(seq, nfc_id):
         speech.say("The server can't help. Use the phone.")
 
 
-def offer_again(seq, left):
+def offer_again(seq, left, keyed):
     """The last save of this tag has no answer: the next long press sends the very same one again."""
     with st.lock:
         if seq != flow["seq"]:
             return
         st.state["held"] = left["gross_g"]
-        flow.update(filament=left["filament"], waiting=left, keyed=True)
+        # keyed: an older Hub takes no id, so after a long red the next save goes without one
+        flow.update(filament=left["filament"], waiting=left, keyed=keyed)
     if go("ready", seq, message="Retry last save"):
         speech.say("The last save of this tag has no answer yet. Hold yellow to send it again.")
 
@@ -281,6 +282,7 @@ def save(seq):
             if seq == flow["seq"]:
                 flow["waiting"] = body
     status, r = client.save(body)
+    older = False  # the Hub does not know save ids, and this one must not be sent without its id
     if body.get("save_id"):
         if waiting.is_over(status, r):
             waiting.drop(client, body)
@@ -288,7 +290,7 @@ def save(seq):
                 if seq == flow["seq"]:
                     flow["waiting"] = None
         elif status in (400, 404) and "save_state" not in r:  # a Hub that does not know save ids: never without one
-            r = {**r, "display": ["Update the Hub", "this save waits"]}
+            older, r = True, {**r, "display": ["Hold red, scan again"]}
     d = r.get("display") or []
     if status == 200 and back:
         if go("done", seq, display=d or returned_display(sp, r)):
@@ -308,7 +310,8 @@ def save(seq):
             speech.say("Saved, but the tag is not linked. Hold yellow to try again.")
     elif go("ready", seq, message=why(r, "Save failed")):
         beep.beep("nothing")
-        speech.say("Save failed.")
+        speech.say("This Hub is older. Look at the spool list first, then hold red and scan the tag again." if older
+                   else "Save failed.")
 
 
 def why(r, default):

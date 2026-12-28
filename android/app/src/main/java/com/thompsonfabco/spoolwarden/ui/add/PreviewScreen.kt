@@ -43,8 +43,10 @@ fun PreviewScreen(
     onPairAgain: () -> Unit,
     onAddByHand: () -> Unit,
     modifier: Modifier = Modifier,
+    onDiscard: () -> Unit = {},
 ) {
     val space = SpoolwardenTheme.space
+    val olderHub = state.error?.olderHub == true // sending the same save again would only be refused again
     val checking = state.stage == Stage.Previewing
     val adding = state.stage == Stage.Adding
     val total = state.items.sumOf { it.int("count") ?: 0 }
@@ -54,9 +56,9 @@ fun PreviewScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(space.s2)) {
                 SwButton(stringResource(R.string.add_back_to_check), vm::backToCheck, Modifier.weight(1f), enabled = !adding && !state.waiting)
                 SwButton(
-                    if (state.waiting) stringResource(R.string.common_try_again) else pluralStringResource(R.plurals.add_preview_add, total, total),
+                    if (state.waiting && !olderHub) stringResource(R.string.common_try_again) else pluralStringResource(R.plurals.add_preview_add, total, total),
                     vm::confirm, Modifier.weight(1f),
-                    kind = SwButtonKind.Main, enabled = state.stage == Stage.Preview && !state.previewFailed, busy = adding,
+                    kind = SwButtonKind.Main, enabled = state.stage == Stage.Preview && !state.previewFailed && !olderHub, busy = adding,
                 )
             }
         },
@@ -78,7 +80,7 @@ fun PreviewScreen(
                 ),
             )
         }
-        state.error?.let { AddErrorNotice(it, vm, onPairAgain, onAddByHand, kept = false) }
+        state.error?.let { AddErrorNotice(it, vm, onPairAgain, onAddByHand, kept = false, onDiscard = onDiscard) }
         when {
             checking -> AddBusy(stringResource(R.string.add_preview_checking))
             adding -> AddBusy(stringResource(R.string.add_preview_adding))

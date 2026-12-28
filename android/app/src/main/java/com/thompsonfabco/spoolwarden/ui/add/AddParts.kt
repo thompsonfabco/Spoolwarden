@@ -26,6 +26,10 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -41,6 +45,9 @@ import com.thompsonfabco.spoolwarden.ui.components.HubNoticeKind
 import com.thompsonfabco.spoolwarden.ui.components.NoticeCard
 import com.thompsonfabco.spoolwarden.ui.components.NoticeKind
 import com.thompsonfabco.spoolwarden.ui.components.SwAction
+import com.thompsonfabco.spoolwarden.ui.components.SwButtonKind
+import com.thompsonfabco.spoolwarden.ui.components.SwDialog
+import com.thompsonfabco.spoolwarden.ui.components.SwDialogButton
 import com.thompsonfabco.spoolwarden.ui.components.SwProgress
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import com.thompsonfabco.spoolwarden.ui.theme.WindowClass
@@ -208,7 +215,9 @@ internal fun AddErrorNotice(
     onAddByHand: () -> Unit,
     kept: Boolean,
     modifier: Modifier = Modifier,
+    onDiscard: () -> Unit = {}, // deletes the draft and leaves the add
 ) {
+    var discarding by remember { mutableStateOf(false) }
     val hub = when {
         error.expectedFingerprint != null && error.actualFingerprint != null -> HubNoticeKind.CertificateChanged
         error.pairAgain -> HubNoticeKind.NoLongerPaired
@@ -222,10 +231,27 @@ internal fun AddErrorNotice(
                 if (error.canRetry) add(SwAction(stringResource(R.string.common_try_again), vm::retry))
                 if (error.canDropTag) add(SwAction(stringResource(R.string.add_read_without_tag), vm::dropTagAndRetry))
                 if (error.canAddByHand) add(SwAction(stringResource(R.string.home_add_by_hand), onAddByHand))
+                if (error.olderHub) {
+                    add(SwAction(stringResource(R.string.common_discard)) { discarding = true })
+                    add(SwAction(stringResource(R.string.add_preview_again_confirm), vm::addAgainOnOlderHub))
+                }
             }
             NoticeCard(NoticeKind.Bad, error.message.string(), actions = actions)
         }
         if (kept) Text(stringResource(R.string.add_read_kept), style = MaterialTheme.typography.bodySmall)
+    }
+    if (discarding) {
+        SwDialog(
+            title = stringResource(R.string.home_draft_discard_title),
+            onClose = { discarding = false },
+            confirm = SwDialogButton(
+                stringResource(R.string.common_discard), onClick = { discarding = false; onDiscard() },
+                kind = SwButtonKind.DestructiveFilled,
+            ),
+            cancel = SwAction(stringResource(R.string.common_keep)) { discarding = false },
+        ) {
+            Text(stringResource(R.string.home_draft_discard_body_added_before))
+        }
     }
 }
 

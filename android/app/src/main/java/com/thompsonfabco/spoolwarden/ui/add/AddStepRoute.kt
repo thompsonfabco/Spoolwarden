@@ -66,5 +66,9 @@ internal fun AddStepRoute(
         onAddCatalogLine = onAddCatalogLine,
         onOpenRecord = onOpenRecord,
         modifier = modifier,
+        onDiscard = {
+            nav.closeAdd()
+            flows.discard(draftId)
+        },
     )
 }

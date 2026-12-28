@@ -28,7 +28,8 @@ enum class Stage { Capture, Reading, Review, Previewing, Preview, Adding, Done }
  * A problem shown to the person (05-android-app 6.2, 3.5). [canRetry] offers "Try again" (repeats the failed step; a
  * failed read is retried from the photos the Hub kept). [canDropTag] offers adding without the tag; [canAddByHand]
  * offers adding by hand instead; [pairAgain] sends the person to pairing, and with [expectedFingerprint] and
- * [actualFingerprint] it is a changed Hub certificate. [detail] is what the Hub said, shown as given.
+ * [actualFingerprint] it is a changed Hub certificate. [olderHub] offers discarding the draft or adding again, for a save
+ * that an older Hub cannot finish. [detail] is what the Hub said, shown as given.
  */
 data class AddError(
     val message: AddText,
@@ -39,6 +40,7 @@ data class AddError(
     val pairAgain: Boolean = false,
     val expectedFingerprint: String? = null,
     val actualFingerprint: String? = null,
+    val olderHub: Boolean = false, // the Hub that answered does not know save ids
 )
 
 /**
