@@ -570,8 +570,11 @@ def _installer_runs() -> bool:
 
 
 def under_way() -> bool:
-    """True while an install or an update is running on this machine."""
-    return install_lock_held() or _installer_runs()
+    """True while an install or an update is running on this machine. A `status` that the run itself starts is told by
+    the environment: in a container /proc/locks does not list the installer's lock (the program that took it has
+    ended), and at that point of an update by command no unit runs and no command line may name install.sh."""
+    # exported by install.sh over an installed Hub and set by `finish`; no service and no later command has it
+    return os.environ.get("SPOOLWARDEN_UPDATE") == "1" or install_lock_held() or _installer_runs()
 
 
 def install_lock_held() -> bool:
