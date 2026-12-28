@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from .. import address_cli, apply, config, demo, hostlayout, modules, output
+from .. import address_cli, apply, config, datastore_mode, demo, hostlayout, modules, output
 from ..backup import policy as backup_policy
 from ..inventory_backends import NATIVE_UNIT
 from ..moonraker_takeover import UNIT as MOONRAKER_UNIT
@@ -101,6 +101,10 @@ def _features_report(cfg: dict, before, explicit, notes=(), *, read: dict, plan_
             }
         )
         output.result(f"Features applied: {short}." if short else "Unchanged.")
+        # the apply keeps the nightly of a moved Hub on whatever this Feature says (apply.plan.BOUND_MODULES)
+        if "backup" in before and "backup" not in after and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG:
+            output.out("The nightly backup stays on: the Hub's data is in PostgreSQL, and a Hub there always has its "
+                       "nightly backup.")
         address_cli.after_features(before, after, bool(short))
     return rc
 

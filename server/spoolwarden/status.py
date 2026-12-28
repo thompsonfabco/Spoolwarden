@@ -29,6 +29,7 @@ from .station.page import catalogue_text
 OK, FAIL, INFO, DETAIL = "ok", "fail", "info", "detail"     # the states a Row can have
 BACKUP_STALE = timedelta(days=2)     # a converted Hub shows a nightly that has finished nothing for this long
 BACKUP_EVENTS = 50                   # how many backup results the Checks row looks through
+_RESTORED_KINDS = ("hub.restored", "audit.restored")  # a restore of files, and of a moved Hub's database
 BACKUP_FIRST_DAY = timedelta(days=1)  # after the database is bound, no backup result yet is a note, not a fault
 _MARKS = {"OK": OK, "--": INFO}         # a printed mark -> its state, for marks other than the state words
 
@@ -1722,8 +1723,8 @@ def backup_rows() -> Iterator[Row]:
     from .backup.restore_flow import UPLOAD_REFUSED
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
-        with moved_store.shared():      # one read, so one checkout: hub.restored is a security kind
-            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished", "hub.restored"],
+        with moved_store.shared():      # one read, so one checkout: the restore kinds are security kinds
+            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished", *_RESTORED_KINDS],
                                 only_events=True, audit=audit_read.token("backup-row"))["events"]
         timed = sorted(((iso_time.parse_utc(e["at"]).timestamp(), e) for e in found      # an event may be handed in late
                         if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)),
@@ -1733,8 +1734,8 @@ def backup_rows() -> Iterator[Row]:
             yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
             return
         timed = []
-    ours = [(at, e) for at, e in timed if e["kind"] != "hub.restored"]
-    restored = max((at for at, e in timed if e["kind"] == "hub.restored"), default=0.0)
+    ours = [(at, e) for at, e in timed if e["kind"] not in _RESTORED_KINDS]
+    restored = max((at for at, e in timed if e["kind"] in _RESTORED_KINDS), default=0.0)
     done = [(at, e) for at, e in ours if e["kind"] == "backup.finished"]
     cleared = max(done[-1][0] if done else 0.0, restored)    # a failure up to then is over
     old = bool(done) and time.time() - done[-1][0] > BACKUP_STALE.total_seconds()
