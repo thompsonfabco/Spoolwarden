@@ -1677,11 +1677,14 @@ def _master_key_rows(master_key: str | None) -> Iterator[Row]:
 
 
 def backup_rows() -> Iterator[Row]:
-    """On a converted Hub a backup that was not written, the database dump included, shows here (D497): the newest
-    result when it is a failure, and a nightly that has stopped writing. No result at all is a note on the first day.
-    Nothing while a move runs or the database is held: the events cannot be read then, and the mode's row says why."""
-    if datastore_mode.windows() or datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+    """A backup that was not written shows here, with its reason and what to do, on every Hub. On a converted one
+    (D497) also a nightly that has stopped writing, and no result at all, a note on the first day. A Hub that is not
+    converted says nothing until a backup has failed. Nothing while a move runs or the database is held: the events
+    cannot be read then, and the mode's row says why."""
+    mode = None if datastore_mode.windows() else datastore_mode.read_mode().mode
+    if mode not in (datastore_mode.HOME, datastore_mode.LEGACY_SPLIT, datastore_mode.ENTERPRISE_PG):
         return
+    moved = mode == datastore_mode.ENTERPRISE_PG
     from . import events
     from .backup.restore_flow import UPLOAD_REFUSED
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
@@ -1693,19 +1696,52 @@ def backup_rows() -> Iterator[Row]:
         done = [e for e in ours if e["kind"] == "backup.finished"]
         old = bool(done) and datetime.now(timezone.utc) - iso_time.parse_utc(done[-1]["at"]) > BACKUP_STALE
     except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
-        yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
+        if moved:
+            yield Row(FAIL, "the result of the last backup cannot be read", journal, group="Hub", key="hub.backup")
         return
-    if not ours:
+    if ours and ours[-1]["kind"] == "backup.failed":
+        yield Row(FAIL, *_backup_failure(ours[-1].get("data") or {}, journal), group="Hub", key="hub.backup")
+    elif not moved:
+        return
+    elif not ours:
         make = f"sudo {address_texts.COMMAND} backup create"
         if _bound_today():
             yield Row(INFO, f"no backup yet; make one with: {make}", group="Hub", key="hub.backup")
         else:
             yield Row(FAIL, "no backup result has been recorded yet", make, group="Hub", key="hub.backup")
-    elif ours[-1]["kind"] == "backup.failed":
-        reason = (ours[-1].get("data") or {}).get("reason") or "no reason recorded"
-        yield Row(FAIL, f"the last backup failed: {reason}", journal, group="Hub", key="hub.backup")
     elif old:
         yield Row(FAIL, f"no backup was finished since {done[-1]['at']}", journal, group="Hub", key="hub.backup")
+
+
+def _backup_failure(data: dict, journal: str) -> tuple[str, str]:
+    """The text and the fix of a failed backup's row, from what its event recorded."""
+    from .backup import backups_dir
+    from .backup.policy import plain_reason
+
+    reason = plain_reason(data.get("reason") or "no reason recorded")    # an older release recorded the raw error
+    again = f"sudo {address_texts.COMMAND} backup create"
+    fix = journal if str(data.get("nightly")) == "true" else again
+    if older := re.match(r"pg_dump major version (\d+) is older than server major version (\d+)", reason):
+        reason = catalogue_text("check_backup_why_pg_dump", "pg_dump {client} is older than the database server {server}",
+                                client=older[1], server=older[2])
+        fix = catalogue_text("check_backup_fix_pg_dump",
+                             "sudo apt install postgresql-client-{server}, then: sudo {command} backup create",
+                             server=older[2])
+    elif reason.startswith("a backup password is required"):
+        reason = catalogue_text("check_backup_why_password", "no backup password is set")
+        fix = f"sudo {address_texts.COMMAND} backup password"
+    elif reason == "the backup folder cannot be written":
+        reason = catalogue_text("check_backup_why_folder", "the backup folder cannot be written")
+        fix = catalogue_text("check_backup_fix_folder", "look at its rights: sudo ls -ld {folder}, then: sudo {command} "
+                             "backup create", folder=str(backups_dir()))
+    elif reason == "permission denied or the disk is read-only":
+        reason = catalogue_text("check_backup_why_denied", reason)
+    elif reason == "no space left on the disk":
+        reason = catalogue_text("check_backup_why_space", reason)
+        fix = catalogue_text("check_backup_fix_space", "free space on the disk, then: sudo {command} backup create")
+    elif reason == "the database did not answer or refused the sign-in":
+        reason = catalogue_text("check_backup_why_database", reason)
+    return catalogue_text("check_backup_failed", "the last backup failed: {reason}", reason=reason), fix
 
 
 def _bound_today() -> bool:

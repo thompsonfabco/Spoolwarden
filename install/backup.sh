@@ -9,6 +9,17 @@ umask 077
 DEST=/var/backups/filament-kit
 PYTHON=/opt/filament-kit/venv/bin/python
 
+why="nightly backup failed"    # what the failure record says; the Python steps record their own reason
+failed_reported=0
+on_err() {
+    if [ "$failed_reported" -eq 0 ]; then
+        failed_reported=1
+        "$PYTHON" -I -m spoolwarden.backup event-failed "$why" true 2>/dev/null || true
+    fi
+}
+trap 'on_err' ERR
+
+why="the backup folder cannot be written"
 mkdir -p "$DEST"
 # root only: a backup holds the setup code and the TLS key; the setup page gets one through the root helper
 chmod 700 "$DEST"
@@ -16,18 +27,10 @@ chmod 700 "$DEST"
 KEEP=$("$PYTHON" -I -m spoolwarden.backup keep-days 2>/dev/null) || KEEP=
 case "$KEEP" in *[!0-9]*) KEEP= ;; esac
 
-failed_reported=0
-on_err() {
-    if [ "$failed_reported" -eq 0 ]; then
-        failed_reported=1
-        "$PYTHON" -I -m spoolwarden.backup event-failed "nightly backup failed" true 2>/dev/null || true
-    fi
-}
-trap 'on_err' ERR
-
 base="$DEST/$(date +%F).tar.gz"
 tmp=$(mktemp "$DEST/.nightly-XXXXXXXX.tar.gz.tmp")
 trap 'rm -f -- "$tmp" "$tmp.enc"' EXIT
+why="nightly backup failed"
 # The run works in a folder of its own inside $DEST, never in /tmp (small, or in memory); the next backup removes
 # that folder when a run was killed.
 # One walk writes the archive (spoolwarden/backup.py nightly-tar, the walk its zip uses), never a list of names that
@@ -39,7 +42,8 @@ trap 'rm -f -- "$tmp" "$tmp.enc"' EXIT
 # key, which is in no backup: `enterprise key-export` moves it, I14); ACLs and extended attributes kept as GNU
 # tar's --acls --xattrs keep them (the web unit's grants, spoolwarden/web_access.py).
 # Epoch warnings apply only to Enterprise dumps, which always require encryption.
-"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$DEST" "$base.enc"
+"$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$DEST" "$base.enc" \
+    || { rc=$?; [ "$rc" -eq 3 ] || on_err; exit 1; }    # 3: the reason is recorded already
 
 rc=0
 "$PYTHON" -I -m spoolwarden.backup encrypt "$tmp" "$tmp.enc" || rc=$?
@@ -58,7 +62,7 @@ elif [ "$rc" -eq 2 ]; then
 else
     rm -f "$tmp" "$tmp.enc"
     failed_reported=1
-    "$PYTHON" -I -m spoolwarden.backup event-failed "encryption failed" true 2>/dev/null || true
+    [ "$rc" -eq 3 ] || "$PYTHON" -I -m spoolwarden.backup event-failed "encryption failed" true 2>/dev/null || true
     exit 1
 fi
 # The file was synced before its new name, the folder is synced here: "backup written" below is only said, and an old
