@@ -239,3 +239,17 @@ def test_status_says_nothing_while_the_update_is_still_running(tmp_path, monkeyp
         during: list = []
         assert updates.finish(lambda: during.append(shown()) or 0) == 0
         assert during == [[]] and shown() == []
+
+
+def test_status_asked_by_a_running_update_knows_it_runs_where_neither_the_lock_nor_the_installer_shows(tmp_path,
+                                                                                                       monkeypatch):
+    """A container lists no lock whose taker has ended, and the installer's command line may be cut off too."""
+    monkeypatch.setenv("SPOOLWARDEN_OPT", str(tmp_path / "opt"))
+    updates.store().mkdir(parents=True)
+    monkeypatch.setattr(updates, "_installer_runs", lambda: False)
+    monkeypatch.setattr(updates, "install_lock_held", lambda: False)
+    updates._write_state(failed=updates.current_version())
+    monkeypatch.setenv("SPOOLWARDEN_UPDATE", "1")    # what install.sh exports, inherited by the `status` it starts
+    assert list(status._update_rows()) == []
+    monkeypatch.delenv("SPOOLWARDEN_UPDATE")    # the run is over, cut: told at once
+    assert [row.fix for row in status._update_rows()] == ["finish it: sudo spoolwarden update"]
