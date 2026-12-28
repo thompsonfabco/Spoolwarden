@@ -1982,7 +1982,7 @@
       ],
       "result": "The function is in the code.",
       "test_result": "not run for this row",
-      "limit": "Cannot be undone; no way back to 0.8.2; built-in inventory only. A Linux Hub with no data starts on PostgreSQL when Enterprise is first turned on.",
+      "limit": "Cannot be undone; no way back to 0.8.2; built-in inventory only. A Linux Hub installed with Enterprise from the start starts on PostgreSQL.",
       "wording": [],
       "places": [
         {

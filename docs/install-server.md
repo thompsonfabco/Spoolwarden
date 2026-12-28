@@ -201,14 +201,26 @@ The installer finishes with a status list, a QR code to download the app (Androi
 
 ```
 ==> Status
-OK   service filament-kit active
-OK   Spoolwarden API answering at https://127.0.0.1:443/api/info
-OK   inventory service answering (v1.0)
-OK   certificate present, fingerprint 7616...2eb8
---   display name: my-server
---   paired devices: 0
+Spoolwarden 0.9.0 · my-server · server
+
+Getting started: 0 of 9 done
+  ◆ next          Name this Hub
+                  sudo spoolwarden config
+  ○ not yet       Check storage locations
 ...
---   PC sync: not set up (see README: Pair your PC)
+
+Hub
+  ● OK            service filament-kit active
+  ● OK            Spoolwarden API answering at https://127.0.0.1:443/api/info
+  ● OK            inventory service answering (v0.27.0)
+  ● OK            certificate present, fingerprint 2466 c8e5 ...
+  ◆ note          display name: my-server
+Devices
+  ◆ note          paired devices: 0
+Slicer presets
+  ◆ note          Slicer Sync: not set up (see README: Pair your PC)
+
+7 OK · 6 notes
 
 ==> Android app: scan this code with the phone's camera to download it
 (a large QR code)
@@ -232,8 +244,8 @@ Open https://my-server.local/setup  (setup code: 1234-5678)
 The addresses show no port because this Hub is on 443; a Hub on 8710 shows `:8710` in them. With Guided Setup the end is
 shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`, and no QR codes.
 
-- **No line should start with `FAIL`.** Lines starting with `--` are information. On a new install,
-  `library not downloaded`, `no build yet` and `PC sync: not set up` are expected.
+- **No row should read `▲ needs a look`.** Rows marked `◆ note` are information. On a new install,
+  `Filament Catalog not downloaded`, `no build yet` and `Slicer Sync: not set up` are expected.
 - The **first QR code** downloads the app to the phone (it only appears when this Hub has the app). Scan
   it with the phone's camera. The installer then waits. Press **Enter** when the app is installed to see the
   **pairing QR code and pairing code**: scan that one **inside the app**, not with the camera. Or type **s** to skip
@@ -303,7 +315,7 @@ The Hub page contains **Overview**, **Features**, **Printers**, **Devices**, **S
 - **Overview.** The installed version and Setup, with a note and a link to **Updates** when a newer release exists. Under
   it are the same checks as `sudo spoolwarden status`, each marked **OK**, **needs a look** or **note**, with a
   `Fix:` line for the ones that need a look and a **Make the fields** button where the inventory is missing fields the
-  Hub needs. **Still to do** lists what is missing: a setup code, printers, a paired phone, the Anthropic key (when the Label Reader's Cloud engine is on), the web passphrase (when Web access is on), each with a link to its tab. Addresses and
+  Hub needs. While the **Getting started** list shows there, it names the steps left; **Still to do** lists what is missing: a setup code, printers, a paired phone, the Anthropic key (when the Label Reader's Cloud engine is on), the web passphrase (when Web access is on), each with a link to its tab. Addresses and
   serial numbers are hidden. Type the setup code to see them, and the Weigh Station's
   pairing when the Weigh Station is on this computer (without the code it says "not checked").
 - **Devices.** From v0.5.0, with Web access on, it also shows the address of the web app (`<address>/intake`),
