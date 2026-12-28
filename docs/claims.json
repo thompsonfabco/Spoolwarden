@@ -75,10 +75,6 @@
       "reason": "Which part of the program owns what."
     },
     {
-      "file": "docs/architecture/datastore-mode.md",
-      "reason": "Not in 0.8.2; read for 0.9.0."
-    },
-    {
       "file": "docs/print-management-multisite-adr.md",
       "reason": "A design record; it offers nothing."
     },
@@ -1214,7 +1210,7 @@
     {
       "id": "enterprise",
       "from": "0.8.2",
-      "until": "",
+      "until": "0.8.2",
       "checked_for": "0.8.2",
       "state": "released",
       "sentence": "Several users with sign-in, roles and an audit log come with the optional Enterprise Feature.",
@@ -1916,6 +1912,11 @@
         {
           "repo": "site",
           "file": "compatibility/index.html"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/workshop-operations.md",
+          "heading": "Webhook integrations"
         }
       ],
       "date": "2026-12-27"
@@ -2151,8 +2152,8 @@
       "places": [
         {
           "repo": "hub",
-          "file": "release-notes/next.md",
-          "has": "Taken off"
+          "file": "docs/user-guide.md",
+          "has": "**Taken off** keeps the weight as it is"
         }
       ],
       "date": "2026-12-27"
@@ -2327,11 +2328,15 @@
         {
           "file": "server/spoolwarden/cli/config_items.py",
           "has": "\"web.public_changes\""
+        },
+        {
+          "file": "server/spoolwarden/web/app.py",
+          "has": "return auth.lan_only("
         }
       ],
       "result": "The function is in the code.",
       "test_result": "not run for this row",
-      "limit": "",
+      "limit": "The web app and its sign-in page still answer on the home network only.",
       "wording": [],
       "places": [
         {
@@ -2400,8 +2405,8 @@
       "places": [
         {
           "repo": "hub",
-          "file": "release-notes/next.md",
-          "has": "administrator address list"
+          "file": "docs/enterprise.md",
+          "heading": "Network, egress firewall and packages"
         }
       ],
       "date": "2026-12-27"
@@ -2463,6 +2468,72 @@
           "repo": "hub",
           "file": "docs/user-guide.md",
           "heading": "Label Reader: On this Hub"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
+      "id": "enterprise",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "released",
+      "sentence": "Several users with sign-in, roles and an audit log come with the optional Enterprise Feature.",
+      "platforms": [
+        "Hub"
+      ],
+      "scope": "The Enterprise Feature.",
+      "proof": [
+        {
+          "file": "server/spoolwarden/enterprise/scim.py"
+        },
+        {
+          "file": "server/spoolwarden/pg_release.py",
+          "has": "\"26.04\": 18"
+        },
+        {
+          "file": "server/spoolwarden/plugins/enterprise/plugin.py",
+          "has": "apt=pg_release.BASE_PACKAGES"
+        },
+        {
+          "file": "server/spoolwarden/enterprise/store/remote.py",
+          "has": "def render_remote_dropins"
+        }
+      ],
+      "result": "The packages follow the Ubuntu release.",
+      "test_result": "not run for this row",
+      "limit": "Ubuntu 24.04 gets PostgreSQL 16, Ubuntu 26.04 gets PostgreSQL 18. The database is on the Hub computer or on your organisation's own server.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Security-minded, without being obnoxious"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "What it adds"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/enterprise-reviewer-packet.md",
+          "heading": "Spoolwarden Enterprise: security reviewer packet"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/hub-manual.md",
+          "heading": "13. Enterprise"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Current Enterprise authentication controls"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/diagrams/14-enterprise.html",
+          "has": "PostgreSQL 16/18"
         }
       ],
       "date": "2026-12-27"
