@@ -121,7 +121,7 @@ On a computer with another name, pair phones and Slicer Sync again. With Enterpr
 ### What you will notice on 0.8.2
 
 - After the rollback command, spools added since the update stay; after a fresh install they are gone.
-- With Enterprise on: people, roles, two-factor codes and the audit trail stay, also those added since the update.
+- After the rollback command with Enterprise on, people, roles, two-factor codes and the audit trail stay, also those added since the update.
 - Sensor readings the Hub recorded stay: 0.8.2 reads them and goes on adding to them.
 - After a return to 0.8.2 it takes no sensor reading while kept ones are dated ahead of the clock.
 - With Enterprise on: if you move the master key back into a file after going back to 0.8.2, first delete `30-enterprise-master-key.conf` from the preset build unit's drop-in folder under `/etc/systemd/system/` and run `sudo systemctl daemon-reload`, or preset builds no longer start.
