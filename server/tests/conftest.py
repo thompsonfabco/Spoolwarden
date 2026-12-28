@@ -121,6 +121,9 @@ def _no_kept_answers_of_another_test():
     if sink is not None:                # which store the events went to, as the test before it left it
         sink._USE_PG_LAST.clear()
         sink._USE_PG_MODE.clear()
+    config = sys.modules.get("spoolwarden.config")
+    if config is not None:              # a start without the database, as the test before it left it
+        config.START_SHORT.clear()
 
 
 @pytest.fixture(autouse=True)
