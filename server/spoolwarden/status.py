@@ -1687,13 +1687,14 @@ def backup_rows() -> Iterator[Row]:
     if mode not in (datastore_mode.HOME, datastore_mode.LEGACY_SPLIT, datastore_mode.ENTERPRISE_PG):
         return
     moved = mode == datastore_mode.ENTERPRISE_PG
-    from . import events
+    from . import audit_read, events, hub_view
     from .backup.restore_flow import UPLOAD_REFUSED
     journal = f"sudo journalctl -u {hostlayout.BACKUP_UNIT}"
     try:
         with moved_store.shared():
-            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished", "hub.restored"],
-                                only_events=True)["events"]
+            found = events.read(newest=BACKUP_EVENTS, kinds=["backup.failed", "backup.finished"], only_events=True)["events"]
+            found += [e for e in events.read(newest=1, kinds=["hub.restored"], only_events=True,  # a security kind
+                                             audit=audit_read.token("backup-row"))["events"] if e["kind"] == "hub.restored"]
         timed = sorted(((iso_time.parse_utc(e["at"]).timestamp(), e) for e in found      # an event may be handed in late
                         if not str((e.get("data") or {}).get("reason") or "").startswith(UPLOAD_REFUSED)),
                        key=lambda pair: pair[0])
@@ -1707,8 +1708,8 @@ def backup_rows() -> Iterator[Row]:
     done = [(at, e) for at, e in ours if e["kind"] == "backup.finished"]
     cleared = max(done[-1][0] if done else 0.0, restored)    # a failure up to then is over
     old = bool(done) and time.time() - done[-1][0] > BACKUP_STALE.total_seconds()
-    unit = _unit_values(hostlayout.BACKUP_UNIT, "Result", "ExecMainStatus", "ExecMainStartTimestampMonotonic",
-                        "InactiveEnterTimestampMonotonic")
+    unit = _unit_values(hostlayout.BACKUP_UNIT, "ActiveState", "Result", "ExecMainStatus",
+                        "ExecMainStartTimestampMonotonic", "InactiveEnterTimestampMonotonic")
     ended = _unit_epoch(unit, "InactiveEnterTimestampMonotonic")
     broke = unit.get("Result", "success") != "success" and (not ended or ended > cleared)
     began = _unit_epoch(unit, "ExecMainStartTimestampMonotonic") or ended
@@ -1728,7 +1729,8 @@ def backup_rows() -> Iterator[Row]:
             yield Row(INFO, f"no backup yet; make one with: {make}", group="Hub", key="hub.backup")
         else:
             yield Row(FAIL, "no backup result has been recorded yet", make, group="Hub", key="hub.backup")
-    elif old:
+    # not moved: a nightly that is switched off, or one that is running (the catch-up after days off), is not late
+    elif old and (moved or unit.get("ActiveState") != "activating" and hub_view.nightly_enabled(config.load())):
         yield Row(FAIL, f"no backup was finished since {done[-1][1]['at']}", journal, group="Hub", key="hub.backup")
 
 

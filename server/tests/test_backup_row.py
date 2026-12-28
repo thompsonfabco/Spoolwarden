@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from spoolwarden import backup, backup_io as bio, cli, datastore_mode as dm, events, status
+from spoolwarden import backup, backup_io as bio, cli, datastore_mode as dm, events, hub_view, status
 from spoolwarden.backup import __main__ as nightly, archive, policy
 
 SCRIPT = Path(__file__).resolve().parents[2] / "install" / "backup.sh"  # the nightly service's script
@@ -260,3 +260,20 @@ def test_a_nightly_removes_the_temporaries_of_a_dead_run_only(tmp_path, running)
     finally:
         os.close(held)
     assert [path.exists() for path in left] == [running, running] and other.exists()
+
+
+@pytest.mark.parametrize("enabled, state", [(False, "inactive"), (True, "activating")], ids=["switched off", "it runs"])
+def test_two_days_say_nothing_with_the_nightly_off_or_while_it_runs(mode, monkeypatch, enabled, state):
+    monkeypatch.setattr(hub_view, "nightly_enabled", lambda cfg: enabled)
+    monkeypatch.setattr(status, "_unit_values", lambda unit, *names: {"ActiveState": state, "Result": "success"})
+    _history(monkeypatch, ("backup.finished", 3 * 86400, {"nightly": "true"}))
+    assert not list(status.backup_rows())
+
+
+def test_a_restore_in_the_real_event_store_clears_an_older_failure(mode, monkeypatch):
+    policy._emit_event("backup.failed", "hub", {"reason": "x", "nightly": "true"})
+    _unit(monkeypatch, ago=600)
+    assert list(status.backup_rows())
+    time.sleep(1.1)                                       # an event's time has whole seconds
+    policy._emit_event("hub.restored", "hub", {"backup": "a.zip"})
+    assert not list(status.backup_rows())
