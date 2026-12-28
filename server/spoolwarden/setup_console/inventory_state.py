@@ -173,12 +173,18 @@ def _readers(cfg: dict) -> dict:
     return {} if got is None else {"readers": got}
 
 
+def _usage_unread(what: str, error: Exception) -> None:
+    """An inventory that does not answer yet (a move has just started the Hub) has a row of its own and is no warning."""
+    level = logging.DEBUG if str(error).endswith("_unreachable") else logging.WARNING
+    log.log(level, "%s not read: %s", what, error)
+
+
 def failed_usage(limit: int = 20) -> list[dict]:
     """Usage entries the Hub could not write (F48), newest first: `{job, printer, grams, at}`."""
     try:
         return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(inventory_migration.failed_usage())[:limit]]
     except Exception as e:      # noqa: BLE001 - a list beside the rows
-        log.warning("failed usage not read: %s", e)
+        _usage_unread("failed usage", e)
         return []
 
 
@@ -187,7 +193,7 @@ def open_usage(limit: int = 20) -> list[dict]:
     try:
         return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(inventory_migration.open_usage())[:limit]]
     except Exception as e:      # noqa: BLE001 - a list beside the rows
-        log.warning("open usage not read: %s", e)
+        _usage_unread("open usage", e)
         return []
 
 

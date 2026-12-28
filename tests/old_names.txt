@@ -342,7 +342,8 @@ COUNT | N4 | get.sh | 47
 COUNT | N7 | get.sh | 0
 COUNT | N1 | install/ | 90
 # +3: the installed marker's name and variable (install.sh: the oldest release kept, the repair run)
-COUNT | N4 | install/ | 49
+# +4: uninstall.sh keeps the oldest release the database allows (its program, folder and installed marker)
+COUNT | N4 | install/ | 53
 COUNT | N6 | install/ | 35
 # 0.9.0 against 0.8.2, +2: uninstall.sh removes and skips the folders and unit an older release installed under these names
 COUNT | N7 | install/ | 29
@@ -406,7 +407,8 @@ COUNT | N3 | server/tests/ | 0
 # +3: db/line and the purge branch counted anew (F100 names and the purge tests)
 # +2: the same tests
 # +1: test_w01_install_ways.py: the installed marker's name
-COUNT | N4 | server/tests/ | 1027
+# +5: the folders and settings the guide walk tests point at (test_guide_walk_faults.py)
+COUNT | N4 | server/tests/ | 1032
 # +4: F100: test_w01_unit_rights.py names the units and their folders
 COUNT | N5 | server/tests/ | 49
 COUNT | N6 | server/tests/ | 297

@@ -787,7 +787,7 @@ def create(
 
 def _capture_inventory_and_state(w, scratch, step, archive_path):
     with bio.inventory_snapshot(archive_path), bio.production_artifact_snapshot(config.paths().state):
-        step("Copying the Spoolman database")
+        step("Copying the inventory database")
         try:
             w.storage_capture = _spoolman_copy(w, scratch)
         except (BackupError, bio.SqliteError) as e:

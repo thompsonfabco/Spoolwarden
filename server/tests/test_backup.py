@@ -1101,7 +1101,7 @@ def test_the_backup_command_writes_its_three_steps(kit, monkeypatch, capsys):
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli.main(["backup", "create"]) == 0
     assert sentences(capsys.readouterr().out, 3) == [
-        "Copying the Spoolman database", "Collecting the settings and pairings", "Writing the zip"]
+        "Copying the inventory database", "Collecting the settings and pairings", "Writing the zip"]
 
 
 def test_the_restore_command_writes_its_six_steps(kit, monkeypatch, capsys):

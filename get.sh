@@ -139,7 +139,12 @@ fk_hold_printers() {
 # A Hub whose data is in its database refuses a release older than the oldest that database allows. The same
 # check is in install.sh, kept identical by the tests.
 sw_refuse_older() {
-    python3 -I - "$SW_AUTHORITY_DIR/datastore-mode.xml" "$SW_PROGRAM_VENV" "$1" <<'SW_MINIMUM_PY'
+    local venv="$SW_PROGRAM_VENV"
+    # After `uninstall` there is no program to ask: the removal script kept what the database answered, beside the record.
+    if [ ! -e "$venv/bin/python" ] && [ ! -e "${venv%/*}/oldest-release" ] && [ -f "$SW_AUTHORITY_DIR/oldest-release" ]; then
+        venv="$SW_AUTHORITY_DIR/venv"    # holds no program, so the check reads the answer kept in this folder
+    fi
+    python3 -I - "$SW_AUTHORITY_DIR/datastore-mode.xml" "$venv" "$1" <<'SW_MINIMUM_PY'
 import glob
 import os
 import re

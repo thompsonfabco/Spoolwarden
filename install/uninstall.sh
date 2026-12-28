@@ -531,6 +531,21 @@ for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
     case "$ver" in *[!0-9]*|"") continue ;; esac
     PG_MAJORS="$PG_MAJORS $ver"
 done
+# BEGIN oldest release
+# get.sh refuses a release older than this Hub's database allows. A plain uninstall removes the program that answers, so
+# the answer is kept beside the mode record, asked now while the database still runs. Not answered: nothing is kept.
+if [ "${PURGE:-0}" -ne 1 ] && [ -x "$FK_VENV/bin/python" ] \
+        && grep -qsE '<mode>(ENTERPRISE_PG|MIGRATING|RECOVERY_REQUIRED)</mode>' "$MODE_RECORD"; then
+    if [ -f "$FK_OPT/.fk-installed" ]; then
+        oldest=$(timeout 60 "$FK_VENV/bin/python" -I -c 'from spoolwarden.enterprise.store import migrate
+print(migrate.read_minimum_release() or "")' 2>/dev/null) || oldest=""
+    else    # half installed: the program cannot answer, and the install kept what it answered while whole
+        oldest=$(cat "$FK_OPT/oldest-release" 2>/dev/null) || oldest=""
+    fi
+    rm -f "${MODE_RECORD%/*}/oldest-release"
+    [ -z "$oldest" ] || (umask 0022; printf '%s\n' "$oldest" > "${MODE_RECORD%/*}/oldest-release")
+fi
+# END oldest release
 # STEP cluster-stop
 for v in $PG_MAJORS; do
     if [ "${PURGE:-0}" -eq 1 ]; then                    # stays enabled until it is dropped: a cut leaves it as it was

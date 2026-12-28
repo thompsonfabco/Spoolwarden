@@ -143,7 +143,8 @@ globalThis.theCode = theCode;
 export function asked() {
   const b = document.activeElement;
   // a busy button reads "Working…": the change asked for is the label it has again when it is idle (SW.busy keeps its children)
-  const w = b && b.matches("main button, .dialog__foot button") ? (b._kept ? b._kept.kids.map((k) => k.textContent).join("") : b.textContent).trim() : "";
+  // a menu's button (the ⋯ of a list) names its menu, not the change picked from it: the window then asks in general words
+  const w = b && b.matches("main button:not([aria-haspopup]), .dialog__foot button") ? (b._kept ? b._kept.kids.map((k) => k.textContent).join("") : b.textContent).trim() : "";
   return w ? w[0].toLowerCase() + w.slice(1) : null;
 }
 
