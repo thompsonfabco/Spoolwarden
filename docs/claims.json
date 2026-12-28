@@ -424,6 +424,57 @@
         }
       ],
       "date": "2026-12-27"
+    },
+    {
+      "id": "boards",
+      "from": "0.8.2",
+      "until": "",
+      "checked_for": "0.8.2",
+      "state": "built-not-qualified",
+      "sentence": "Board sales are paused. The boards return after their tests.",
+      "platforms": [
+        "Hardware"
+      ],
+      "scope": "The Weigh Station Display and NFC Tag Reader circuit boards of ThompsonFabco.",
+      "proof": [
+        {
+          "file": "station/panel/BENCH-14.md",
+          "has": "**Physical hardware tests remain outstanding.**"
+        },
+        {
+          "file": "station/PANEL.md",
+          "has": "physical-panel testing, including link stability during speech, remains unconfirmed"
+        }
+      ],
+      "result": "Built; hardware tests are outstanding.",
+      "test_result": "not run for this row",
+      "limit": "Not on sale. Building one from the published designs stays possible.",
+      "wording": [
+        "Board sales are paused. The boards return after their tests."
+      ],
+      "places": [
+        {
+          "repo": "site",
+          "file": "index.html"
+        },
+        {
+          "repo": "site",
+          "file": "hardware/index.html"
+        },
+        {
+          "repo": "site",
+          "file": "faq/index.html"
+        },
+        {
+          "repo": "site",
+          "file": "guides/diy-filament-weigh-station.html"
+        },
+        {
+          "repo": "site",
+          "file": "guides/nfc-filament-spool-tracking.html"
+        }
+      ],
+      "date": "2026-12-28"
     }
   ]
 }
