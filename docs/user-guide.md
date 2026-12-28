@@ -2110,6 +2110,10 @@ Spoolwarden, installs it (no questions) and starts it again. It keeps your spool
 version it replaced: `sudo spoolwarden update --rollback` goes back to that one. `sudo spoolwarden update --check`
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
 
+**The button on the page, from 0.8.2.** It refuses while a set-up printer is off ("Active managed work prevents updating"), without naming it.
+Switch the printers on, or remove the one that is gone, or install by hand as described below. A Klipper printer saved while the
+Klipper Feature is off counts too: switch the Feature on and remove it.
+
 **Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
 Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses, changing nothing,
 and most refusals have a cure:
