@@ -1406,6 +1406,20 @@ if ! { sync /usr/local/bin/spoolwarden.new && mv -f /usr/local/bin/spoolwarden.n
 fi
 rm -f "$FK_MARKER" "$OPT/uninstall.sh.sha256"
 sync "$OPT" || die "the disk did not take the removal of the installed marker in $OPT (check df -h and journalctl -k); run the install command again: $AGAIN"
+# BEGIN timers held
+# D1106: a rebuilt venv has no database driver until the block below, so no timer may start a job in between. Those
+# that run are stopped and started again once the driver and the record are there; a run that dies leaves them to the
+# next run's `modules apply` or the next boot.
+HELD_TIMERS=()
+if [ "$rebuild" -eq 1 ]; then
+    for timer in "$SERVICE_USER"-{backup,db-maint,egress,ldap-sync,library,update}.timer spoolwarden-archive-expire.timer; do
+        if systemctl is-active --quiet "$timer" 2>/dev/null; then
+            systemctl stop "$timer" || die "$timer could not be stopped; the data is as it was. Run the install command again: $AGAIN"
+            HELD_TIMERS+=("$timer")
+        fi
+    done
+fi
+# END timers held
 [ "$rebuild" -eq 0 ] || rm -rf "$VENV"
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/python" -m pip install -q --upgrade pip
@@ -1461,6 +1475,9 @@ fi
 # The database mode record first, before the first guarded write below (library adopt, firstrun,
 # the restore and the update's steps); a refusal stops the run with its reason.
 "$VENV/bin/spoolwarden" datastore establish || die "the database mode record is not in place (the reason and the command that clears it are above); the new program is installed, nothing else was changed"
+for timer in ${HELD_TIMERS[@]+"${HELD_TIMERS[@]}"}; do
+    systemctl start "$timer" || echo "warning: $timer did not start again (see journalctl -u $timer)"
+done
 if [ -n "$LEGACY_LIB" ]; then
     runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB" || echo "warning: could not keep the earlier library (the reason is above); run: sudo spoolwarden library update"
 fi

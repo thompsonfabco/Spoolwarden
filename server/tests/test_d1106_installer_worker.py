@@ -70,6 +70,28 @@ def test_a_program_folder_of_this_python_is_kept(tmp_path, marker, rebuild):
     assert done.stdout.strip() == rebuild, done.stderr
 
 
+@pytest.mark.parametrize("rebuild", [1, 0])
+def test_no_timer_fires_while_a_rebuilt_folder_has_no_driver(tmp_path, rebuild):
+    block = _TEXT[_TEXT.index("# BEGIN timers held"):_TEXT.index("# END timers held")]
+    resume = re.search(r"^for timer in \$\{HELD_TIMERS.*?^done\n", _TEXT, re.M | re.S).group(0)
+    user = "filament" + "-kit"    # the service user, whose name the units carry
+    running = [f"{user}-db-maint.timer", f"{user}-egress.timer"]    # the timers systemd says are at work
+    code = (f'set -euo pipefail\ndie() {{ echo "$*" >&2; exit 1; }}\nAGAIN=again; SERVICE_USER={user}\n'
+            'systemctl() { case "$1 ${!#}" in ' + " | ".join(f'"is-active {t}"' for t in running) + ') '
+            'return 0 ;; is-active*) return 3 ;; esac; echo "$1 ${!#}"; }\n'
+            f'rebuild={rebuild}\n{block}echo REBUILD\n{resume}')
+    done = subprocess.run([shutil.which("bash"), "-c", code], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    held = running if rebuild else []
+    assert done.stdout.splitlines() == [f"stop {t}" for t in held] + ["REBUILD"] + [f"start {t}" for t in held]
+
+
+def test_the_timers_are_held_from_before_the_folder_goes_until_the_record_is_in_place():
+    order = ["# END timers held", 'rm -rf "$VENV"', "# END database driver", "datastore establish ||",
+             "for timer in ${HELD_TIMERS"]
+    assert [_TEXT.index(mark) for mark in order] == sorted(_TEXT.index(mark) for mark in order)
+
+
 def _hub_files(etc: Path, settings: str, database: bool = True) -> None:
     etc.mkdir(exist_ok=True)
     if database:
