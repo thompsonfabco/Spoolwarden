@@ -17,8 +17,9 @@ FILES = [PKG / "status.py", *sorted((PKG / "helper").glob("*.py")), *sorted((PKG
 
 # Old names of the "Was" column of foundations 2 that a message must not use (whole words, any case). "station" is
 # only the old name when it is not part of "Weigh Station"; "this server" and "the server" are the Hub.
+# "Bambu Studio presets" are that program's own files, so they keep its name.
 OLD = [r"the server", r"this server(?:'s)?", r"the kit(?:'s)?", r"this kit", r"printer station", r"pc sync",
-       r"profiles?:", r"(?<!slicer )presets?", r"modules?", r"intake record", r"printer pack", r"the setup page",
+       r"profiles?:", r"(?<!slicer )(?<!bambu studio )presets?", r"modules?", r"intake record", r"printer pack", r"the setup page",
        r"on the setup page", r"setup page", r"(?<!weigh )(?<!-)stations?(?!-)", r"library (?:not|version|update)",
        r"the library", r"filament library", r"all-in-one", r"your server", r"station-side",
        r"(?<![a-z])retry(?![_a-z])"]
