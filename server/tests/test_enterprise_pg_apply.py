@@ -38,12 +38,7 @@ def _unit(name: str) -> configparser.ConfigParser:
 
 @pytest.fixture(autouse=True)
 def _ubuntu_24_04(monkeypatch):
-    """These tests are a 24.04 host's (PostgreSQL 16) with no Hub cluster of its own, whatever runs them; a test that
-    names a file, a root or a major says so. The computer's own /etc/postgresql is not read: another run's real-cluster
-    test puts a PostgreSQL 18 cluster there for a few seconds."""
-    found = pg_release.cluster_major
-    monkeypatch.setattr(pg_release, "cluster_major",
-                        lambda *, root=Path("/"): None if root == Path("/") else found(root=root))
+    """These tests are a 24.04 host's (PostgreSQL 16), whatever runs them; a test that names a file or a major says so."""
     real = pg_release.distro_major
     monkeypatch.setattr(pg_release, "distro_major",
                         lambda os_release=None, **kw: 16 if os_release in (None, Path("/etc/os-release"))

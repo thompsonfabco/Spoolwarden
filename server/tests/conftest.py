@@ -535,6 +535,32 @@ def _no_real_kit_paths(tmp_path_factory, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(base / name))
 
 
+@pytest.fixture(autouse=True)
+def _no_host_postgres(request, tmp_path_factory, monkeypatch):
+    """No test reads this computer's /etc/postgresql: runners share a host, and a real-cluster test (testenv --root)
+    puts a cluster named spoolwarden there while others run. The program's reads below "/" go to an empty folder, and
+    pg_lsclusters is pointed at it too (the install scripts' tests name their own PG_ETC). A test marked
+    real_system_paths asks for the real one; a test that names its own root keeps it."""
+    if request.node.get_closest_marker("real_system_paths"):
+        return
+    from spoolwarden import pg_release
+    from spoolwarden.enterprise.store import cluster
+    empty = tmp_path_factory.mktemp("no-postgres")  # a root with no cluster below it
+    conf_root = empty / "etc" / "postgresql"  # what stands for /etc/postgresql
+    conf_root.mkdir(parents=True)
+    monkeypatch.setenv("PG_CLUSTER_CONF_ROOT", str(conf_root))    # where postgresql-common's tools look
+    major_of, dir_of = pg_release.cluster_major, cluster.cluster_etc_dir
+
+    def cluster_major(*, root: Path = Path("/")):
+        return major_of(root=empty if Path(root) == Path("/") else root)
+
+    def cluster_etc_dir(major, *, root: Path = Path("/"), name: str = cluster.CLUSTER_NAME):
+        return dir_of(major, root=empty if Path(root) == Path("/") else root, name=name)
+
+    monkeypatch.setattr(pg_release, "cluster_major", cluster_major)
+    monkeypatch.setattr(cluster, "cluster_etc_dir", cluster_etc_dir)
+
+
 def wait_for_reader_seen_threads(timeout: float = 15.0) -> None:
     """reader_api.Reader hands a reader's call to the Hub on a daemon thread named `reader-seen`, off the request.
     Every test that calls a /reader route leaves one running; it must end inside its test, or it runs on later, with
