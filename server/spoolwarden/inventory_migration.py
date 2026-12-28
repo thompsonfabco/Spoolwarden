@@ -2220,8 +2220,8 @@ def _run_klipper(req: dict) -> int:
         print(f"The Klipper compatibility listener is on for {len(result.policy.clients)} printers.", flush=True)
         for line in result.instructions:
             print(f"On {line.name}, set: {line.line}", flush=True)
-        for name in result.tell:
-            print(f"On {name}: {takeover.RESTART_NOTE}", flush=True)
+        for said in result.tell:
+            print(said, flush=True)
         if result.instructions:
             print(takeover.RESTART_NOTE, flush=True)
     report = read_report()

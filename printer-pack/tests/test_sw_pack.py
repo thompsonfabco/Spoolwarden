@@ -236,6 +236,16 @@ def test_no_moonraker_restart_while_printing(data, moon):
     assert any("Moonraker must restart" in s and "printing" in s for s in p.said)
 
 
+@pytest.mark.parametrize("name", ["extruder", "heater_generic chamber"])
+def test_a_heater_with_a_target_counts_as_not_idle(data, moon, name):
+    moon.status["heaters"] = {"available_heaters": [name]}
+    moon.status[name] = {"temperature": 60.0, "target": 60.0}
+    p = pack(data, moon)
+    p.install(["moonraker"], spoolman="http://hub.test:7912")
+    assert moon.actions == [] and sw_pack.RESTART_NOTE in p.said
+    assert any("Moonraker must restart" in s and "heating" in s for s in p.said)
+
+
 def _restart_raises(monkeypatch, error, path="/server/restart"):
     real = sw_pack.urllib.request.urlopen
 

@@ -1191,29 +1191,34 @@ def _with_server(text: str, url: str) -> str:
 
 
 # Moonraker v0.10.0 and v0.11.0 forget how far the filament had been fed when they restart and Klipper does not.
-RESTART_NOTE = ("After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you "
-                "choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.")
+RESTART_NOTE = ("After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) when no "
+                "print is running and before you choose another spool. Otherwise that spool is charged for all filament "
+                "fed since Klipper started.")
 HOME_NOTE = "An idle printer's Klipper restarts with its Moonraker, so the printer has to home again."  # said before the user confirms
 IDLE_PRINT_STATES = ("standby", "complete", "cancelled", "error")  # print_stats.state with no print running or paused
 IDLE_TIMEOUT_STATES = ("Idle", "Ready")  # idle_timeout.state while no gcode runs
 
 
 def _printer_idle(client) -> bool:
-    """Whether Klipper may be restarted now; False also when the state cannot be read."""
+    """Whether Klipper may be restarted now: no print, no gcode and no heater with a target. False also when the state
+    cannot be read."""
     from .bridge.klipper.moonraker import MoonrakerError
 
     try:
-        status = client.query({"print_stats": ["state"], "idle_timeout": ["state"]})
+        status = client.query({"print_stats": ["state"], "idle_timeout": ["state"], "heaters": ["available_heaters"]})
+        heaters = status.get("heaters", {}).get("available_heaters") or []
+        targets = client.query({name: ["target"] for name in heaters}) if heaters else {}
         return (status["print_stats"]["state"] in IDLE_PRINT_STATES
-                and status["idle_timeout"]["state"] in IDLE_TIMEOUT_STATES)
+                and status["idle_timeout"]["state"] in IDLE_TIMEOUT_STATES
+                and not any(targets[name]["target"] > 0 for name in heaters))
     except (MoonrakerError, OSError, ValueError, KeyError, TypeError):
         return False
 
 
 def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> str:
     """Set the printer's server line through Moonraker's file API, read it back, and only then restart Moonraker, with
-    Klipper first when the printer is idle. "" (nothing left changed) whenever a step cannot be done or does not read
-    back; "restarted" when both restarted; "tell" when only Moonraker did, so the owner is told RESTART_NOTE."""
+    Klipper first when the printer is idle. "" when the line could not be set and read back; "restarted" when both
+    restarted. Otherwise the line stays written and the answer is what the owner is told."""
     from .bridge.klipper.moonraker import Moonraker, MoonrakerError
 
     client = Moonraker(str(ip), printer.port, printer.api_key, timeout=8)
@@ -1226,17 +1231,21 @@ def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> str:
         if client.read_config_file(MOONRAKER_CONF) != new:
             client.write_config_file(MOONRAKER_CONF, old)
             return ""
-        outcome = "tell"
-        if _printer_idle(client):
-            try:
-                client.restart_klipper()
-                outcome = "restarted"
-            except (MoonrakerError, OSError, ValueError):
-                pass                # the setting stays written; the owner is told
-        client.restart_service("moonraker")
     except (MoonrakerError, OSError, ValueError):
         return ""
-    return outcome
+    klipper = False
+    if _printer_idle(client):
+        try:
+            client.restart_klipper()
+            klipper = True
+        except (MoonrakerError, OSError, ValueError):
+            pass                    # the setting stays written; the owner is told
+    try:
+        client.restart_server()
+    except (MoonrakerError, OSError, ValueError):
+        return (f"the setting is written and Klipper {'restarted' if klipper else 'was not restarted'}, but Moonraker did "
+                f"not restart. Restart Moonraker when no print is running. {RESTART_NOTE}")
+    return "restarted" if klipper else RESTART_NOTE
 
 
 def enable(cfg: dict, printer_ids: Sequence[str], *, write_printer_config: bool) -> EnableResult:
@@ -1304,7 +1313,7 @@ def point_at_hub(chosen: Mapping, policy: Policy | None, *, write: bool,
     `write` through its own Moonraker file API, otherwise (or when that cannot be done) as an instruction for the owner.
     A printer `policy` does not admit is left out (the console lists it as skipped, with its reason); with `every` it comes
     back as an instruction too, with its reason, so no printer is left unnamed. Returns (the keys written, the instructions,
-    the names of the written printers to tell RESTART_NOTE)."""
+    the lines to tell the owner about written printers)."""
     from . import config
 
     written, instructions, tell = [], [], []
@@ -1320,8 +1329,8 @@ def point_at_hub(chosen: Mapping, policy: Policy | None, *, write: bool,
         outcome = _write_printer(printer, ip, url) if write else ""
         if outcome:
             written.append(pid)
-            if outcome == "tell":
-                tell.append(_name(pid, printer))
+            if outcome != "restarted":
+                tell.append(f"On {_name(pid, printer)}: {outcome}")
         else:
             instructions.append(Instruction(pid, _name(pid, printer), f"[{SECTION}] server: {url}", "not_written" if every else ""))
     return tuple(written), tuple(instructions), tuple(tell)

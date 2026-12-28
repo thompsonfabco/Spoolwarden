@@ -28,7 +28,7 @@ Update Manager option at install time, or run:
 sh fk-printer-pack.sh install --managed-updates
 ```
 
-After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
+After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) when no print is running and before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
 This concerns Moonraker v0.10.0 and v0.11.0.
 
 You can opt an existing pack in without selecting extra parts. After the initial

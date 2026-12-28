@@ -171,9 +171,9 @@ def repoint_printers(policy, *, out=print) -> None:
         out(f"On {item.name}, set: {item.line}")
         notes.append(f"{HAND_NOTE}{item.name}: {WHY_NOT_SET.get(item.reason, WHY_NOT_SET['failed'])}; "
                      f"on it, set: {item.line}")
-    for name in tell:
-        out(f"On {name}: {takeover.RESTART_NOTE}")
-        notes.append(f"On {name}: {takeover.RESTART_NOTE}")
+    for said in tell:
+        out(said)
+        notes.append(said)
     if hand:
         out(takeover.RESTART_NOTE)
         notes.append(takeover.RESTART_NOTE)

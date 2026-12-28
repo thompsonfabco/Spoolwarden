@@ -43,6 +43,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -57,8 +58,9 @@ INCLUDE = "[include filament-kit/*.cfg]"
 SAVE_CONFIG = "#*# <---------------------- SAVE_CONFIG ---------------------->"
 IDLE = ("standby", "complete", "cancelled", "error")
 # Moonraker v0.10.0 and v0.11.0 forget how far the filament had been fed when they restart and Klipper does not.
-RESTART_NOTE = ("After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) before you "
-                "choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.")
+RESTART_NOTE = ("After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) when no "
+                "print is running and before you choose another spool. Otherwise that spool is charged for all filament "
+                "fed since Klipper started.")
 NFC_REPO = "https://github.com/bofh69/nfc2klipper.git"
 PY39_PINS = ["requests<2.33", "gunicorn==23.0.0"]   # nfc2klipper's pins need Python 3.10+
 SPOOLMAN_URL = re.compile(r"https?://[^\s\"'`$;&|<>()\\]+")      # one line of moonraker.conf: no spaces, no shell
@@ -136,6 +138,19 @@ class Pack:
         return "busy" if state in IDLE and running not in ("Idle", "Ready") else state
 
     # --- the manifest ----------------------------------------------------------------------------------------------
+    def heating(self):
+        """Whether a heater has a target: a restart of Klipper would switch it off. True when it cannot be read."""
+        try:
+            status = self._get("/printer/objects/query?heaters=available_heaters")["status"]
+            names = status.get("heaters", {}).get("available_heaters") or []
+            if not names:
+                return False
+            asked = "&".join("{}=target".format(urllib.parse.quote(name)) for name in names)
+            status = self._get("/printer/objects/query?" + asked)["status"]
+            return any(status[name]["target"] > 0 for name in names)
+        except Exception:
+            return True
+
     def manifest(self):
         """The pack's manifest. The folder is writable through Moonraker's file API, so every entry is checked:
         files are relative paths inside the pack's folder, services plain unit names; others are dropped (said)."""
@@ -805,6 +820,8 @@ class Pack:
         restart_klipper = self.changed and m["include"]
         if restart_klipper or self.moonraker_changed:
             state = self.print_state()      # once: while Klipper restarts, the state can't be read
+            if state in IDLE and self.heating():
+                state = "heating"
             if self.moonraker_changed:
                 self.offer_moonraker_restart(state, restart_klipper)
             else:
