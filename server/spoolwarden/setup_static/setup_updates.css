@@ -10,4 +10,6 @@
 .updates__foot { display: grid; gap: var(--s2); margin-top: var(--s4); }
 .updates__foot > p { margin: 0; }
 @media (max-width: 1024px) { .updates__cards { grid-template-columns: minmax(0, 1fr); } }
+/* the messages keep off Check now and Update, which stand at the top right: here they are at the foot, as on a phone */
+@media (min-width: 601px) { body:has(.page[data-section="updates"]) .toasts { top: auto; bottom: calc(env(safe-area-inset-bottom) + var(--s4)); flex-direction: column-reverse; } }
 

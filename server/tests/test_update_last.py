@@ -1,0 +1,199 @@
+"""The last small faults around the update (D1117): a database server newer than the Hub's pg_dump, the Hub's groups for
+a discard, a missing right said in words, a printer that blocks named, and the count of repointed printers."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from spoolwarden import config, update_preflight, work_admission
+from spoolwarden.enterprise.store import conninfo
+from spoolwarden.enterprise.store.errors import RightMissing
+from spoolwarden.enterprise.store.restore import models
+from test_w01_held_update import wheel    # noqa: F401 - the fixture
+
+_ROOT = Path(__file__).resolve().parents[2]    # the checkout
+_TEXT = (_ROOT / "install" / "install.sh").read_text(encoding="utf-8")    # the installer
+
+
+class _Server:
+    """A connection to a server of one major version."""
+
+    def __init__(self, major: int):
+        self.info = types.SimpleNamespace(server_version=major * 10000 + 4)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+def _own_server(monkeypatch, *, server=18, client=16, mode="remote", off=False, down=False) -> list:
+    asked: list = []    # the connections tried
+
+    def connect(*args, **kw):
+        asked.append(args)
+        if down:
+            raise OSError("no answer")
+        return _Server(server)
+
+    monkeypatch.setattr(config, "files_say_enterprise_off", lambda: off)
+    monkeypatch.setattr(conninfo, "load_config", lambda *a: types.SimpleNamespace(mode=mode))
+    monkeypatch.setattr(models, "_build_conninfo_for_role", lambda role: ("host=db", {}, "sw_backup"))
+    monkeypatch.setattr(models, "_psycopg", lambda: (types.SimpleNamespace(connect=connect), None, None))
+    monkeypatch.setattr(models, "find_pg_binary", lambda tool, **kw: Path(tool))
+    monkeypatch.setattr(models, "_pg_tool_major", lambda path: client)
+    return asked
+
+
+def test_an_own_server_newer_than_pg_dump_is_refused_with_the_package_to_install(monkeypatch):
+    _own_server(monkeypatch)
+    why = models.newer_server_refusal()
+    assert "older than server major version 18" in why
+    assert "postgresql-client-18" in why and "apt.postgresql.org" in why
+
+
+@pytest.mark.parametrize("case", [dict(client=18), dict(mode="local"), dict(off=True), dict(down=True)])
+def test_nothing_is_refused_otherwise(monkeypatch, case):
+    asked = _own_server(monkeypatch, **case)
+    assert models.newer_server_refusal() == ""
+    if case.get("mode") == "local" or case.get("off"):
+        assert asked == []      # the Hub's own database is not asked for anything more
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_the_updater_refuses_it_before_an_update_and_not_on_the_way_back(monkeypatch, older):
+    monkeypatch.setattr(models, "newer_server_refusal", lambda: "the client is too old")
+    why = update_preflight.site(config.load(), older=older, target="0.9.0", live=False)
+    assert (why == "the client is too old") != older, why
+
+
+@pytest.mark.skipif(os.name == "nt", reason="install.sh runs on a Linux Hub only")
+@pytest.mark.parametrize("newer", [True, False])
+def test_the_installer_refuses_it_before_anything_changes(tmp_path, wheel, newer):    # noqa: F811
+    found = re.search(r"^refuse_old_dump_client\(\) \{\n.*?^\}\n", _TEXT, re.M | re.S)
+    assert found, "the installer has no refuse_old_dump_client"
+    child = tmp_path / "child.py"    # this release's code from the wheel, over a server of the case's version
+    child.write_text(
+        "import sys\ncode, sys.argv = sys.argv[3], ['-c', *sys.argv[4:]]\n"
+        "stand = \"from spoolwarden.enterprise.store.restore import models\\n    "
+        f"models.newer_server_refusal = lambda: {'too old' if newer else ''!r}\\n    print(\"\n"
+        "exec(code.replace('from spoolwarden.enterprise.store.restore import models\\n    print(', stand))\n",
+        encoding="utf-8")
+    program = tmp_path / "venv" / "bin" / "python"
+    program.parent.mkdir(parents=True)
+    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{child}" "$@"\n', encoding="utf-8")
+    program.chmod(0o755)
+    code = ('set -eu\ndie() { echo "$*" >&2; exit 1; }\nVENV="$1"; WHEEL="$2"\n' + found.group(0)
+            + "refuse_old_dump_client\necho went-on\n")
+    done = subprocess.run([shutil.which("bash"), "-c", code, "bash", str(tmp_path / "venv"), str(wheel)],
+                          capture_output=True, text=True, timeout=60, check=False)
+    assert (done.returncode, "went-on" in done.stdout) == ((1, False) if newer else (0, True)), done.stderr
+    assert not newer or "too old. Nothing was changed" in done.stderr
+    assert _TEXT.index("\nrefuse_older_release || exit 1\n") < _TEXT.index("\nrefuse_old_dump_client\n") < \
+        _TEXT.index('\n[ "$MIGRATE" -ne 1 ]')
+
+
+@pytest.mark.skipif(os.name == "nt", reason="root takes another account on a Linux Hub only")
+@pytest.mark.parametrize("fails", [False, True])
+def test_root_takes_the_database_group_for_a_local_discard_and_puts_all_back(monkeypatch, fails):
+    import grp
+    import pwd
+
+    from spoolwarden import alerts_cli
+
+    now = {"euid": 0, "egid": 0, "groups": [0, 7]}
+    monkeypatch.setattr(os, "geteuid", lambda: now["euid"])
+    monkeypatch.setattr(os, "getegid", lambda: now["egid"])
+    monkeypatch.setattr(os, "getgroups", lambda: list(now["groups"]))
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid])
+    monkeypatch.setattr(os, "seteuid", lambda v: now.update(euid=v))
+    monkeypatch.setattr(os, "setegid", lambda v: now.update(egid=v))
+
+    def setgroups(groups):
+        assert now["euid"] == 0, "only root may set the groups"
+        now.update(groups=list(groups))
+
+    monkeypatch.setattr(os, "setgroups", setgroups)
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: types.SimpleNamespace(pw_name=name, pw_uid=990, pw_gid=991))
+    monkeypatch.setattr(grp, "getgrnam", lambda name: types.SimpleNamespace(gr_gid={"spoolwarden-db": 992}[name]))
+    monkeypatch.setattr(conninfo, "load_config", lambda *a: types.SimpleNamespace(mode="local"))
+    seen = None
+    try:
+        with alerts_cli._hub_account():
+            seen = dict(now)
+            if fails:
+                raise KeyboardInterrupt
+    except KeyboardInterrupt:
+        pass
+    assert seen == {"euid": 990, "egid": 991, "groups": [991, 992]}
+    assert now == {"euid": 0, "egid": 0, "groups": [0, 7]}
+
+
+def test_a_missing_right_is_said_in_words(monkeypatch, capsys):
+    from spoolwarden import alerts_cli, rule_journal
+
+    def refused(self):
+        raise RightMissing("permission denied for table rule_cursor")
+
+    monkeypatch.setattr(alerts_cli, "_need_root", lambda command: None)
+    monkeypatch.setattr(rule_journal.RuleJournal, "overview", refused)
+    assert alerts_cli.cmd_rule_queue() != 0
+    said = capsys.readouterr()
+    assert "rights check refused" in said.out + said.err and "rule_cursor" in said.out + said.err
+
+
+def _printers(family="klipper"):
+    one = types.SimpleNamespace(configured=True, family=family, name="Prn One")
+    two = types.SimpleNamespace(configured=True, family=family, name="Prn Two")
+    return {"1": one, "2": two}
+
+
+@pytest.mark.parametrize("feature", [True, False])
+def test_the_printer_that_blocks_an_update_is_named_with_what_to_do(monkeypatch, feature):
+    from spoolwarden import modules
+
+    monkeypatch.setattr(modules, "enabled", lambda cfg: {"klipper"} if feature else set())
+    monkeypatch.setattr(work_admission, "_read_status", lambda: {"sampled": 100, "printers": {}})
+    monkeypatch.setattr(work_admission, "_fresh", lambda *a: True)
+    with pytest.raises(work_admission.PrinterBusy) as told:
+        work_admission.check_idle(_printers(), now=100)
+    words = str(told.value)
+    assert "Prn One, Prn Two" in words and "printer forget" in words
+    assert ("feature is off" in words) != feature
+
+
+def test_a_named_printer_reaches_the_owner_from_the_updater(monkeypatch):
+    from spoolwarden import release
+    from spoolwarden.bridge import registry
+
+    def busy(_printers):
+        raise work_admission.PrinterBusy("waiting for: Prn One")
+
+    monkeypatch.setattr(registry, "peek", lambda: {})
+    monkeypatch.setattr(work_admission, "refresh", busy)
+    with pytest.raises(release.ReleaseError, match="Prn One"):
+        with update_preflight.admission({}, "0.9.0"):
+            pass
+
+
+def test_a_printer_whose_moonraker_did_not_restart_is_not_counted(monkeypatch):
+    from spoolwarden import moonraker_takeover as takeover, update_migration
+    from spoolwarden.bridge import registry
+
+    printers = {pid: types.SimpleNamespace(family="klipper", name=f"Prn {pid}") for pid in ("1", "2")}
+    monkeypatch.setattr(takeover, "printers_off_hub",
+                        lambda cfg: [types.SimpleNamespace(printer_id=p, reason="elsewhere") for p in printers])
+    monkeypatch.setattr(registry, "load", lambda: printers)
+    stayed = f"On Prn 2: the setting is written, {takeover.MOONRAKER_NOT_RESTARTED}."
+    monkeypatch.setattr(takeover, "point_at_hub", lambda *a, **kw: (("1", "2"), (), (stayed,)))
+    said: list = []    # the lines the owner sees
+    update_migration.repoint_printers(None, out=said.append)
+    assert "1 printers now report to this Hub." in said and stayed in said, said

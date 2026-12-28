@@ -40,6 +40,7 @@ from .models import (
     _sha256_file,
     _to_bytes,
     _unlink_path,
+    client_too_old,
     find_pg_binary,
     manifest_sidecar_path,
     read_dump_manifest,
@@ -815,9 +816,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None,
             pg_restore_bin = find_pg_binary("pg_restore", preferred_major=pg_major)
             client_major = _pg_tool_major(pg_dump_bin)
             if client_major < pg_major:
-                raise StoreError(
-                    f"pg_dump major version {client_major} is older than server major version {pg_major}"
-                )
+                raise StoreError(client_too_old(client_major, pg_major))
 
             cmd = [
                 str(pg_dump_bin),

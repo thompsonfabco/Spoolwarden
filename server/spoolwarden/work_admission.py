@@ -29,6 +29,22 @@ class WorkBusy(RuntimeError):
     """An active writer, unavailable live source or incompatible target prevents maintenance."""
 
 
+class PrinterBusy(WorkBusy):
+    """A named printer stands in the way; its words say which and what to do, so a caller shows them as they are."""
+
+
+def _blocked(what: str, printers, ids) -> PrinterBusy:
+    """`what`, the printers in the way by name, and the way on; a Klipper one is named although its feature is off."""
+    from . import modules
+
+    names = ", ".join(sorted(getattr(printers[pid], "name", "") or str(pid) for pid in ids))
+    text = (f"{what}: {names}. Switch it on and let its print end, then try again. A printer no longer used: "
+            "sudo spoolwarden printer forget NAME")
+    if any(printers[pid].family == "klipper" for pid in ids) and "klipper" not in modules.enabled(config.load()):
+        text += " (the Klipper feature is off: switch it on first, or the printer is not listed)"
+    return PrinterBusy(text)
+
+
 def printer_lock():
     return demo.where(config.paths().state / "printer-work.lock", "printer-work.lock")
 
@@ -223,8 +239,9 @@ def request_time():
 def refresh(printers):
     if not any(p.configured for p in printers.values()):
         return
-    if any(p.configured and p.family not in ("bambu", "klipper") for p in printers.values()):
-        raise WorkBusy("The configured printer provider has no verified live job-state source")
+    other = [pid for pid, p in printers.items() if p.configured and p.family not in ("bambu", "klipper")]
+    if other:
+        raise _blocked("The configured printer provider has no verified live job-state source", printers, other)
     started = time.time()
     _guard_status(_live_path())
     _write_request(started)
@@ -243,7 +260,9 @@ def refresh(printers):
             _ask_klipper(printers, started)
             continue
         time.sleep(.25)
-    raise WorkBusy("A printer did not confirm its current job state during update preflight")
+    silent = [pid for pid, p in printers.items() if p.configured and rows.get(pid, {}).get("observed", 0) < started]
+    raise _blocked("A printer did not confirm its current job state during update preflight", printers,
+                   silent or [pid for pid, p in printers.items() if p.configured])
 
 
 def _ask_klipper(printers, started):
@@ -324,10 +343,13 @@ def check_idle(printers, *, now=None):
     if not _fresh(now, mark, state.get("sampled", 0), state.get("sampled_mark"), 15):
         raise WorkBusy("Fresh printer connection status is unavailable")
     rows = state.get("printers", {})
+    blocking = []
     for pid, family in expected.items():
         row = rows.get(pid, {})
         if (row.get("family") != family or row.get("online") is not True
                 or row.get("state") not in ("IDLE", "FINISH", "FAILED")
                 or not _fresh(now, mark, row.get("observed", 0), row.get("mark"), FRESH_SECONDS)
                 or not _after_command(row, pid, mark)):
-            raise WorkBusy("A configured printer is active or has unknown job status")
+            blocking.append(pid)
+    if blocking:
+        raise _blocked("A configured printer is active or has unknown job status", printers, blocking)

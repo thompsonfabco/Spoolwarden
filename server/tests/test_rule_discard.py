@@ -300,6 +300,8 @@ def test_root_writes_the_module_audit_under_the_hub_account(tmp_path, monkeypatc
     monkeypatch.setattr(os, "getegid", lambda: 0)
     monkeypatch.setattr(os, "seteuid", lambda uid: done.append(("uid", uid)))
     monkeypatch.setattr(os, "setegid", lambda gid: done.append(("gid", gid)))
+    monkeypatch.setattr(os, "setgroups", lambda groups: None)      # the groups have a test of their own
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: [gid])
     monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=991, pw_gid=992, pw_name=name))
     with pytest.raises(RuntimeError), alerts_cli._hub_account():
         assert done == [("gid", 992), ("uid", 991)]

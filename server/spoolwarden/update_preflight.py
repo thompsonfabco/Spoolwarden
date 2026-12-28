@@ -217,6 +217,11 @@ def site(cfg, *, older=False, target=None, live=True):
             why = migrated_refusal(cfg, target)
             if why:
                 return why
+        if not older:     # an own database server newer than the Hub's pg_dump: the backup before the migration fails
+            from .enterprise.store.restore import models
+            why = models.newer_server_refusal()
+            if why:
+                return why
         printers = registry.peek()
         if older and any(p.family not in ("bambu", "klipper") for p in printers.values()):
             return "The rollback target has no verified compatibility declaration for these contributed printer families."
@@ -385,6 +390,8 @@ def admission(cfg, version, *, older=False):
             database_space(version)
         except datastore_mode.DatastoreRefused as exc:
             raise release.ReleaseError(refusal_text(exc)) from exc
+        except work_admission.PrinterBusy as exc:
+            raise release.ReleaseError(str(exc)) from exc
         except work_admission.WorkBusy as exc:
             raise release.ReleaseError("Active managed work prevents updating") from exc
         except (OSError, ValueError, tarfile.TarError, BackupError, StoreError) as exc:

@@ -1466,7 +1466,7 @@ def _klipper_off_hub(monkeypatch, *, reasons):
 
     def point(chosen, policy, *, write, every=False):
         written.append((sorted(chosen), write))
-        return tuple(chosen), ()
+        return tuple(chosen), (), ()
 
     monkeypatch.setattr(takeover, "point_at_hub", point)
     return written
@@ -1497,7 +1497,7 @@ def test_a_printer_that_cannot_be_written_is_named_with_the_line_to_set_and_the_
     from spoolwarden import moonraker_takeover as takeover
     _klipper_off_hub(monkeypatch, reasons={"v1": "elsewhere"})
     monkeypatch.setattr(takeover, "point_at_hub",
-                        lambda chosen, policy, *, write, every=False: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),)))
+                        lambda chosen, policy, *, write, every=False: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),), ()))
     monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: argparse.Namespace(config=lambda: {}))
     monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
     said = []
@@ -1524,7 +1524,7 @@ def _repoint_case(server_env, monkeypatch, *, addresses, reasons=None, policy_cl
                         lambda printer: {ipaddress.IPv4Address(a) for a in addresses[printer.serial]})
     monkeypatch.setattr(pairing, "local_ips", lambda: ["10.0.0.2"])
     wrote = []
-    monkeypatch.setattr(takeover, "_write_printer", lambda printer, ip, url: wrote.append((printer.serial, url)) or writes)
+    monkeypatch.setattr(takeover, "_write_printer", lambda printer, ip, url: wrote.append((printer.serial, url)) or ("restarted" if writes else ""))
     policy = takeover.Policy.parse({"bind": "0.0.0.0", "clients": list(policy_clients)}) if policy_clients else None
     monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: policy)
     monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
@@ -1534,6 +1534,12 @@ def _repoint_case(server_env, monkeypatch, *, addresses, reasons=None, policy_cl
     e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
     assert said[-1] == "The settings now select the built-in inventory."      # nothing here fails the finished update
     return said, notes, wrote
+
+
+def _restart_note() -> str:
+    """The line that follows every printer left to set by hand."""
+    from spoolwarden import moonraker_takeover as takeover
+    return takeover.RESTART_NOTE
 
 
 def _hub_line() -> str:
@@ -1557,7 +1563,8 @@ def test_repoint_names_a_printer_it_cannot_resolve_or_admit_with_the_line_in_out
     assert len(named) == 1 and reason in named[0]
     line = next(s for s in said if s.startswith("On V2, set: "))
     assert line == f"On V2, set: {_hub_line()}"                 # the Hub's address on its network, or its first one
-    assert len(notes) == 1 and notes[0].startswith(server_env.um.HAND_NOTE + "V2: ") and reason in notes[0]
+    assert len(notes) == 2 and notes[0].startswith(server_env.um.HAND_NOTE + "V2: ") and reason in notes[0]
+    assert notes[1] == _restart_note()
     assert notes[0].endswith(line.removeprefix("On V2, set: "))
 
 
@@ -1566,13 +1573,14 @@ def test_repoint_names_a_printer_whose_settings_could_not_be_written(server_env,
     assert [w[0] for w in wrote] == ["v1"] and _hub_line().endswith(wrote[0][1]) and "1 printers now report to this Hub." not in said
     assert "V1 was not set to report to this Hub: its Moonraker settings could not be written." in said
     assert f"On V1, set: {_hub_line()}" in said and notes == [
-        f"{server_env.um.HAND_NOTE}V1: its Moonraker settings could not be written; on it, set: {_hub_line()}"]
+        f"{server_env.um.HAND_NOTE}V1: its Moonraker settings could not be written; on it, set: {_hub_line()}",
+        _restart_note()]
 
 
 def test_repoint_names_a_printer_that_cannot_be_reached_and_does_not_write_it(server_env, monkeypatch):
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"]}, reasons={"v1": "unreachable"})
     assert wrote == [] and "V1 was not set to report to this Hub: it could not be reached." in said
-    assert f"On V1, set: {_hub_line()}" in said and len(notes) == 1
+    assert f"On V1, set: {_hub_line()}" in said and len(notes) == 2 and notes[-1] == _restart_note()
 
 
 def test_repoint_names_every_printer_when_no_printer_is_admitted(server_env, monkeypatch):
@@ -1580,7 +1588,7 @@ def test_repoint_names_every_printer_when_no_printer_is_admitted(server_env, mon
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": [], "v2": ["10.0.0.7", "10.0.0.8"]},
                                        policy_clients=())
     assert wrote == [] and [s for s in said if s.startswith("On ")] == [f"On V1, set: {_hub_line()}", f"On V2, set: {_hub_line()}"]
-    assert len(notes) == 2
+    assert len(notes) == 3 and notes[-1] == _restart_note()
 
 
 def test_repoint_names_every_printer_when_setting_them_fails(server_env, monkeypatch):
@@ -1593,7 +1601,7 @@ def test_repoint_names_every_printer_when_setting_them_fails(server_env, monkeyp
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"], "v2": ["10.0.0.6"]})
     assert "V1 was not set to report to this Hub: the update could not set it." in said
     assert "V2 was not set to report to this Hub: the update could not set it." in said
-    assert f"On V1, set: {_hub_line()}" in said and f"On V2, set: {_hub_line()}" in said and len(notes) == 2
+    assert f"On V1, set: {_hub_line()}" in said and f"On V2, set: {_hub_line()}" in said and len(notes) == 3 and notes[-1] == _restart_note()
 
 
 def test_repoint_still_ends_well_when_even_the_hand_line_cannot_be_worked_out(server_env, monkeypatch):
@@ -1611,7 +1619,7 @@ def test_repoint_still_ends_well_when_even_the_hand_line_cannot_be_worked_out(se
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"], "v2": ["10.0.0.6"]},
                                        reasons={"v1": "unreachable", "v2": "elsewhere"})
     placeholder = f"[{takeover.SECTION}] server: http://<this Hub's address>:{takeover.PORT}"
-    assert f"On V1, set: {placeholder}" in said and f"On V2, set: {placeholder}" in said and len(notes) == 2
+    assert f"On V1, set: {placeholder}" in said and f"On V2, set: {placeholder}" in said and len(notes) == 3 and notes[-1] == _restart_note()
     assert "V1 was not set to report to this Hub: it could not be reached." in said
 
 

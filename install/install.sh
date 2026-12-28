@@ -352,6 +352,20 @@ if wanted < number(minimum):
 SW_MINIMUM_PY
 }
 
+# A Hub on its owner's database server, newer than the pg_dump here: the backup before the migration would fail with the
+# program already replaced, so it is refused now (D1117). This release's program asks, over the installed venv's driver.
+refuse_old_dump_client() {
+    local why=""
+    [ -x "$VENV/bin/python" ] && [ -f "$WHEEL" ] || return 0
+    why=$("$VENV/bin/python" -I -c 'import sys, tempfile, zipfile
+with tempfile.TemporaryDirectory() as new:    # this release, not yet installed
+    zipfile.ZipFile(sys.argv[1]).extractall(new)
+    sys.path.insert(0, new)
+    from spoolwarden.enterprise.store.restore import models
+    print(models.newer_server_refusal())' "$WHEEL" 2>/dev/null) || why=""
+    [ -z "$why" ] || die "$why. Nothing was changed"
+}
+
 # Out here, not in prepare_install: the worker calls it too, and a late worker never runs that function (D1106).
 # The installed marker names this system Python: the venv is kept, not made again.
 venv_stays() {
@@ -781,6 +795,7 @@ if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
 fi
 refuse_held_restore
 refuse_older_release || exit 1
+refuse_old_dump_client
 [ "$MIGRATE" -ne 1 ] || migrate_start
 [ "$MIGRATE" -ne 2 ] || migrate_run
 

@@ -396,6 +396,31 @@ def _default_role_name(role_key: str, db_cfg: dict[str, Any] | None = None) -> s
     return migrate._configured_roles()[role_key]
 
 
+def client_too_old(client: int, server: int) -> str:
+    """The refusal when the database server is newer than the Hub's pg_dump, with what to install."""
+    return (f"pg_dump major version {client} is older than server major version {server}: the Hub cannot back up its "
+            f"database. Install the package postgresql-client-{server} from the PostgreSQL project's source "
+            "(apt.postgresql.org) on this computer, then try again")
+
+
+def newer_server_refusal() -> str:
+    """Why nothing is installed over a Hub whose own database server is newer than the pg_dump the backup would take,
+    or "". The local database is never asked for more, and a server that cannot be asked is left to what follows."""
+    from .. import conninfo
+
+    try:
+        if config.files_say_enterprise_off() or conninfo.load_config().mode != "remote":
+            return ""
+        conninfo_str, _params, _role = _build_conninfo_for_role("backup")
+        psycopg, _sql, _ts = _psycopg()
+        with psycopg.connect(conninfo_str, connect_timeout=10) as conn:
+            server = conn.info.server_version // 10000
+        client = _pg_tool_major(find_pg_binary("pg_dump", preferred_major=server))
+    except Exception:  # noqa: BLE001 - not known: the backup before the update says what is wrong
+        return ""
+    return "" if client >= server else client_too_old(client, server)
+
+
 def _build_conninfo_for_role(role_key: str) -> tuple[str, dict[str, str], str]:
     """Return ``(conninfo_str, libpq_params, pg_role_name)`` from database.xml.
 

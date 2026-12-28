@@ -1215,6 +1215,9 @@ def _printer_idle(client) -> bool:
         return False
 
 
+MOONRAKER_NOT_RESTARTED = "but Moonraker did not restart"    # in what the owner is told when it runs on unchanged
+
+
 def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> str:
     """Set the printer's server line through Moonraker's file API, read it back, and only then restart Moonraker, with
     Klipper first when the printer is idle. "" when the line could not be set and read back; "restarted" when both
@@ -1243,8 +1246,8 @@ def _write_printer(printer, ip: ipaddress.IPv4Address, url: str) -> str:
     try:
         client.restart_server()
     except (MoonrakerError, OSError, ValueError):
-        return (f"the setting is written and Klipper {'restarted' if klipper else 'was not restarted'}, but Moonraker did "
-                f"not restart. Restart Moonraker when no print is running. {RESTART_NOTE}")
+        return (f"the setting is written and Klipper {'restarted' if klipper else 'was not restarted'}, "
+                f"{MOONRAKER_NOT_RESTARTED}. Restart Moonraker when no print is running. {RESTART_NOTE}")
     return "restarted" if klipper else RESTART_NOTE
 
 

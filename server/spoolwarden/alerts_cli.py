@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 
 from . import alerts, alerts_api, datastore_mode, demo, events, hostlayout, iso_time, moved_store, output
 from .alerts_api import say
+from .enterprise.store.errors import RightMissing
 from .inventory_client import InventoryError
 
 SET_WORDS = ("running-low", "storage-warning")
@@ -90,6 +91,15 @@ def _rule_reason(row: dict) -> str:
     return say(_RULE_REASONS[code]) if code else ""
 
 
+def _right_missing(exc: RightMissing) -> int:
+    """The database answers and a right is gone: said in words."""
+    from .station.page import catalogue_text
+
+    output.error(catalogue_text("ent_db_rights_refused",
+                                "The Enterprise database answers, but a rights check refused: {why}").replace("{why}", str(exc)))
+    return output.FAILED
+
+
 def cmd_rule_queue() -> int:
     from .rule_journal import RuleJournal
 
@@ -101,6 +111,8 @@ def cmd_rule_queue() -> int:
     except datastore_mode.DatastoreRefused as exc:
         from . import cli
         return cli._datastore_error(exc)
+    except RightMissing as exc:
+        return _right_missing(exc)
     except (OSError, ValueError, events.EventError):
         output.error("The rule queue could not be read.")
         return output.FAILED
@@ -120,23 +132,31 @@ def cmd_rule_queue() -> int:
 @contextlib.contextmanager
 def _hub_account():
     """Root takes the Hub service's ids for a module's audit: a local database takes it from the Hub's role only, and
-    peer authentication reads the effective ids when the connection is made. A remote database's login files are
+    peer authentication reads the effective ids when the connection is made. Its socket folder opens to the database's
+    group, which the Hub's units are given and its account is not a member of. A remote database's login files are
     root's alone, so root keeps its ids there."""
-    from .enterprise.store import conninfo
+    from .enterprise.store import cluster, conninfo
 
     if not hasattr(os, "geteuid") or os.geteuid() != 0 or conninfo.load_config().mode != "local":
         yield
         return
+    import grp
     import pwd
 
     account, uid, gid = pwd.getpwnam(hostlayout.HUB_USER), os.geteuid(), os.getegid()
+    groups = os.getgroups()     # root's, put back afterwards
+    theirs = set(os.getgrouplist(account.pw_name, account.pw_gid))
+    with contextlib.suppress(KeyError):
+        theirs.add(grp.getgrnam(cluster.DB_GROUP).gr_gid)
     try:
+        os.setgroups(sorted(theirs))
         os.setegid(account.pw_gid)
         os.seteuid(account.pw_uid)
         yield
     finally:
         os.seteuid(uid)
         os.setegid(gid)
+        os.setgroups(groups)
 
 
 def cmd_rule_discard(event_id: int, rule: str, yes: bool) -> int:
@@ -169,6 +189,8 @@ def cmd_rule_discard(event_id: int, rule: str, yes: bool) -> int:
         outcome = rule_execution.discard(journal, rule, event_id, second_process=True, as_account=_hub_account)
     except datastore_mode.DatastoreRefused as exc:
         return cli._datastore_error(exc)
+    except RightMissing as exc:
+        return _right_missing(exc)
     except (OSError, ValueError, events.EventError):
         output.error("The rule queue could not be read or changed.")
         return output.FAILED

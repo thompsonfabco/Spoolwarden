@@ -163,8 +163,10 @@ def repoint_printers(policy, *, out=print) -> None:
         _migration().refresh_printers_pending()
     except (OSError, ValueError):
         pass
-    if written:
-        out(f"{len(written)} printers now report to this Hub.")
+    # one whose Moonraker did not restart still runs with the old address: its line is below, it is not counted
+    running = len(written) - sum(takeover.MOONRAKER_NOT_RESTARTED in said for said in tell)
+    if running:
+        out(f"{running} printers now report to this Hub.")
     notes = []
     for item in hand:
         out(f"{item.name} was not set to report to this Hub: {WHY_NOT_SET.get(item.reason, WHY_NOT_SET['failed'])}.")
