@@ -264,6 +264,11 @@
         {
           "repo": "site",
           "file": "compatibility/index.html"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/workshop-operations.md",
+          "heading": "Webhook integrations"
         }
       ],
       "date": "2026-12-27"
@@ -665,16 +670,21 @@
       "scope": "iPhone and iPad.",
       "proof": [
         {
-          "file": "server/spoolwarden/web/__main__.py"
+          "file": "server/spoolwarden/web/auth.py",
+          "has": "\"home network only\""
+        },
+        {
+          "file": "server/spoolwarden/web/auth.py",
+          "has": "\"/authorize\", \"/login\", \"/intake\""
         },
         {
           "file": ".github/workflows/release.yml",
           "lacks": ".ipa"
         }
       ],
-      "result": "The release builds no iPhone app.",
+      "result": "The release builds no iPhone app; the web app answers the home network only.",
       "test_result": "not run for this row",
-      "limit": "Not confirmed on a physical iPhone. Away from home it needs web access set up.",
+      "limit": "It works on your home network only: away from home it shows a refusal, also with web access set up. Not confirmed on a physical iPhone.",
       "wording": [],
       "places": [
         {
@@ -704,13 +714,24 @@
       "scope": "Slicer presets built by the Hub.",
       "proof": [
         {
-          "file": "pc-sync/sw_sync/studio.py"
+          "file": "pc-sync/sw_sync/__main__.py",
+          "has": "run one sync now (the scheduled task runs this every 10 minutes)"
         },
         {
-          "file": "pc-sync/sw_sync/orca_opc.py"
+          "file": "pc-sync/sw_sync/installer.py",
+          "has": "build_dir / \"orca\""
         },
         {
-          "file": "pc-sync/sw_sync/superslicer.py"
+          "file": "pc-sync/sw_sync/__main__.py",
+          "has": "list additional slicer exports or stage a validated download"
+        },
+        {
+          "file": "pc-sync/sw_sync/sync_slicers.py",
+          "has": "native=superslicer.ADAPTER"
+        },
+        {
+          "file": "pc-sync/sw_sync/sync_slicers.py",
+          "has": "native=prusa.ADAPTER"
         }
       ],
       "result": "Each slicer has its part in the desktop client.",
@@ -754,10 +775,12 @@
       "scope": "Klipper printers.",
       "proof": [
         {
-          "file": "server/spoolwarden/bridge/klipper/moonraker.py"
+          "file": "server/spoolwarden/plugins/klipper/plugin.py",
+          "has": "Moonraker bridge: discovery, spool loads, usage log, camera"
         },
         {
-          "file": "server/spoolwarden/bridge/klipper/usage.py"
+          "file": "server/spoolwarden/bridge/klipper/moonraker.py",
+          "has": "class Moonraker:"
         }
       ],
       "result": "The Moonraker link is part of the Hub.",
@@ -779,6 +802,11 @@
           "repo": "hub",
           "file": "docs/known-gaps.md",
           "heading": "Software limitations"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Bambu Lab printers"
         }
       ],
       "date": "2026-12-27"
@@ -831,7 +859,12 @@
       "scope": "Bambu Lab printers and their AMS units.",
       "proof": [
         {
-          "file": "server/spoolwarden/bridge/bambu_hardware.xml"
+          "file": "server/spoolwarden/bridge/hardware.py",
+          "has": "BUNDLED = Path(__file__).with_name(\"bambu_hardware.xml\")"
+        },
+        {
+          "file": "server/spoolwarden/bridge/bambu_hardware.xml",
+          "has": "<models>"
         }
       ],
       "result": "The models are listed in the data file.",
@@ -868,7 +901,7 @@
       "until": "",
       "checked_for": "0.8.2",
       "state": "limited",
-      "sentence": "The Weigh Station needs a DYMO M10 USB scale and a PN532 tag reader.",
+      "sentence": "The Weigh Station needs a DYMO USB scale and a PN532 tag reader.",
       "platforms": [
         "Weigh Station"
       ],
@@ -881,11 +914,15 @@
         {
           "file": "server/spoolwarden/station/nfc.py",
           "has": "PN532"
+        },
+        {
+          "file": "server/spoolwarden/station/scale.py",
+          "has": "SCALE_VENDOR = \"00000922\""
         }
       ],
       "result": "The service reads these two devices.",
       "test_result": "not run for this row",
-      "limit": "The hardware is bought or built by you.",
+      "limit": "The DYMO M10 is the model named; the station also reads other DYMO USB postal scales it detects. The hardware is bought or built by you.",
       "wording": [],
       "places": [
         {
@@ -897,6 +934,11 @@
           "repo": "hub",
           "file": "docs/user-guide.md",
           "heading": "Weigh Station"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "What you need"
         }
       ],
       "date": "2026-12-27"
@@ -936,6 +978,11 @@
           "repo": "hub",
           "file": "docs/known-gaps.md",
           "heading": "Hardware and deployment"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Hardware"
         }
       ],
       "date": "2026-12-27"
@@ -1011,23 +1058,36 @@
       "until": "",
       "checked_for": "0.8.2",
       "state": "limited",
-      "sentence": "The Claude connector and access away from home are off until you set them up with an https address.",
+      "sentence": "Web access and remote access are off until you set them up; away from home only the Claude connector answers, not the web app.",
       "platforms": [
         "Web"
       ],
       "scope": "Web access and remote access.",
       "proof": [
         {
-          "file": "server/spoolwarden/web/mcp_tools.py"
+          "file": "server/spoolwarden/plugins/web/plugin.py",
+          "has": "opt_in=True"
+        },
+        {
+          "file": "server/spoolwarden/plugins/remote/plugin.py",
+          "has": "opt_in=True"
+        },
+        {
+          "file": "server/spoolwarden/web/auth.py",
+          "has": "\"/authorize\", \"/login\", \"/intake\""
+        },
+        {
+          "file": "server/spoolwarden/web/app.py",
+          "has": "return auth.lan_only("
         },
         {
           "file": "tools/make_release.sh",
           "has": "install/remote/"
         }
       ],
-      "result": "The connector and the remote setup are packed.",
+      "result": "Neither is in a Setup; the web app and the sign-in pages answer the home network only.",
       "test_result": "not run for this row",
-      "limit": "A public name needs your own domain and open ports 443 and 80.",
+      "limit": "Both need an https address. The connector's sign-in is approved from home. A public name needs your own domain and open ports 443 and 80.",
       "wording": [],
       "places": [
         {
@@ -1056,7 +1116,12 @@
       "scope": "The Label Reader's cloud engine.",
       "proof": [
         {
-          "file": "server/spoolwarden/plugins/ai_intake/plugin.py"
+          "file": "server/spoolwarden/plugins/ai_intake/plugin.py",
+          "has": "opt_in=True"
+        },
+        {
+          "file": "server/spoolwarden/plugins/ai_intake/plugin.py",
+          "has": "needs_text=\"an Anthropic API key\""
         }
       ],
       "result": "A separate Feature of the Hub.",
@@ -1078,6 +1143,16 @@
           "repo": "hub",
           "file": "README.md",
           "heading": "Features"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What it does"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/android-app.md",
+          "heading": "B. From label photos (needs the Label Reader)"
         }
       ],
       "date": "2026-12-27"
@@ -1122,6 +1197,16 @@
           "repo": "hub",
           "file": "services/vision/docs/api-contract.md",
           "heading": "Spoolwarden Vision HTTP API, v1"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What it does"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/android-app.md",
+          "heading": "B. From label photos (needs the Label Reader)"
         }
       ],
       "date": "2026-12-27"
@@ -1144,11 +1229,19 @@
         {
           "file": "server/spoolwarden/enterprise/store/cluster.py",
           "has": "\"postgresql-16\""
+        },
+        {
+          "file": "server/spoolwarden/plugins/enterprise/plugin.py",
+          "has": "\"postgresql-16\""
+        },
+        {
+          "file": "server/spoolwarden/enterprise/store/remote.py",
+          "has": "def render_remote_dropins"
         }
       ],
       "result": "The Feature is part of the Hub.",
       "test_result": "not run for this row",
-      "limit": "It adds a PostgreSQL database on the Hub computer.",
+      "limit": "It installs PostgreSQL 16, which Ubuntu 26.04 does not offer, so it cannot be switched on there. The database is on the Hub computer or on your organisation's own server.",
       "wording": [],
       "places": [
         {
@@ -1197,7 +1290,12 @@
       "scope": "The Print Management plugin.",
       "proof": [
         {
-          "file": "server/spoolwarden/plugins/print_management/gateway/listener.py"
+          "file": "server/spoolwarden/plugins/print_management/plugin.py",
+          "has": "depends=(\"server\", \"enterprise\"), opt_in=True"
+        },
+        {
+          "file": "server/spoolwarden/plugins/print_management/plugin.py",
+          "has": "Read-only Enterprise print management"
         }
       ],
       "result": "In the Hub; no run on a printer is claimed.",
@@ -1262,6 +1360,21 @@
           "repo": "hub",
           "file": "docs/security-settings.md",
           "heading": "Who can reach the Hub"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/user-guide.md",
+          "heading": "Notes on some commands"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "Install"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/enterprise.md",
+          "heading": "Hardening checklist"
         }
       ],
       "date": "2026-12-27"
@@ -1279,8 +1392,12 @@
       "scope": "The backup Feature.",
       "proof": [
         {
-          "file": "install/backup.sh",
-          "has": "KEEP=14"
+          "file": "server/spoolwarden/backup/retention.py",
+          "has": "get(\"keep_days\", 14)"
+        },
+        {
+          "file": "server/spoolwarden/plugins/backup/plugin.py",
+          "has": "Nightly backup"
         },
         {
           "file": "tools/make_release.sh",
@@ -1306,6 +1423,16 @@
           "repo": "hub",
           "file": "docs/workshop-operations.md",
           "heading": "Backups"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What it does"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Backups and updates"
         }
       ],
       "date": "2026-12-27"
@@ -1325,6 +1452,10 @@
         {
           "file": "server/spoolwarden/release.py",
           "has": "PUBKEY"
+        },
+        {
+          "file": "server/spoolwarden/plugins/updates/plugin.py",
+          "has": "opt_in=True"
         }
       ],
       "result": "A release is checked against the key before it is used.",
@@ -1346,6 +1477,16 @@
           "repo": "hub",
           "file": "docs/security-settings.md",
           "heading": "Always on"
+        },
+        {
+          "repo": "hub",
+          "file": "README.md",
+          "heading": "What it does"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/security-settings.md",
+          "heading": "Backups and updates"
         }
       ],
       "date": "2026-12-27"
@@ -1365,7 +1506,12 @@
       "scope": "Alerts.",
       "proof": [
         {
-          "file": "android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/AlertsService.kt"
+          "file": "android/app/src/main/java/com/thompsonfabco/spoolwarden/alerts/AlertsService.kt",
+          "has": "class AlertsService : Service()"
+        },
+        {
+          "file": "server/spoolwarden/config.py",
+          "has": "\"push\": False"
         }
       ],
       "result": "The Android app has its own alert service.",
@@ -1409,7 +1555,12 @@
       "scope": "Environment monitoring.",
       "proof": [
         {
-          "file": "server/spoolwarden/plugins/environment_monitoring/__init__.py"
+          "file": "server/spoolwarden/plugins/environment_monitoring/plugin.py",
+          "has": "Storage observations and manual drying history"
+        },
+        {
+          "file": "server/spoolwarden/plugins/environment_monitoring/plugin.py",
+          "has": "depends=(\"server\",), opt_in=True"
         }
       ],
       "result": "The Feature is part of the Hub.",
@@ -1426,6 +1577,11 @@
           "repo": "hub",
           "file": "docs/workshop-operations.md",
           "heading": "Storage environment"
+        },
+        {
+          "repo": "hub",
+          "file": "server/spoolwarden/plugins/environment_monitoring/README.md",
+          "heading": "Detector evidence"
         }
       ],
       "date": "2026-12-27"

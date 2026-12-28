@@ -23,6 +23,12 @@ NEEDED = ("id", "from", "until", "checked_for", "state", "sentence", "platforms"
           "test_result", "limit", "wording", "places", "date")  # the fields every row has
 PROOF_KEYS = {"file", "has", "lacks", "only_here"}  # what a proof may say
 PLACE_KEYS = {"repo", "file", "has", "lacks", "heading"}  # what a place may say
+REPOS = {"hub", "site"}  # the repositories a place may be in
+DOCUMENTS = ("*.md", "docs/*.md", "docs/architecture/*.md", "docs/diagrams/*.html", "release-notes/*.md",
+             "station/*.md", "station/panel/*.md", "services/vision/*.md", "services/vision/docs/*.md", "tokens/*.md",
+             "server/spoolwarden/cli/help_text.py", "**/README.md")  # guides, papers, release notes and command help
+NOT_DOCUMENTS = {"AGENTS.md", "CLAUDE.md"}  # instructions for helpers, not guides
+NOT_SEARCHED = {"tests", "node_modules", "build", "dist", "venv"}  # folders, as are the hidden ones
 
 
 def version(text: str) -> tuple[int, int, int]:
@@ -56,6 +62,10 @@ def shape(data: dict) -> list[str]:
         for kind, keys in (("proof", PROOF_KEYS), ("places", PLACE_KEYS)):
             wrong += [f"{name}: {kind} entry without a file or with an unknown key: {entry}" for entry in row[kind]
                       if "file" not in entry or set(entry) - keys]
+            wrong += [f"{name}: an empty text in {kind}: {entry}" for entry in row[kind]
+                      if any(value == "" for value in entry.values())]
+        wrong += [f"{name}: a place in an unknown repository: {entry}" for entry in row["places"]
+                  if entry.get("repo") not in REPOS]
         wrong += [f"{name}: the place {entry['file']} names no heading and no text" for entry in row["places"]
                   if entry.get("repo") == "hub" and not {"heading", "has", "lacks"} & set(entry)]
         if row["state"] not in data["states"]:
@@ -145,11 +155,34 @@ def places(rows: list[dict], root: Path = ROOT) -> list[str]:
     return wrong
 
 
-def unlisted(data: dict, documents: list[str]) -> list[str]:
+def documents(root: Path = ROOT) -> list[str]:
+    """The documents of the repository that must have a row or a reason for having none."""
+    found = set()
+    for pattern in DOCUMENTS:
+        for path in root.glob(pattern):
+            parts = path.relative_to(root).parts
+            if path.name not in NOT_DOCUMENTS and not any(p.startswith(".") or p in NOT_SEARCHED for p in parts[:-1]):
+                found.add("/".join(parts))
+    return sorted(found)
+
+
+def unlisted(data: dict, found: list[str]) -> list[str]:
     """The documents that are neither the place of a row nor listed as making no claim."""
     placed = {p["file"] for row in data["claims"] for p in row["places"] if p["repo"] == "hub"}
-    return [name for name in documents if name not in placed
+    return [name for name in found if name not in placed
             and not any(fnmatchcase(name, entry["file"]) for entry in data["no_claim"])]
+
+
+def coverage(data: dict, found: list[str]) -> list[str]:
+    """What is wrong between the documents, the places and `no_claim`."""
+    placed = {p["file"] for row in data["claims"] for p in row["places"] if p["repo"] == "hub"}
+    wrong = [f"{name}: no row names it and no_claim does not list it" for name in unlisted(data, found)]
+    for entry in data["no_claim"]:
+        matched = [name for name in found if fnmatchcase(name, entry["file"])]
+        if not matched:
+            wrong.append(f"no_claim {entry['file']}: no such document")
+        wrong += [f"{name}: a row's place and listed in no_claim" for name in matched if name in placed]
+    return wrong
 
 
 def check(data: dict, release: str, ref: str | None = None, require_history: bool = False,
@@ -207,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         print("to be read: " + (", ".join(read) or "none"))
         return 0
     wrong, skipped = check(data, args.release, args.ref, args.require_history)
+    if not shape(data):  # the guides of the files here: the release job has the tag checked out
+        wrong += places(rows_for(data, args.release), ROOT) + coverage(data, documents(ROOT))
     for line in skipped:
         print("SKIPPED " + line)
     for line in wrong:
