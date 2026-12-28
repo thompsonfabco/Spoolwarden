@@ -67,7 +67,7 @@ export function environmentSensors(request = api, workshop = false) {
   function render(data, selected) {
     const latest = new Map(data.bindings.map(row => [row.device, row]));
     const choices = new Map(data.stations.map(s => [s.id, s.name || s.id]));
-    for (const id of latest.keys()) if (!choices.has(id)) choices.set(id, id);
+    for (const id of latest.keys()) if (!choices.has(id)) choices.set(id, t("env_station_unpaired", { id }));
     if (!choices.size) { body.replaceChildren(h("p", {}, t("env_no_station"))); return; }
     const pick = field({ label: t("env_station"), type: "select", value: selected || "",
       options: [{ value: "", label: t("env_select_station") }, ...[...choices].map(([value, label]) => ({ value, label }))] });

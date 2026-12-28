@@ -318,7 +318,8 @@ def test_damaged_receipt_is_set_aside(world, damage):
     assert code == 1 and "damaged" in out
     assert world.recover()[1].startswith("damaged: ")
     assert world.ledger.read_bytes() == damage and not world.aside()
-    assert world.recover(apply=True)[0] == 0
+    code, out = world.recover(apply=True)
+    assert code == 0 and "conflict and updates it no more until you delete it" in out
     assert [p.read_bytes() for p in world.aside()] == [damage]
     assert world.install()[0] == 1  # the presets that are there count as the user's
     assert _tree(world.live) == world.files

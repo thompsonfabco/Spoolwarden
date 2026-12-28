@@ -495,6 +495,8 @@
     <string name="env_sensor_title">Sensor observations and calibration</string>
     <string name="env_no_station">No paired station is available.</string>
     <string name="env_station">Paired station</string>
+    <!-- 1=id -->
+    <string name="env_station_unpaired">Unpaired station %1$s</string>
     <string name="env_select_station">Choose a station</string>
     <!-- 1=revision 2=location 3=date 4=degrees 5=humidity 6=reference -->
     <string name="env_cal_history">Revision %1$s · %2$s · calibrated %3$s · offsets %4$s °C and %5$s %%RH · %6$s</string>

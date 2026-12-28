@@ -453,6 +453,7 @@
   "env_sensor_title": "Sensor observations and calibration",
   "env_no_station": "No paired station is available.",
   "env_station": "Paired station",
+  "env_station_unpaired": "Unpaired station {id}",
   "env_select_station": "Choose a station",
   "env_cal_history": "Revision {revision} · {location} · calibrated {date} · offsets {degrees} °C and {humidity} %RH · {reference}",
   "env_obs_summary": "Latest {count} retained observations · received {from} to {to}",
