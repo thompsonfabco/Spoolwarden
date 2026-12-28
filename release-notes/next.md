@@ -80,6 +80,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 
 - A restore is refused when a folder it replaces is a disk or bind mount of its own, or has one inside it (the Hub's data on a second disk, for example). The refusal names the steps that work.
 - Filament use that Moonraker could not yet hand over while the Hub was away is kept in Moonraker's memory only. If Moonraker restarts before the Hub is back, it is lost: correct the spool's weight by hand.
+- A Klipper printer that is registered by name, shares its address with a tag reader and is switched off during the update has its usage reports refused afterwards. Switch the printer on and run `sudo spoolwarden features apply` once; Checks names the printer and this command.
 
 ## Going back
 

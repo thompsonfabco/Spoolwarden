@@ -151,7 +151,7 @@
       "id": "prusa",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "experimental",
       "sentence": "Prusa CORE One L support is experimental and not confirmed on a printer.",
       "platforms": [
@@ -273,7 +273,7 @@
       "id": "print-management-webhooks",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "built-not-qualified",
       "sentence": "Print Management webhooks are built, but nothing is sent.",
       "platforms": [
@@ -402,7 +402,7 @@
       "id": "slicer-sync-platforms",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "Slicer Sync is released for Windows and Linux.",
       "platforms": [
@@ -495,7 +495,7 @@
       "id": "bambu-tested",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Automatic Bambu slot mapping has been physically validated on the H2D, X2D and P2S.",
       "platforms": [
@@ -617,7 +617,7 @@
       "id": "android-app",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "The Android app needs Android 10 or newer.",
       "platforms": [
@@ -657,7 +657,7 @@
       "id": "iphone-web-app",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "There is no iPhone app; an iPhone uses the web app in its browser.",
       "platforms": [
@@ -700,7 +700,7 @@
       "id": "slicers",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Slicer Sync installs presets for Bambu Studio and Orca Slicer; PrusaSlicer and SuperSlicer presets are installed by a command you run.",
       "platforms": [
@@ -762,7 +762,7 @@
       "id": "klipper",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Klipper printers work through Moonraker.",
       "platforms": [
@@ -811,7 +811,7 @@
       "id": "klipper-pack",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "The printer pack for Klipper printers is a release download; the Hub works without it.",
       "platforms": [
@@ -846,7 +846,7 @@
       "id": "bambu-models",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "Every Bambu Lab model in the printer data file is supported.",
       "platforms": [
@@ -895,7 +895,7 @@
       "id": "weigh-station",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "The Weigh Station needs a DYMO USB scale and a PN532 tag reader.",
       "platforms": [
@@ -943,7 +943,7 @@
       "id": "weigh-panel-wifi",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "experimental",
       "sentence": "The Weigh Station panel can use Wi-Fi; this is not confirmed on a real panel.",
       "platforms": [
@@ -987,7 +987,7 @@
       "id": "tag-reader",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "A Tag Reader is a small ESP32-C3 box that loads a spool into a printer slot by its NFC tag.",
       "platforms": [
@@ -1022,7 +1022,7 @@
       "id": "home-assistant",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "The Hub pairs with a Home Assistant integration, read-only unless control is added.",
       "platforms": [
@@ -1052,7 +1052,7 @@
       "id": "web-remote",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Web access and remote access are off until you set them up; away from home only the Claude connector answers, not the web app.",
       "platforms": [
@@ -1103,7 +1103,7 @@
       "id": "label-reader-cloud",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "Cloud label reading is off until you turn it on and needs your own Anthropic API key.",
       "platforms": [
@@ -1157,7 +1157,7 @@
       "id": "label-reader-local",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Label reading on your own computer needs a separate reader program, downloaded from its own release.",
       "platforms": [
@@ -1277,7 +1277,7 @@
       "id": "print-management",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Print Management needs Enterprise, and what it can do depends on the printer.",
       "platforms": [
@@ -1321,9 +1321,9 @@
       "id": "compatible-api",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
-      "sentence": "Port 7912 speaks part of the Spoolman API, without sign-in, to registered printers and listed clients only.",
+      "sentence": "Port 7912 speaks part of the Spoolman API, without sign-in, to registered printers, tag readers and listed clients only.",
       "platforms": [
         "Hub"
       ],
@@ -1339,7 +1339,7 @@
       ],
       "result": "The listener is part of the Hub.",
       "test_result": "not run for this row",
-      "limit": "Only part of the Spoolman API.",
+      "limit": "Only part of the Spoolman API. From 0.9.0 a tag reader admitted by its address only reads and looks up tags, unless you turn that off.",
       "wording": [],
       "places": [
         {
@@ -1379,7 +1379,7 @@
       "id": "backups",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "The Hub backs up every night and keeps 14 days unless you change it.",
       "platforms": [
@@ -1437,7 +1437,7 @@
       "id": "updates",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "Updates come from signed releases; installing them automatically is off until you turn it on.",
       "platforms": [
@@ -1491,7 +1491,7 @@
       "id": "alerts",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "The Hub page and the apps show alerts; with the app closed, a phone is told only when its notifications are set up.",
       "platforms": [
@@ -1542,7 +1542,7 @@
       "id": "environment",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "Storage observations and drying history are an optional Feature.",
       "platforms": [
@@ -1586,7 +1586,7 @@
       "id": "licence",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "Spoolwarden is free software under the GPL-3.0, for home and business use.",
       "platforms": [
@@ -1628,7 +1628,7 @@
       "id": "import-ways",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "limited",
       "sentence": "Another inventory comes in by restoring a whole Hub, by importing a CSV list, or with two snapshot tools from the source.",
       "platforms": [
@@ -1676,7 +1676,7 @@
     {
       "id": "orca-spool-sync",
       "from": "0.8.2",
-      "until": "",
+      "until": "0.8.2",
       "checked_for": "0.8.2",
       "state": "limited",
       "sentence": "The Spool Sync plugin for OrcaSlicer is in the source, not a release download.",
@@ -1716,10 +1716,52 @@
       "date": "2026-12-27"
     },
     {
+      "id": "orca-spool-sync",
+      "from": "0.9.0",
+      "until": "",
+      "checked_for": "0.9.0",
+      "state": "limited",
+      "sentence": "The Spool Sync plugin for OrcaSlicer is in the source, not a release download.",
+      "platforms": [
+        "Windows"
+      ],
+      "scope": "The OrcaSlicer plugin for Klipper printers.",
+      "proof": [
+        {
+          "file": "integrations/orca-spool-sync/spool_sync.py"
+        },
+        {
+          "file": "tools/make_release.sh",
+          "lacks": "orca-spool-sync"
+        },
+        {
+          "file": ".github/workflows/release.yml",
+          "lacks": "orca-spool-sync"
+        }
+      ],
+      "result": "Copied by hand from the source.",
+      "test_result": "not run for this row",
+      "limit": "It needs OrcaSlicer 2.5.4 or newer.",
+      "wording": [],
+      "places": [
+        {
+          "repo": "hub",
+          "file": "integrations/orca-spool-sync/README.md",
+          "heading": "Spool Sync (OrcaSlicer plugin)"
+        },
+        {
+          "repo": "hub",
+          "file": "docs/klipper.md",
+          "heading": "Slicer presets"
+        }
+      ],
+      "date": "2026-12-27"
+    },
+    {
       "id": "orca-agent",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "built-not-qualified",
       "sentence": "The OrcaSlicer printer agent is in the source only and is not part of a release.",
       "platforms": [
@@ -1753,7 +1795,7 @@
       "id": "filament-catalog",
       "from": "0.8.2",
       "until": "",
-      "checked_for": "0.8.2",
+      "checked_for": "0.9.0",
       "state": "released",
       "sentence": "The Filament Catalog is downloaded only when you ask for it or turn on its daily check.",
       "platforms": [
