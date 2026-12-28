@@ -789,6 +789,8 @@ def spoolman_report(server_config: dict, kit_url: str | None, printer_host: str)
     if not kit_url:
         return {"server": address, "match": None, "warning": None}
     match = compare_spoolman(server, kit_url, printer_host)
+    if match == "different" and _own_listener(server, kit_url, printer_host):
+        match = "same"
     if address is None:     # a fixed sentence: the unreadable URL itself may hold a password
         warning = "Moonraker's [spoolman] server address cannot be read; usage may not reach this Spoolman"
     elif match == "same":
@@ -801,6 +803,14 @@ def spoolman_report(server_config: dict, kit_url: str | None, printer_host: str)
     else:
         warning = f"usage goes to another Spoolman: {address}"
     return {"server": address, "match": match, "warning": warning}
+
+
+def _own_listener(server: str, kit_url: str, printer_host: str) -> bool:
+    """Is `server` the built-in inventory's own listener on this machine? It is never "another" one."""
+    from ...inventory_backends import NATIVE_URL
+    from ...moonraker_takeover import URL
+
+    return kit_url in (NATIVE_URL, URL) and compare_spoolman(server, URL, printer_host) == "same"
 
 
 def spoolman_warning(server_config: dict | None, kit_url: str | None, printer_host: str) -> str | None:

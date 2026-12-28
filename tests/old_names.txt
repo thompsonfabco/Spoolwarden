@@ -383,7 +383,8 @@ COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N4 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N6 | server/spoolwarden/bridge/klipper/ | 30
-COUNT | N7 | server/spoolwarden/bridge/klipper/ | 78
+# +5: the usage warning is worked out again after a switched listener (the field and Moonraker section keep their names)
+COUNT | N7 | server/spoolwarden/bridge/klipper/ | 83
 COUNT | N7 | server/spoolwarden/cli/ | 68
 COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
 COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
@@ -418,7 +419,8 @@ COUNT | N6 | server/tests/ | 297
 # keys and wire codes (spoolman_url, spoolman_unreachable) and use product and fixture names that still carry the word
 # +1: the route Moonraker itself calls, for a reused number (test_reused_usage.py)
 # +1: the caught-up job test patches the usage report's Spoolman call (test_klipper_usage.py)
-COUNT | N7 | server/tests/ | 1973
+# +12: tests of the same warning (Moonraker [spoolman] addresses on port 7912)
+COUNT | N7 | server/tests/ | 1985
 COUNT | N7 | server/tests/at02/compat_cases.py | 0
 COUNT | N7 | server/tests/at02/mode_cases.py | 0
 COUNT | N7 | server/tests/test_datastore_deferred.py | 0

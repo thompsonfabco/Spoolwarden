@@ -3127,3 +3127,18 @@ def test_a_printers_page_shows_temperatures_and_slots_from_a_real_hub_answer(ser
     page = _page_drive(f"{served_printers}#printers/{SERIAL}", tmp_path, PRINTER_PAGE, 1280)
     assert page["slots"] > 0
     assert page["temps"].count("Nozzle") == 2 and "Bed" in page["temps"] and "undefined" not in page["temps"]
+
+
+class SensorEmptyKit(PrintersKit):
+    """PrintersKit with a spool set on A1 whose filament sensor reads empty."""
+
+    def __init__(self):
+        super().__init__()
+        self.status["ams"][0]["slots"][0].update(present=None, sensor_empty=True)
+
+
+@pytest.mark.parametrize("served_printers", [SensorEmptyKit], indirect=True)
+def test_a_slot_whose_sensor_reads_empty_still_shows_its_spool(served_printers, tmp_path):
+    script = PRINTER_PAGE.replace("return {", 'return { first: document.querySelector(".pslot").innerText, ')
+    first = _page_drive(f"{served_printers}#printers/{SERIAL}", tmp_path, script, 1280)["first"]
+    assert "PolyTerra PLA Charcoal Black" in first and "612" in first and "Sensor reads empty" in first

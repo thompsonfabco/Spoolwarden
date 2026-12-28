@@ -13,7 +13,7 @@ function slotRowNode(ctx, sl, up) {
   if (!up) { disabled(load, t("slot_load_disabled")); if (unload) disabled(unload, t("slot_load_disabled")); }
   const waiting = sl.pending && sl.pending.text ? String(sl.pending.text) : "";
   const detail = waiting ? waiting : sl.present === false ? t("common_empty") : sl.reading ? t("common_reading")
-    : [hex, gr != null ? t("spool_left_grams", { grams: gr }) : ""].filter(Boolean).join(" · ");
+    : [hex, gr != null ? t("spool_left_grams", { grams: gr }) : "", sl.sensor_empty ? t("slot_sensor_empty") : ""].filter(Boolean).join(" · ");
   return h("li", { class: "slot-strip__row pslot", "data-state": sl.active ? "active" : undefined },
     h("span", { class: "mono pslot__label" }, sl.label), SW.swatch(hex, { empty: sl.present === false }),
     h("div", { class: "pslot__text" }, h("span", { class: "pslot__name" }, sl.present === false ? t("common_empty") : slotName(sl)),
@@ -94,7 +94,7 @@ export function openLoad(ctx, sl, opener) {
 
   function pickTarget() {
     const entries = [...(autoOk() ? [{ value: "auto", label: t("auto_option") }] : []), ...slotsOf().map((x) => ({
-      value: x.label, label: [x.label, x.spool ? spoolTitle(x.spool) : x.type || t(x.present === false ? "common_empty" : x.present === true || x.color_hex ? "printer_slot_unknown" : "slot_unknown")].join(" · "),
+      value: x.label, label: [x.label, x.spool ? spoolTitle(x.spool) : x.type || t(x.present === false ? "common_empty" : x.present === true || x.color_hex ? "printer_slot_unknown" : "slot_unknown"), x.sensor_empty ? t("slot_sensor_empty") : ""].filter(Boolean).join(" · "),
     }))];
     if (!entries.length) { where.hidden = true; return; }
     if (!entries.some((e) => e.value === target)) target = entries[0].value;

@@ -94,7 +94,8 @@ def _slot_rows(units: list) -> list[list]:
                 rows.append([s.get("label", ""), "empty", "", ""])
                 continue
             weight = spool.get("remaining_weight")
-            rows.append([s.get("label", ""), filament or "unknown", "#" + s["color_hex"].upper() if s.get("color_hex") else "", f"{round(weight)} g" if isinstance(weight, (int, float)) else ""])
+            what = (filament or "unknown") + (" (sensor reads empty)" if s.get("sensor_empty") else "")
+            rows.append([s.get("label", ""), what, "#" + s["color_hex"].upper() if s.get("color_hex") else "", f"{round(weight)} g" if isinstance(weight, (int, float)) else ""])
     return rows
 
 

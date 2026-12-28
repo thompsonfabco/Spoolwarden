@@ -201,7 +201,7 @@ export function createSlotActions(c) {
         const what = waiting && !sp && !sl.type ? null : sl.present === false ? plE("span", "muted", t("common_empty")) : [sp ? spoolName(sp) : sl.type || t(sl.present == null && !hex ? "slot_unknown" : "printer_slot_unknown"), " ", plE("span", "mono muted", hex)];
         return hx("li", { class: "slot-strip__row plive__slot", data: { state: waiting ? "waiting" : sl.active ? "active" : null, slot: sl.label } },
           plE("span", "slot-strip__label mono", sl.label), SW.swatch(hex, { empty: sl.present === false && !waiting }),
-          plE("span", "slot-strip__name plive__what", what, waiting ? plE("span", "plive__waiting", t("slot_waiting"), waiting.spool_id != null ? [" ", plE("span", "mono", "#" + waiting.spool_id)] : "") : null),
+          plE("span", "slot-strip__name plive__what", what, sl.sensor_empty ? plE("span", "muted", " · " + t("slot_sensor_empty")) : null, waiting ? plE("span", "plive__waiting", t("slot_waiting"), waiting.spool_id != null ? [" ", plE("span", "mono", "#" + waiting.spool_id)] : "") : null),
           plE("span", "slot-strip__level", grams != null ? plE("span", "mono", t("printer_slot_left", { left: grams })) : null),
           plE("span", "slot-strip__use", sl.active ? t("slot_in_use") : ""), plE("span", "actions plive__actions", load, unload, clear), lineOf(sl.label));
       })));
@@ -259,7 +259,7 @@ export function createSlotActions(c) {
       if (canAuto()) rows_.push(hx("button", { class: "btn plive__pick", type: "button", "aria-pressed": "false", data: { slot: "auto" }, on: { click: () => selectTarget("auto", true) } }, plE("span", "", t("live_auto_option")), " ", plE("span", "muted", t("live_auto_hint"))));
       for (const sl of slots) {
         const sp = sl.spool, what = sp ? spoolName(sp) : sl.pending ? t("slot_waiting") : sl.present === false ? t("common_empty") : (sl.type || t(sl.present == null && !plhexOf(sl) ? "slot_unknown" : "printer_slot_unknown"));
-        rows_.push(hx("button", { class: "btn plive__pick", type: "button", "aria-pressed": "false", data: { slot: sl.label }, on: { click: () => selectTarget(sl.label, true) } }, plE("span", "mono", sl.label), " ", what, sl.active ? " · " + t("slot_in_use") : null));
+        rows_.push(hx("button", { class: "btn plive__pick", type: "button", "aria-pressed": "false", data: { slot: sl.label }, on: { click: () => selectTarget(sl.label, true) } }, plE("span", "mono", sl.label), " ", what, sl.sensor_empty ? " · " + t("slot_sensor_empty") : null, sl.active ? " · " + t("slot_in_use") : null));
       }
       slotList.replaceChildren(...rows_);
       if (!canAuto() && !slots.length) { SW.result(errLine, "bad", t("spool_load_no_slots")); return null; }

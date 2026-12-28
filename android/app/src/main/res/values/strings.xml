@@ -1197,6 +1197,7 @@
     <!-- 1=loaded 2=total 3=unknown -->
     <string name="slot_count_unknown">%1$s of %2$s loaded, %3$s not known</string>
     <string name="slot_in_use">In use</string>
+    <string name="slot_sensor_empty">Sensor reads empty</string>
     <!-- 1=name -->
     <string name="slot_list_label">AMS slots of %1$s</string>
     <string name="slot_load_disabled">Available when the printer is connected.</string>

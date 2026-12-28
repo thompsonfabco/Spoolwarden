@@ -96,6 +96,7 @@ class _Conn:
         self.detected: detect.Detected | None = None
         self.webcams: list[dict] = []
         self.spoolman_warning: str | None = None
+        self.warning_from: tuple = (None, None)    # (Moonraker's config, the Hub's address) the warning is worked out from
         self.spoolman_connected: bool | None = None    # Moonraker's own word; kept current by its notification
         self.nozzle: float | None = None         # [extruder] nozzle_diameter from Klipper's config
         self.lane_last: dict = {}                # lane_data values the kit last wrote (only changes are sent)
@@ -166,9 +167,10 @@ class _Conn:
         adapter = adapters.get(system.adapter) if system else adapters.get("single")
         lane_db = c.db_get("lane_data") if system and system.adapter == "lanedata" else None
         try:
-            warn = kusage.spoolman_warning(c.server_config(), self.fam.reporting_url(), self.p.host)
+            basis = (c.server_config(), self.fam.reporting_url())
         except MoonrakerError:
-            warn = None
+            basis = (None, None)
+        warn = kusage.spoolman_warning(*basis, self.p.host)
         connected = kusage.spoolman_connected(c, self.spoolman_connected)
         try:
             ext = ((c.query({"configfile": ["settings"]}).get("configfile") or {}).get("settings") or {}).get("extruder")
@@ -185,7 +187,7 @@ class _Conn:
             self.objects, self.detected, self.webcams, self.spool_id, self.lane_db = objs, d, cams, spool, lane_db
             for gone in [o for o in self.status if o.startswith(("gcode_macro ", *SENSORS)) and o not in objs]:
                 del self.status[gone]     # a macro (a pack rolled back) or a sensor this Klipper no longer has
-            self.spoolman_warning, self.spoolman_connected = warn, connected
+            self.spoolman_warning, self.spoolman_connected, self.warning_from = warn, connected, basis
             self.nozzle = nozzle
         # set before the websocket starts: a Klipper event arriving on it afterwards must win over this
         self._set("connected" if d.model_key != "generic" else "unknown_model")
@@ -691,6 +693,17 @@ class KlipperFamily(LoadsMixin):
                 "percent": _percent(st), "message": clean_text(ps.get("message") or ""), "sensors": sensors,
                 "slot": active}
 
+    def _spoolman_warning(self, c) -> str | None:
+        """The warning of `c`, worked out again when the listener was switched since Moonraker was asked."""
+        url = self.reporting_url()
+        with c.lock:
+            (configuration, at), warning = c.warning_from, c.spoolman_warning
+        if configuration is not None and url != at:
+            warning = kusage.spoolman_warning(configuration, url, c.p.host)
+            with c.lock:
+                c.spoolman_warning, c.warning_from = warning, (configuration, url)
+        return warning
+
     def reporting_url(self, url=None):
         if url is None:
             url = getattr(self.sm, "base_url", None)
@@ -801,6 +814,7 @@ class KlipperFamily(LoadsMixin):
             log.exception("klipper %s: cannot read slots", pid)
             units = []
         by_id = {s.get("id"): s for s in self._spool_list()}
+        single = bool(units) and self.model(pid)[2].name == "single"
         ams = []
         for u in units:
             ams.append({"unit": u.unit, "label": u.label, "kind": u.kind, "type_name": u.kind.title(),
@@ -811,6 +825,10 @@ class KlipperFamily(LoadsMixin):
                              "spool": _spool_view(by_id[s.spool_id]) if s.spool_id in by_id else None,
                              "spool_id": s.spool_id}
                             for i, s in enumerate(u.slots)]})
+            if single:    # a sensor that reads empty must not hide the active spool: 0.8.2 said null here
+                for slot in ams[-1]["slots"]:
+                    if slot["present"] is False and slot["spool_id"] is not None:
+                        slot.update(present=None, sensor_empty=True)
         ps = st.get("print_stats") or {}
         info = ps.get("info") or {}
         notes = [message] if state == "klippy_not_ready" and message else []
@@ -828,7 +846,7 @@ class KlipperFamily(LoadsMixin):
             "updated": int(updated) if updated else None, "family": "klipper", "state": state,
         }
         with c.lock:
-            out["spoolman_warning"] = kusage.with_connection(c.spoolman_warning, c.spoolman_connected)
+            out["spoolman_warning"] = kusage.with_connection(self._spoolman_warning(c), c.spoolman_connected)
         asked = self.reused_notes(pid)
         if asked:
             out["notes"] = notes + asked        # the web app and the setup page show the notes

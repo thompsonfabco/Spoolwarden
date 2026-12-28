@@ -516,3 +516,29 @@ def test_a_new_entry_with_a_weight_writes_usage_recorded_once(tmp_path):
         assert len(store.read()["events"]) == 1
     finally:
         event_sink.set_sink(None)
+
+
+@pytest.mark.parametrize("server, warning", [
+    ("http://192.0.2.10:7912", None),                                       # this machine's listener
+    ("http://192.0.2.30:7912", "usage goes to another Spoolman: 192.0.2.30:7912"),
+    ("http://127.0.0.1:7912", "usage goes to the printer's own 127.0.0.1:7912, not this kit's Spoolman"),
+])
+def test_the_hubs_own_listener_is_never_another_spoolman(monkeypatch, server, warning):
+    monkeypatch.setattr(kusage, "_local_addrs", lambda: {"127.0.0.1", "::1", "192.0.2.10"})
+    monkeypatch.setattr(kusage, "_resolve", lambda host: {host})
+    for kit_url in ("http://127.0.0.1:7913", "http://127.0.0.1:7912"):     # the built-in inventory, listener off and on
+        assert kusage.spoolman_warning({"spoolman": {"server": server}}, kit_url, "192.0.2.50") == warning
+
+
+def test_the_warning_follows_a_switched_listener_without_a_reconnect(moonraker, spoolman_url, monkeypatch):
+    moonraker.server_config = {"spoolman": {"server": "http://192.0.2.30:7912"}}
+    pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
+    fam.start()
+    try:
+        fam.wait_settled(pid, 8)
+        assert "another Spoolman" in fam.status(pid)["spoolman_warning"]
+        monkeypatch.setattr(fam, "reporting_url", lambda url=None: "http://192.0.2.30:7912")    # switched on
+        assert fam.status(pid)["spoolman_warning"] is None
+    finally:
+        fam.stop()

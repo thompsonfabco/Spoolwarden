@@ -15,6 +15,7 @@ import com.thompsonfabco.spoolwarden.ui.printers.components.SlotsPanel
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -72,5 +73,20 @@ class SlotSensorTest {
         }
         rule.onNodeWithText("Unload").assertExists()
         rule.onNodeWithText("Clear slot").assertExists()
+    }
+
+    private fun answer(json: String) = Json { ignoreUnknownKeys = true }.decodeFromString<AmsSlot>(json) // the Hub's words for a slot
+    private val seenEmpty = """{"slot":0,"label":"T0","present":null,"sensor_empty":true,"spool":{"id":7,"name":"Blue PLA","remaining_weight":612}}""" // spool set, sensor empty
+
+    @Test fun aSpoolWhoseSensorReadsEmptyShowsItsNameGramsAndTheSensor() {
+        rows(answer(seenEmpty), "Sensor reads empty")
+        rule.onNodeWithText("Blue PLA", substring = true).assertExists()
+        rule.onNodeWithText("612", substring = true).assertExists()
+    }
+
+    @Test fun aHubWithoutTheFieldSaysNothingAboutTheSensor() {
+        val old = answer(seenEmpty.replace("\"sensor_empty\":true,", ""))
+        rows(old, "612 g left")
+        rule.onNodeWithText("Sensor reads empty").assertDoesNotExist()
     }
 }

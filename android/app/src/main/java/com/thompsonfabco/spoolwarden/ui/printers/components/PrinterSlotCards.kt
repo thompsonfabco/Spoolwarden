@@ -108,12 +108,21 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(headline, style = MaterialTheme.typography.bodyLarge)
             if (left != null) Text(left, color = colors.muted, style = SpoolwardenTheme.type.dataSmall)
+            if (slot.sensorEmpty) SensorEmpty()
         }
         if (slot.active) {
             Text(stringResource(R.string.slot_in_use), color = colors.accentText, style = MaterialTheme.typography.labelMedium)
         }
         SwIcon(R.drawable.sw_ic_chevron, null, tint = colors.muted)
     }
+}
+
+@Composable
+private fun SensorEmpty() {
+    Text(
+        stringResource(R.string.slot_sensor_empty),
+        color = SpoolwardenTheme.colors.muted, style = SpoolwardenTheme.type.dataSmall,
+    )
 }
 
 /** What a tap on a slot offers (05-android-app 9.5): its spool, or to load one. */
@@ -169,6 +178,7 @@ private fun SlotSheetSpoolBody(
                     color = SpoolwardenTheme.colors.muted, style = SpoolwardenTheme.type.dataSmall,
                 )
             }
+            if (slot.sensorEmpty) SensorEmpty()
         }
     }
     SwButton(stringResource(R.string.printer_slot_open_spool), { onOpenSpool(spool) }, Modifier.fillMaxWidth(), kind = SwButtonKind.Main)
@@ -201,6 +211,7 @@ private fun SlotSheetEmptyBody(
         else stringResource(R.string.printer_slot_unlinked, slot.type),
         style = MaterialTheme.typography.bodyMedium,
     )
+    if (slot.sensorEmpty) SensorEmpty()    // a spool the inventory does not know
     SwButton(stringResource(R.string.printer_slot_load), onLoad, Modifier.fillMaxWidth(), kind = SwButtonKind.Main, enabled = connected)
     if (!connected) Reason(R.string.slot_load_disabled)
     ClearButton(onClear, state, slot)
