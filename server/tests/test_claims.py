@@ -15,10 +15,6 @@ _SPEC = importlib.util.spec_from_file_location("sw_claims_tool", ROOT / "tools" 
 claims = importlib.util.module_from_spec(_SPEC)  # the tool, loaded from its file
 _SPEC.loader.exec_module(claims)
 DATA = json.loads(claims.CLAIMS.read_text(encoding="utf-8"))  # the list as committed
-DOCUMENTS = ("*.md", "docs/*.md", "docs/architecture/*.md", "docs/diagrams/*.html", "release-notes/*.md",
-             "pc-sync/README.md", "reader/README.md", "printer-pack/README.md", "station/*.md", "station/panel/*.md",
-             "integrations/*/README.md", "clients/*/README.md", "services/vision/*.md", "services/vision/docs/*.md",
-             "tokens/*.md", "server/spoolwarden/cli/help_text.py")  # guides, papers, release notes and command help
 RELEASES = sorted({row["checked_for"] for row in DATA["claims"]}, key=claims.version)  # releases rows were read for
 
 
@@ -45,11 +41,38 @@ def test_the_hubs_own_places_say_what_the_rows_say():
 
 
 def test_every_document_has_a_row_or_is_listed_as_no_claim():
-    found = sorted({p.relative_to(ROOT).as_posix() for pattern in DOCUMENTS for p in ROOT.glob(pattern)})
-    found = [name for name in found if name not in ("AGENTS.md", "CLAUDE.md")]  # instructions for helpers, not guides
+    found = claims.documents(ROOT)
     assert "docs/user-guide.md" in found
-    assert claims.unlisted(DATA, found) == []
-    assert claims.unlisted(DATA, ["docs/a-new-guide.md"]) == ["docs/a-new-guide.md"]
+    assert claims.coverage(DATA, found) == []
+
+
+@pytest.mark.parametrize("extra, said", [("a-new-folder/README.md", "no row names it"),
+                                         ("docs/a-new-guide.md", "no row names it")])
+def test_a_new_document_is_named(tmp_path, extra, said):
+    (tmp_path / extra).parent.mkdir(parents=True)
+    (tmp_path / extra).write_text("# New\n", encoding="utf-8")
+    assert any(line.startswith(extra) and said in line for line in claims.coverage(DATA, claims.documents(tmp_path)))
+
+
+@pytest.mark.parametrize("entry, said", [("docs/no-such-record.md", "no such document"),
+                                         ("docs/user-guide.md", "a row's place and listed in no_claim")])
+def test_a_wrong_no_claim_entry_is_named(entry, said):
+    data = copy.deepcopy(DATA)
+    data["no_claim"].append({"file": entry, "reason": "forged"})
+    assert any(said in line and entry in line for line in claims.coverage(data, claims.documents(ROOT)))
+
+
+@pytest.mark.parametrize("fault", ["place", "document"])
+def test_the_release_check_looks_at_places_and_documents(tmp_path, monkeypatch, capsys, fault):
+    data = copy.deepcopy(DATA)
+    if fault == "place":
+        data["claims"][0]["places"] = [{"repo": "hub", "file": "docs/user-guide.md", "heading": "No such heading"}]
+    else:
+        data["no_claim"].append({"file": "docs/no-such-record.md", "reason": "forged"})
+    (tmp_path / "claims.json").write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(claims, "CLAIMS", tmp_path / "claims.json")
+    assert claims.main(["check", "--release", "0.8.2"]) == 1
+    assert ("No such heading" if fault == "place" else "no-such-record") in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("place", [{"file": "docs/no-such-guide.md", "heading": "Alerts"},
@@ -72,7 +95,10 @@ def test_sample_data_row_agrees_with_the_demo_lock_of_this_version():
 
 @pytest.mark.parametrize("change", [{"proof": []}, {"proof": [{"file": "README.md", "hsa": "text"}]},
                                     {"proof": [{"has": "text"}]}, {"places": [{"repo": "hub", "file": "a", "lack": "b"}]},
-                                    {"places": [{"repo": "hub", "file": "a"}]}])
+                                    {"places": [{"repo": "hub", "file": "a"}]},
+                                    {"places": [{"repo": "hbu", "file": "a", "heading": "b"}]},
+                                    {"places": [{"repo": "hub", "file": "a", "has": ""}]},
+                                    {"proof": [{"file": "README.md", "has": ""}]}])
 def test_a_row_that_proves_nothing_is_refused(change):
     data = copy.deepcopy(DATA)
     data["claims"][0].update(change)
