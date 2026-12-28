@@ -518,16 +518,69 @@ def test_a_new_entry_with_a_weight_writes_usage_recorded_once(tmp_path):
         event_sink.set_sink(None)
 
 
-@pytest.mark.parametrize("server, warning", [
-    ("http://192.0.2.10:7912", None),                                       # this machine's listener
-    ("http://192.0.2.30:7912", "usage goes to another Spoolman: 192.0.2.30:7912"),
-    ("http://127.0.0.1:7912", "usage goes to the printer's own 127.0.0.1:7912, not this kit's Spoolman"),
+LISTENER_OFF, LISTENER_ON = "http://127.0.0.1:7913", "http://127.0.0.1:7912"   # what stock Moonraker reaches
+OTHER = "usage goes to another Spoolman: 192.0.2.10:7912"    # the warning for a Spoolman on the Hub's own machine
+OWN_LOOPBACK = "usage goes to the printer's own 127.0.0.1:7912, not this kit's Spoolman"
+
+
+@pytest.mark.parametrize("server, off, on", [
+    ("http://192.0.2.10:7912", OTHER, None),            # this machine: the Hub's only while its listener is on
+    ("http://192.0.2.30:7912", "usage goes to another Spoolman: 192.0.2.30:7912",
+     "usage goes to another Spoolman: 192.0.2.30:7912"),
+    ("http://127.0.0.1:7912", OWN_LOOPBACK, OWN_LOOPBACK),
 ])
-def test_the_hubs_own_listener_is_never_another_spoolman(monkeypatch, server, warning):
+def test_port_7912_of_this_machine_is_the_hubs_only_with_its_listener_on(monkeypatch, server, off, on):
     monkeypatch.setattr(kusage, "_local_addrs", lambda: {"127.0.0.1", "::1", "192.0.2.10"})
     monkeypatch.setattr(kusage, "_resolve", lambda host: {host})
-    for kit_url in ("http://127.0.0.1:7913", "http://127.0.0.1:7912"):     # the built-in inventory, listener off and on
+    for kit_url, warning in ((LISTENER_OFF, off), (LISTENER_ON, on)):
         assert kusage.spoolman_warning({"spoolman": {"server": server}}, kit_url, "192.0.2.50") == warning
+
+
+def test_another_spoolman_on_the_hubs_machine_follows_the_listener_off_on_off(moonraker, spoolman_url, monkeypatch):
+    from spoolwarden import inventory_backends, inventory_identity
+
+    monkeypatch.setattr(inventory_backends, "NATIVE_URL", LISTENER_OFF)    # the built-in inventory, not the stand-in
+
+    monkeypatch.setattr(kusage, "_local_addrs", lambda: {"127.0.0.1", "::1", "192.0.2.10"})
+    monkeypatch.setattr(kusage, "_resolve", lambda host: {host})
+    monkeypatch.setattr(inventory_identity, "observation", lambda spool: {"origin": "this Hub"} if spool else {})
+    moonraker.server_config = {"spoolman": {"server": "http://192.0.2.10:7912"}}
+    pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
+    at = [LISTENER_OFF]                                   # the listener's state, as the Hub's address for Moonraker
+    monkeypatch.setattr(fam, "reporting_url", lambda url=None: at[0])
+    monkeypatch.setattr(fam, "_spool_list", lambda: [{"id": 7}])
+    fam.start()
+    try:
+        fam.wait_settled(pid, 8)
+        for url, warning, origin in ((LISTENER_OFF, OTHER, {}), (LISTENER_ON, None, {"origin": "this Hub"}),
+                                     (LISTENER_OFF, OTHER, {})):
+            at[0] = url
+            assert fam.status(pid)["spoolman_warning"] == warning
+            report = kusage.spoolman_report(moonraker.server_config, url, "192.0.2.50")
+            assert (report["match"] == "same") is (warning is None)           # `printer detect`'s same_as_kit
+            assert fam._job_spool(fam._conn(pid))(7)[1] == origin             # the spool of a job, and its price
+    finally:
+        fam.stop()
+
+
+def test_status_keeps_the_last_warning_when_the_settings_cannot_be_read(moonraker, spoolman_url, monkeypatch):
+    moonraker.server_config = {"spoolman": {"server": "http://192.0.2.30:7912"}}
+    pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
+    fam.start()
+    try:
+        fam.wait_settled(pid, 8)
+        before = fam.status(pid)["spoolman_warning"]
+        assert "another Spoolman" in before
+
+        def unreadable(url=None):
+            raise OSError("the settings cannot be read")
+
+        monkeypatch.setattr(fam, "reporting_url", unreadable)
+        assert fam.status(pid)["spoolman_warning"] == before
+    finally:
+        fam.stop()
 
 
 def test_the_warning_follows_a_switched_listener_without_a_reconnect(moonraker, spoolman_url, monkeypatch):

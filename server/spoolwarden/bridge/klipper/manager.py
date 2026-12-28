@@ -695,9 +695,13 @@ class KlipperFamily(LoadsMixin):
 
     def _spoolman_warning(self, c) -> str | None:
         """The warning of `c`, worked out again when the listener was switched since Moonraker was asked."""
-        url = self.reporting_url()
         with c.lock:
             (configuration, at), warning = c.warning_from, c.spoolman_warning
+        try:
+            url = self.reporting_url()
+        except Exception as e:                  # settings in a file or database that does not answer: status still does
+            log.debug("klipper %s: cannot read the settings (%s); the last warning stays", c.p.serial, type(e).__name__)
+            return warning
         if configuration is not None and url != at:
             warning = kusage.spoolman_warning(configuration, url, c.p.host)
             with c.lock:
