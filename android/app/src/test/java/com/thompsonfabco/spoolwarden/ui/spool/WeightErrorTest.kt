@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.alerts.FakeHub
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
@@ -92,7 +93,7 @@ class WeightErrorTest {
             }
         }
         fun settled(count: Int) {
-            rule.waitUntil(timeoutMillis = 10_000) {
+            rule.waitUntil(timeoutMillis = WAIT_MS) {
                 vm.state.value.weight?.previewing == false && hub.requests.count { it.method != "GET" } >= count
             }
             rule.waitForIdle()

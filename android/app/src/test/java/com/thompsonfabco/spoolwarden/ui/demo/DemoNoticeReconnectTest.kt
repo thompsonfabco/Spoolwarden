@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import com.thompsonfabco.spoolwarden.SpoolwardenApp
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.nav.Tab
 import com.thompsonfabco.spoolwarden.net.fingerprint
@@ -85,7 +86,7 @@ class DemoNoticeReconnectTest {
 
     /** Also moves the main thread's clock: the search for a Hub that is away ends by a timeout on it. */
     private fun settle(condition: () -> Boolean) {
-        rule.waitUntil(20_000L) {
+        rule.waitUntil(WAIT_MS) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
             condition()
         }

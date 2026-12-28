@@ -94,7 +94,7 @@ class EnterpriseAuthTest {
         }
 
     private fun await(block: suspend () -> Unit) = runBlocking {
-        withTimeout(5_000) { block() }
+        withTimeout(WAIT_MS) { block() }
     }
 
     @Test

@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.net.AmsSlot
 import com.thompsonfabco.spoolwarden.net.AmsUnit
 import com.thompsonfabco.spoolwarden.net.ApiError
@@ -670,7 +671,7 @@ class SpoolScreenSemanticsTest {
         // Back and Load are off, Load says what it is doing
         rule.onNodeWithText("Back").assertHeightIsAtLeast(44.dp)
         hold.complete(Unit)
-        rule.waitUntil { vm.state.value.finished != null }
+        rule.waitUntil(WAIT_MS) { vm.state.value.finished != null }
         assertEquals(SpoolResult.LoadedUnconfirmed("Workshop X1", "A2"), vm.state.value.finished)
     }
 

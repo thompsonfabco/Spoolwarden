@@ -22,6 +22,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.SpoolwardenApp
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.AppSecurityPrefs
 import com.thompsonfabco.spoolwarden.data.Settings
 import com.thompsonfabco.spoolwarden.nav.HubState
@@ -123,7 +124,7 @@ class SecuritySettingsTest {
             security.setUpdateGitHub(false)
         }
         page()
-        rule.waitUntil { rule.onAllNodes(isToggleable() and SemanticsMatcher.expectValue(
+        rule.waitUntil(WAIT_MS) { rule.onAllNodes(isToggleable() and SemanticsMatcher.expectValue(
             SemanticsProperties.ToggleableState, androidx.compose.ui.state.ToggleableState.Off,
         )).fetchSemanticsNodes().size == appRows.size }
         for (label in listOf(check, updates, github)) row(label).assertIsOff()
@@ -143,12 +144,12 @@ class SecuritySettingsTest {
 
         row(check).performClick()
         rule.onNodeWithText("Skip the check").performClick()
-        rule.waitUntil { skip() }
+        rule.waitUntil(WAIT_MS) { skip() }
         row(check).assertIsOff()
 
         row(check).performClick()
         rule.onNodeWithText("Skip the fingerprint check?").assertDoesNotExist()
-        rule.waitUntil { !skip() }
+        rule.waitUntil(WAIT_MS) { !skip() }
         row(check).assertIsOn()
     }
 
@@ -156,14 +157,14 @@ class SecuritySettingsTest {
         page()
         rule.waitForIdle()
         row(updates).performClick()
-        rule.waitUntil { runBlocking { !secondReader.checksByItself() } }
+        rule.waitUntil(WAIT_MS) { runBlocking { !secondReader.checksByItself() } }
         assertEquals(setOf("update_check"), runBlocking { securityKeys() })
         assertEquals(true, runBlocking { secondReader.usesGitHub() })
         row(updates).assertIsOff()
         row(github).assertIsOn()
 
         row(github).performClick()
-        rule.waitUntil { runBlocking { !secondReader.usesGitHub() } }
+        rule.waitUntil(WAIT_MS) { runBlocking { !secondReader.usesGitHub() } }
         assertEquals(setOf("update_check", "update_github"), runBlocking { securityKeys() })
         assertEquals(false, runBlocking { secondReader.checksByItself() })
         assertEquals("the check's setting is untouched", false, skip())

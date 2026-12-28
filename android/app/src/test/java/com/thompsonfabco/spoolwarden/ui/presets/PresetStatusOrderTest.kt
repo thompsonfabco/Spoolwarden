@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.lifecycle.viewModelScope
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.alerts.FakeHub
 import com.thompsonfabco.spoolwarden.net.ProfileStatus
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
@@ -98,7 +99,7 @@ class PresetStatusOrderTest {
             val i = answered.getAndIncrement()
             if (i == held) {
                 entered.countDown()
-                check(release.await(60, TimeUnit.SECONDS))
+                check(release.await(WAIT_MS, TimeUnit.MILLISECONDS))
             }
             frames[i].answer()
         }
@@ -116,13 +117,13 @@ class PresetStatusOrderTest {
         show(vm)
         val observed = mutableListOf<Frame>()
         fun observeAfter(i: Int) {
-            rule.waitUntil(10_000L) { done[i].isCompleted }
+            rule.waitUntil(WAIT_MS) { done[i].isCompleted }
             observed += observe(vm)
         }
         try {
             for (i in frames.indices) {
                 if (i > 0) rule.runOnIdle { vm.reload() }
-                if (i == held) rule.waitUntil(10_000L) { entered.count == 0L } else observeAfter(i)
+                if (i == held) rule.waitUntil(WAIT_MS) { entered.count == 0L } else observeAfter(i)
             }
             if (held != null) {
                 assertFalse(done[held].isCompleted)
@@ -170,7 +171,7 @@ class PresetStatusOrderTest {
         val hub = FakeHub {
             val i = calls.getAndIncrement()
             entered[i].countDown()
-            check(release[i].await(60, TimeUnit.SECONDS))
+            check(release[i].await(WAIT_MS, TimeUnit.MILLISECONDS))
             frames[i].answer()
         }
         val api = hub.api()
@@ -182,18 +183,18 @@ class PresetStatusOrderTest {
         val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
         fun refreshing() = rule.onAllNodes(progress, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         try {
-            rule.waitUntil(10_000L) { entered[0].count == 0L }
+            rule.waitUntil(WAIT_MS) { entered[0].count == 0L }
             rule.waitForIdle()
             rule.onRoot().performTouchInput { swipeDown(startY = height * 0.12f, endY = height * 0.84f, durationMillis = 650L) }
             rule.mainClock.advanceTimeBy(900L)
             rule.waitForIdle()
-            rule.waitUntil(10_000L) { entered[1].count == 0L }
+            rule.waitUntil(WAIT_MS) { entered[1].count == 0L }
             assertTrue(refreshing())
             release[1].countDown()
-            rule.waitUntil(10_000L) { vm.state.value.statusLoaded }
+            rule.waitUntil(WAIT_MS) { vm.state.value.statusLoaded }
             assertEquals(frames[1], observe(vm))
             release[0].countDown()
-            rule.waitUntil(10_000L) { jobs.children.none() }
+            rule.waitUntil(WAIT_MS) { jobs.children.none() }
             rule.mainClock.advanceTimeBy(900L)
             assertEquals(frames[1], observe(vm))
             assertFalse(refreshing())

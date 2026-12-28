@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.update
 
 import com.sun.net.httpserver.HttpServer
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
 import com.thompsonfabco.spoolwarden.net.ServerInfo
@@ -369,7 +370,7 @@ class GitHubUpdateSourceTest {
                 words = { it.name },
             )
 
-            withTimeout(5_000) {
+            withTimeout(WAIT_MS) {
                 while (!updater.state.value.checked) {
                     kotlinx.coroutines.delay(10)
                 }
@@ -380,7 +381,7 @@ class GitHubUpdateSourceTest {
             assertTrue(checkedState.fromGitHub)
 
             updater.install()
-            val received = withTimeout(5_000) { installedBytes.await() }
+            val received = withTimeout(WAIT_MS) { installedBytes.await() }
             assertArrayEquals(apkBytes, received)
         } finally {
             Dispatchers.resetMain()

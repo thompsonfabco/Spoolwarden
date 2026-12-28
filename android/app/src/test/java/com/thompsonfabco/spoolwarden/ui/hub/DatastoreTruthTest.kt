@@ -11,6 +11,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.nav.HubState
 import com.thompsonfabco.spoolwarden.nav.hubAddress
@@ -146,7 +147,7 @@ class DatastoreTruthTest {
         code = 503
         val configs = MutableStateFlow<ServerConfig?>(ServerConfig(listOf("127.0.0.3"), server.port, cert.fingerprint(), "tok", "Hub"))
         val s = ServerSession(scope, configs, { configs.value = it }, { emptyList() }, PairRouter(), now = { NOW })
-        suspend fun await(wanted: Connection) = withTimeout(10_000) { s.connection.first { it == wanted } }
+        suspend fun await(wanted: Connection) = withTimeout(WAIT_MS) { s.connection.first { it == wanted } }
         await(Connection.Refusing("127.0.0.3"))
         assertEquals("a Hub that answered was not missed", 0L, s.unreachedAt.value)
         code = 200

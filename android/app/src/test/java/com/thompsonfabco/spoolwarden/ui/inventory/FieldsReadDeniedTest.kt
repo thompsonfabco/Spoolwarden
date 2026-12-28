@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.inventory
 
 import android.os.Build
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.hasSetTextAction
@@ -83,7 +84,7 @@ class FieldsReadDeniedTest {
             }
         }
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.loaded }
+        rule.waitUntil(WAIT_MS) { model.state.value.loaded }
         for (index in 0..1) {
             rule.onNode(hasSetTextAction() and hasText("Name $index")).performScrollTo().performTextReplacement("Draft $index")
         }
@@ -102,15 +103,15 @@ class FieldsReadDeniedTest {
         }
         phase.set(1)
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.failed }
+        rule.waitUntil(WAIT_MS) { model.state.value.failed }
         checkDrafts(true)
         val denied = model.state.value
         retry(2)
-        rule.waitUntil(10000L) { model.state.value != denied }
+        rule.waitUntil(WAIT_MS) { model.state.value != denied }
         checkDrafts(true)
         rule.onNodeWithText(app.getString(R.string.common_list_load_failed), ignoreCase = true).assertExists()
         retry(3)
-        rule.waitUntil(10000L) { !model.state.value.failed }
+        rule.waitUntil(WAIT_MS) { !model.state.value.failed }
         checkDrafts(false)
         assertEquals(List(4) { paths }.flatten(), hub.requests.map { it.url.encodedPath })
         check(hub.requests.all { it.method == "GET" })
@@ -139,11 +140,11 @@ class FieldsReadDeniedTest {
             }
         }
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.loaded }
+        rule.waitUntil(WAIT_MS) { model.state.value.loaded }
         rule.onNode(hasSetTextAction() and hasText("Dryer")).performScrollTo().performTextReplacement("Draft")
         phase.set(1)
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.failed }
+        rule.waitUntil(WAIT_MS) { model.state.value.failed }
         fun shown(id: Int) = rule.onAllNodesWithText(app.getString(id), ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
         val role = shown(R.string.inventory_role_denied)
         assertEquals(!expectRole, shown(R.string.common_list_load_failed))
@@ -154,7 +155,7 @@ class FieldsReadDeniedTest {
         rule.onNodeWithText("Draft").assertExists()
         phase.set(2)
         rule.onNodeWithText(app.getString(R.string.common_try_again), ignoreCase = true).performScrollTo().performClick()
-        rule.waitUntil(10000L) { !model.state.value.failed }
+        rule.waitUntil(WAIT_MS) { !model.state.value.failed }
         rule.onNode(hasSetTextAction() and hasText("Draft") and isEnabled()).assertExists()
         assertEquals(reads + reads.take(2) + reads, hub.requests.map { "${it.method} ${it.url.encodedPath}" })
         check(!shown(R.string.inventory_role_denied) && !shown(R.string.common_try_again))

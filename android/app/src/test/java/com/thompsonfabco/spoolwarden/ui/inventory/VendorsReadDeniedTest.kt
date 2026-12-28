@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.inventory
 
 import android.os.Build
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.runtime.SideEffect
@@ -84,11 +85,11 @@ class VendorsReadDeniedTest {
         val api = hub.api()
         val model = VendorsViewModel(InventoryBackend.of { api })
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { model.state.value.loaded }
+        rule.waitUntil(WAIT_MS) { model.state.value.loaded }
         check(model.state.value.readOnly)
         phase.set(1)
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(10000L) { !model.state.value.failed }
+        rule.waitUntil(WAIT_MS) { !model.state.value.failed }
         val state = model.state.value
         check(!state.readOnly && state.vendors.isEmpty() && state.filaments.isEmpty())
         assertEquals(listOf("/api/vendors", "/api/vendors", "/api/filaments"), hub.requests.map { it.url.encodedPath })
@@ -125,7 +126,7 @@ class VendorsReadDeniedTest {
         val late = model.state.onEach { withContext(Dispatchers.IO) { Thread.sleep(SCREEN_LAG_MS) } }
         val drawn = AtomicReference(VendorsUi()) // the state the screen last drew
         // Every check of the screen waits for this, never for the model alone.
-        fun awaitDrawn(wanted: (VendorsUi) -> Boolean) = rule.waitUntil(10000L) { wanted(drawn.get()) }
+        fun awaitDrawn(wanted: (VendorsUi) -> Boolean) = rule.waitUntil(WAIT_MS) { wanted(drawn.get()) }
         rule.setContent {
             SpoolwardenTheme(Look.Workbench, Appearance.Light) {
                 val ui = late.collectAsState(VendorsUi()).value

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.data.SettingsStore
 import com.thompsonfabco.spoolwarden.data.UserSession
@@ -108,8 +109,8 @@ class SignInStepsScreenTest {
         rule.onNodeWithText("Username").performTextInput("alice")
         rule.onNodeWithText("Password").performTextInput("pw")
         rule.onNodeWithText("Sign in").performClick()
-        rule.waitUntil(5_000) { !vm.state.value.busy && vm.state.value.step != SignInStep.Credentials }
-        seen.poll(5, TimeUnit.SECONDS)
+        rule.waitUntil(WAIT_MS) { !vm.state.value.busy && vm.state.value.step != SignInStep.Credentials }
+        seen.poll(WAIT_MS, TimeUnit.MILLISECONDS)
         rule.waitForIdle()
     }
 
@@ -119,7 +120,7 @@ class SignInStepsScreenTest {
         answers.value = mapOf("/api/auth/mfa/verify" to """{"error":"x"}""")
         rule.onNodeWithText("Code").performTextInput("123456")
         rule.onNodeWithText("Verify code").performClick()
-        val sent = seen.poll(5, TimeUnit.SECONDS)!!
+        val sent = seen.poll(WAIT_MS, TimeUnit.MILLISECONDS)!!
         assertEquals("/api/auth/mfa/verify", sent.url.encodedPath)
         assertEquals("123456", Json.parseToJsonElement(sent.body!!.utf8()).jsonObject["code"]?.jsonPrimitive?.content)
     }

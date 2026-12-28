@@ -22,6 +22,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.thompsonfabco.spoolwarden.DemoNoticeBanner
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.alerts.FakeHub
 import com.thompsonfabco.spoolwarden.data.ServerConfig
 import com.thompsonfabco.spoolwarden.hubVmKey
@@ -86,7 +87,7 @@ class DemoNoticeCallerTest {
         if (gate == null) {
             404 to """{"error":"missing"}"""
         } else {
-            check(gate.await(60, TimeUnit.SECONDS))
+            check(gate.await(WAIT_MS, TimeUnit.MILLISECONDS))
             200 to """{"name":"Workshop","version":"1","api":1,"language":"en","demo":${path == HUB}}"""
         }
     }
@@ -149,7 +150,7 @@ class DemoNoticeCallerTest {
         rule.waitForIdle()
         rule.mainClock.advanceTimeByFrame()
         rule.waitForIdle()
-        rule.waitUntil(10_000L) { condition() }
+        rule.waitUntil(WAIT_MS) { condition() }
         rule.waitForIdle()
     }
 

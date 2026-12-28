@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.inventory
 
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -34,9 +35,9 @@ class FieldsWriteTest {
     }
 
     private fun waitUntil(condition: () -> Boolean) {
-        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS)
         while (!condition()) {
-            check(System.nanoTime() < end) { "no result in 10 s" }
+            check(System.nanoTime() < end) { "no result in time" }
             Thread.sleep(5)
         }
     }
@@ -321,7 +322,7 @@ class FieldsWriteTest {
         hub.onWrite = { _, _ -> throw IOException("lost") }
         hub.onRead = {
             entered.countDown()
-            check(release.await(30, TimeUnit.SECONDS))
+            check(release.await(WAIT_MS, TimeUnit.MILLISECONDS))
             null
         }
         try {
