@@ -16,8 +16,8 @@ def test_the_guide_says_that_a_save_is_protected_in_postgresql():
     assert "While the Hub's data is in PostgreSQL, that address is protected too." in guide
 
 
-def test_the_next_release_notes_name_what_changes_without_being_asked():
-    notes = _text("release-notes/next.md")
+def test_the_0_9_0_release_notes_name_what_changes_without_being_asked():
+    notes = _text("release-notes/v0.9.0.md")
     assert "a Linux Hub installed with Enterprise from the start (`--modules server,enterprise`) starts on PostgreSQL" in notes
     assert "there is no way back to files on that Hub" in notes
     assert "administrator address list also applies without multi-user login" in notes

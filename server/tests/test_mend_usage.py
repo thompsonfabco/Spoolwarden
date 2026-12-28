@@ -250,7 +250,7 @@ def test_a_rollback_names_the_deductions_that_wait_for_an_answer(update_env, srv
 def test_the_release_notes_say_what_going_back_hides():
     from pathlib import Path
 
-    text = (Path(__file__).parents[2] / "release-notes" / "next.md").read_text(encoding="utf-8")
+    text = (Path(__file__).parents[2] / "release-notes" / "v0.9.0.md").read_text(encoding="utf-8")
     assert "wait for your answer" in text.split("## Going back")[1].split("\n## ")[0]
 
 

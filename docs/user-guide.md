@@ -938,7 +938,7 @@ not sent again.
 The first rule you ever save starts at the Hub's next round: events recorded before that round, up to about five minutes
 after saving, send nothing.
 
-A release older than 0.8.90 does not know `hub.send_alert`: `update --rollback` and a nightly build's way back are
+A release older than 0.9.0 does not know `hub.send_alert`: `update --rollback` and a nightly build's way back are
 refused while such a rule is saved. **Before you install an older release by hand over this one, remove such rules
 first.**
 

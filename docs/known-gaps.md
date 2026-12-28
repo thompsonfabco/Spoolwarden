@@ -1,6 +1,6 @@
 # Known limitations
 
-Applies to the [next release](../release-notes/next.md).
+Applies to [Spoolwarden 0.9.0](../release-notes/v0.9.0.md).
 
 ## Software limitations
 
