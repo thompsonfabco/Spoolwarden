@@ -135,7 +135,7 @@ def test_a_folder_that_cannot_be_removed_whole_stays_marked_and_is_not_listed(ro
 
 # root in a user namespace that also holds the account's other ids, so that a folder can be given away without sudo
 FAKE_ROOT = ["unshare", "--user", "--map-root-user", "--map-auto"]
-GIVEN_AWAY = """
+GIVEN_AWAY = """  # marks a folder, gives it to account 1 and sweeps
 import os, sys
 sys.path.insert(0, sys.argv[1])
 import sw_leftovers
