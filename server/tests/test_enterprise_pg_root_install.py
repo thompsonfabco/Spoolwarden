@@ -90,6 +90,30 @@ if AS_ROOT:
         ]
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
+    def _cluster_files() -> set[Path]:
+        """Every file and folder a cluster named spoolwarden has on this computer."""
+        tops = [*Path("/etc/postgresql").glob("*/spoolwarden"), *Path("/var/lib/postgresql").glob("*/spoolwarden"),
+                *Path("/var/log/postgresql").glob("postgresql-*-spoolwarden.log*")]
+        return {path for top in tops for path in (top, *top.rglob("*"))}
+
+    def _drop_what_was_made(before: set[Path], conf: bytes | None) -> None:
+        """Remove the cluster this run made, whole or half made, and every file it added; what was there stays."""
+        for c in cluster.list_clusters():
+            if c["name"] == cluster.CLUSTER_NAME:
+                subprocess.run(["systemctl", "disable", "--now", cluster.cluster_unit(c["major"])], check=False,
+                               stdin=subprocess.DEVNULL)
+                subprocess.run(["pg_dropcluster", "--stop", str(c["major"]), cluster.CLUSTER_NAME], check=False,
+                               stdin=subprocess.DEVNULL)
+        for path in sorted(_cluster_files() - before, key=lambda p: len(p.parts), reverse=True):    # deepest first
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        if conf is None:
+            cluster.CREATECLUSTER_CONF.unlink(missing_ok=True)
+        else:
+            cluster.CREATECLUSTER_CONF.write_bytes(conf)
+
     @pytest.mark.real_system_paths("verifies real local PostgreSQL cluster, setgid socket, peer/ident auth, and idempotency")
     def test_root_real_cluster_setgid_socket_peer_ident_and_idempotent_reapply(tmp_path, monkeypatch):
         missing: list[str] = []
@@ -111,8 +135,10 @@ if AS_ROOT:
             )
 
         created_users: list[str] = []
-        created_cluster_major: int | None = None
         existing = cluster.cluster_info()
+        files_before = _cluster_files()  # what stays when the run ends
+        conf_before = cluster.CREATECLUSTER_CONF.read_bytes() if cluster.CREATECLUSTER_CONF.is_file() else None
+        had_socket_dir = cluster.SOCKET_DIR.exists()
         had_tmpfiles = cluster.TMPFILES_PATH.exists()
         try:
             grp.getgrnam(cluster.DB_GROUP)
@@ -128,8 +154,6 @@ if AS_ROOT:
 
             # 1. Provision local cluster (creates if absent, idempotent if already present)
             info, _changed = cluster.provision_local_cluster(db_xml_path=db_xml)
-            if existing is None:
-                created_cluster_major = info.major
 
             assert info.name == "spoolwarden"
             assert info.running is True
@@ -209,12 +233,10 @@ if AS_ROOT:
             assert drift_events == [["pg_hba.conf"]]
             assert cluster.check_config_drift(major=info.major) == []
         finally:
-            if created_cluster_major is not None:
-                subprocess.run(
-                    ["pg_dropcluster", "--stop", str(created_cluster_major), cluster.CLUSTER_NAME],
-                    check=False,
-                    stdin=subprocess.DEVNULL,
-                )
+            if existing is None:    # a Hub's own cluster, found here before, is left alone
+                _drop_what_was_made(files_before, conf_before)
+                if not had_socket_dir:
+                    shutil.rmtree(cluster.SOCKET_DIR, ignore_errors=True)
             for u in created_users:
                 subprocess.run(["userdel", u], check=False, stdin=subprocess.DEVNULL)
             if not had_tmpfiles:
