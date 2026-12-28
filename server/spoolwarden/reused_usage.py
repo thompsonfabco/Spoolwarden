@@ -20,6 +20,8 @@ KNOWN = "number_reuse"
 REFUSED = "refused_usage"   # setting: the reports the printers' port refused, newest last
 KEEP = 200                  # most refused reports kept
 ERROR = "number_reused"     # `error` of a usage row that was not booked
+# a report this long before a job's start (printer clock ahead) or after its end (late report) may still be that job's
+REPORT_SLACK_S = 10         # seconds; kept short, as a job further off may be a print that was booked
 PENDING = ""                # key of `places`: locations of printers whose first name look-up still runs
 LOOKUP_GRACE_S = 0.2        # how long `publish` waits for the name look-ups, all together, in seconds
 
@@ -120,9 +122,23 @@ def read(client, key: str, default):
         raise
 
 
+def _job(rows: list[dict], spool: int, at: float) -> dict | None:
+    """The row of the job a refused report is about. Moonraker clears the number on the refusal, so the job's record may
+    name no spool; a job that names the number beats one that names none."""
+    near = [row for row in rows if row.get("spool_id") in (None, spool) and row.get("started") is not None
+            and row.get("ended") is not None]
+    holding = [row for row in near if row["started"] <= at <= row["ended"]]
+    # a late report: the job that names the number and ended just before it, unless another report marked it
+    late = [row for row in near if row["spool_id"] == spool and row.get("error") != ERROR
+            and 0 < at - row["ended"] <= REPORT_SLACK_S]
+    soon = sorted((row for row in near if 0 < row["started"] - at <= REPORT_SLACK_S), key=lambda row: row["started"])
+    found = holding + late if holding else soon or late
+    return min(found, key=lambda row: row["spool_id"] is None, default=None)
+
+
 def merge(rows: list[dict], refused: list[dict], host: str, local: set[str], name: str, since: float) -> list[dict]:
-    """A printer's usage rows (newest first) with its refused reports: the row of the job that ran when the report came
-    says it was not booked, and a report no job's row holds (not recorded yet, or never) gets a row of its own."""
+    """A printer's usage rows (newest first) with its refused reports: the row of the job a report is about (`_job`) says
+    it was not booked, and a report no job's row holds (not recorded yet, or never) gets a row of its own."""
     mine = [r for r in refused if r.get("at", 0) >= since]
     if not mine:
         return rows
@@ -131,10 +147,7 @@ def merge(rows: list[dict], refused: list[dict], host: str, local: set[str], nam
     for r in mine:
         if r.get("peer") not in addresses:
             continue
-        # only a job whose span holds the report, as any other may be a print that was booked. Moonraker clears the
-        # number on the refusal, so the job's record may name no spool
-        job = next((row for row in out if row.get("spool_id") in (None, r["spool"]) and row.get("started") is not None
-                    and row.get("ended") is not None and row["started"] <= r["at"] <= row["ended"]), None)
+        job = _job(out, r["spool"], r["at"])
         if job is not None:
             job.update(spool_id=r["spool"], error=ERROR)
             continue

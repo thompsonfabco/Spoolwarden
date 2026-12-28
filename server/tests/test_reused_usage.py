@@ -194,6 +194,40 @@ def test_reports_that_no_job_holds_mark_none_and_make_one_row(hub):
     assert [(r["job"], r.get("error")) for r in rows(hub)] == [("", "number_reused"), ("3", None)]
 
 
+def _job_row(job, started, ended, spool):
+    """A recorded Klipper job as the usage log keeps it."""
+    return {"id": f"k-{job}", "job": job, "file": "new.gcode", "status": "completed", "source": "moonraker",
+            "started": started, "ended": ended, "spool_id": spool}
+
+
+def test_the_job_is_marked_when_the_printers_clock_is_a_few_seconds_ahead(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    # the number was booked, then given again and printed within 10 minutes; the refused job starts "after" its report
+    klipper_usage._write(hub.pid, [_job_row("3", at - 120, at - 60, 1), _job_row("4", at + 3, at + 40, None),
+                                    _job_row("5", at + 8, at + 90, None)])
+    assert [(r["job"], r.get("error")) for r in rows(hub)] == [("5", None), ("4", "number_reused"), ("3", None)]
+
+
+def test_a_late_report_marks_the_job_that_names_the_number(hub):
+    tell_port()
+    use(hub.own)
+    at = rows(hub)[0]["ended"]
+    klipper_usage._write(hub.pid, [_job_row("3", at - 12, at - 2, 1), _job_row("4", at - 1, at + 40, None)])
+    assert [(r["job"], r.get("error")) for r in rows(hub)] == [("4", None), ("3", "number_reused")]
+
+
+def test_two_refused_prints_in_a_row_are_both_marked(hub, monkeypatch):
+    tell_port()
+    at = time.time()
+    for when in (at, at + 16):
+        monkeypatch.setattr(reused_usage, "time", SimpleNamespace(time=lambda: when, monotonic=time.monotonic))
+        use(hub.own)
+    klipper_usage._write(hub.pid, [_job_row("3", at - 1, at + 10, 1), _job_row("4", at + 15, at + 40, None)])
+    assert [(r["job"], r.get("error")) for r in rows(hub)] == [("4", "number_reused"), ("3", "number_reused")]
+
+
 def _silent_names(monkeypatch, seconds):
     """A look-up of a name ending in .local takes `seconds` and finds nothing."""
     real = reused_usage.socket.getaddrinfo
