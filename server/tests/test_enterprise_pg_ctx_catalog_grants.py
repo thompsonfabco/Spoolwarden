@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import sw_leftovers
 import sw_pg
 import pytest
 
@@ -499,8 +500,8 @@ def _throwaway_pg(pg_cluster, slug: str, conf_lines: list[str], *, data_dir: Pat
     postgres when root). Runs initdb unless `data_dir` is given (a base backup). Returns (PgCluster, dirs to remove)."""
     is_windows = sys.platform.startswith("win")
     data_root = sw_pg.pg_data_root(slug, Path(tempfile.gettempdir())) if is_windows else \
-        Path(tempfile.mkdtemp(prefix=f"fkpg-{slug}-"))
-    sock = data_root if is_windows else Path(tempfile.mkdtemp(prefix=f"fkpg-{slug}s-"))
+        sw_leftovers.own(tempfile.mkdtemp(prefix=f"fkpg-{slug}-"))
+    sock = data_root if is_windows else sw_leftovers.own(tempfile.mkdtemp(prefix=f"fkpg-{slug}s-"))
     dirs = [*(dirs or []), data_root, sock]
     if pg_cluster.run_as:
         for d in (data_root, sock):
@@ -573,7 +574,7 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
             conn.commit()
 
         backup_root = sw_pg.pg_data_root("stby", Path(tempfile.gettempdir())) \
-            if sys.platform.startswith("win") else Path(tempfile.mkdtemp(prefix="fkpg-stbyd-"))
+            if sys.platform.startswith("win") else sw_leftovers.own(tempfile.mkdtemp(prefix="fkpg-stbyd-"))
         sdirs.append(backup_root)
         if pg_cluster.run_as:
             sw_pg._chown_postgres(backup_root)

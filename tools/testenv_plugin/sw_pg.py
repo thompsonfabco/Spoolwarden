@@ -43,6 +43,7 @@ import warnings
 from xml.sax.saxutils import quoteattr
 
 import pytest
+import sw_leftovers
 
 WINDOWS_SKIP_REASON = "Windows: the Enterprise store needs PostgreSQL on Linux"
 SUPPORTED_MAJORS = (16, 17, 18)
@@ -739,10 +740,10 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
         socket_dir = data_root
     else:
         # Keep the Unix socket directory short so AF_UNIX sun_path stays well under 108 bytes.
-        socket_dir = Path(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
+        socket_dir = sw_leftovers.own(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
         if is_root:
             # Root's basetemp may not be traversable by the postgres user; use a dedicated root.
-            own_data_root = Path(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
+            own_data_root = sw_leftovers.own(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
             data_root = own_data_root
         else:
             data_root = tmp_path_factory.mktemp(f"pgdata-{worker_slug}")

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+import sw_leftovers
 import sw_pg
 import uvicorn
 from psycopg import sql
@@ -561,7 +562,9 @@ def test_at04_4_the_siem_cursor_goes_on_after_a_restart(moved_pg, monkeypatch):
 
 @mode_record
 def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_path, monkeypatch):
-    base = Path(tempfile.mkdtemp(prefix="fkdrill-"))      # the drill's throwaway target
+    top = sw_leftovers.own(tempfile.mkdtemp(prefix="fkdrill-"))   # holds the owner mark; the target must stay empty
+    base = top / "t"                                              # the drill's throwaway target
+    base.mkdir()
     monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     try:
@@ -598,13 +601,16 @@ def test_at04_9_the_drill_runs_on_a_converted_hub(moved_pg, pg_role_conn, tmp_pa
         assert not miscounted.ok and "identity.app_user" in miscounted.reason, miscounted.reason
         assert epoch() == passed and list(base.iterdir()) == []
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(top, ignore_errors=True)
 
 
 def test_at04_9_the_drill_refuses_a_damaged_archive_on_an_unconverted_hub(pg_db, pg_role_conn, tmp_path, monkeypatch):
     # the part of AT04-9 that a Windows Hub has: its drill restores an archive of its own database
     short = tempfile.mkdtemp(prefix="fkdrill-") if not dm.windows() else sw_pg.pg_data_root("drill", tmp_path)
-    base = Path(short)      # initdb cannot enter pytest's folders on Windows; a socket path has to be short on Linux
+    top = sw_leftovers.own(short)   # holds the owner mark (none on Windows), so the drill's folder can stay empty
+    base = top if dm.windows() else top / "t"
+    base.mkdir(exist_ok=True)
+    # initdb cannot enter pytest's folders on Windows; a socket path has to be short on Linux
     monkeypatch.setenv("SPOOLWARDEN_DRILL_TMP", str(base))
     try:
         _seed_basic_state(pg_role_conn("sw_owner"))
@@ -618,4 +624,4 @@ def test_at04_9_the_drill_refuses_a_damaged_archive_on_an_unconverted_hub(pg_db,
         assert not damaged.ok and "does not match its manifest" in damaged.reason, damaged.reason
         assert damaged.failures_in_a_row == 1 and list(base.iterdir()) == []
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(top, ignore_errors=True)

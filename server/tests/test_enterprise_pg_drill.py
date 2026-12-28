@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import sw_leftovers
 import sw_pg
 from spoolwarden.enterprise.store import drill, restore
 
@@ -113,10 +114,12 @@ def test_run_drill_end_to_end_never_wider_and_failure_counter(
     # not below tmp_path: the drill cluster's Unix socket path (<base>/spoolwarden-drill-<id>/sock/.s.PGSQL.5432)
     # must stay under 108 bytes, and on Windows initdb's restricted token cannot enter pytest's basetemp
     if sys.platform.startswith("win"):
-        drill_tmp = sw_pg.pg_data_root("drill", tmp_path)
+        top = drill_tmp = sw_pg.pg_data_root("drill", tmp_path)
     else:
-        drill_tmp = Path(tempfile.mkdtemp(prefix="fkdrill-"))
-    request.addfinalizer(lambda: shutil.rmtree(drill_tmp, ignore_errors=True))
+        top = sw_leftovers.own(tempfile.mkdtemp(prefix="fkdrill-"))   # holds the owner mark
+        drill_tmp = top / "t"                                         # the drill's folder, empty when it is done
+        drill_tmp.mkdir()
+    request.addfinalizer(lambda: shutil.rmtree(top, ignore_errors=True))
     monkeypatch.setenv("FK_DRILL_TMP", str(drill_tmp))
 
     owner_conn = pg_role_conn("sw_owner")
