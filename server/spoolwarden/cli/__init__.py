@@ -433,8 +433,8 @@ def _dispatch_external(args, *, sm_factory=None) -> int | None:
     return None
 
 
-# commands of a station computer or a satellite: they keep their own settings and read none of a Hub's
-_WITHOUT_HUB_DATA = frozenset({"station", "weigh-station"})
+# what an ordinary user may run on a Hub: a station computer's commands, which keep their own settings, and the alert list
+_WITHOUT_HUB_DATA = frozenset({"station", "weigh-station", "alerts"})
 
 
 def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:

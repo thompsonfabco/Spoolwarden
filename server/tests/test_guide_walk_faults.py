@@ -118,6 +118,11 @@ def test_a_command_that_reads_the_hubs_data_says_to_put_sudo_before_it(monkeypat
     assert "not running" not in said and "restore" not in said
 
 
+def test_the_alert_list_still_works_without_sudo(monkeypatch, capsys):
+    _unreadable_hub(monkeypatch)
+    assert cli.main(["alerts"]) == 0
+
+
 def test_a_user_who_reads_the_settings_is_not_stopped(monkeypatch):
     assert context._hub_unreadable() is False                       # no settings at all: a station, a test
     (config.paths().etc / "config.json").write_text("{}", encoding="utf-8")
