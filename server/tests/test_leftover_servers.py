@@ -95,7 +95,7 @@ def test_an_unmarked_folder_and_a_reused_pid(root):
     plain, reused, mine = top / "plain", top / "reused", top / "mine"
     for folder in (plain, reused, mine):
         folder.mkdir()
-    (reused / sw_leftovers.MARK).write_text(f"{os.getpid()} 1\n")  # this pid, but a process that started at another time
+    (reused / sw_leftovers.MARK).write_text(f"{os.getpid()} 1 {sw_leftovers._namespace()}\n")  # this pid, but a process that started at another time
     # a lock file naming a process that is not a server of that data folder: never signalled
     (reused / "postmaster.pid").write_text(f"{os.getpid()}\n{reused}\n")
     sw_leftovers.own(mine)
@@ -103,3 +103,55 @@ def test_an_unmarked_folder_and_a_reused_pid(root):
     assert sw_leftovers.sweep([top]) == [reused]
 
     assert plain.is_dir() and mine.is_dir()
+
+
+def test_a_folder_marked_in_another_pid_namespace_is_left_alone(root):
+    top, _start = root
+    other, here = top / "other", top / "here"
+    for folder, namespace in ((other, "pid:[1]"), (here, sw_leftovers._namespace())):
+        folder.mkdir()
+        (folder / sw_leftovers.MARK).write_text(f"{os.getpid()} 1 {namespace}\n")  # an owner that is gone here
+
+    assert sw_leftovers.sweep([top]) == [here]
+    assert other.is_dir()
+
+
+def test_a_folder_that_cannot_be_removed_whole_stays_marked_and_is_not_listed(root):
+    top, _start = root
+    dead = top / "dead"
+    held = dead / "held"  # read-only: what is in it cannot be removed
+    held.mkdir(parents=True)
+    (held / "x").write_text("x")
+    (dead / sw_leftovers.MARK).write_text(f"{os.getpid()} 1 {sw_leftovers._namespace()}\n")
+    held.chmod(0o500)
+    try:
+        assert sw_leftovers.sweep([top]) == []
+        assert (dead / sw_leftovers.MARK).exists() and (held / "x").exists()
+    finally:
+        held.chmod(0o700)
+
+    assert sw_leftovers.sweep([top]) == [dead] and not dead.exists()
+
+
+# root in a user namespace that also holds the account's other ids, so that a folder can be given away without sudo
+FAKE_ROOT = ["unshare", "--user", "--map-root-user", "--map-auto"]
+GIVEN_AWAY = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import sw_leftovers
+folder = sys.argv[2]
+os.mkdir(folder)
+with open(os.path.join(folder, sw_leftovers.MARK), "w") as mark:
+    mark.write(f"{os.getpid()} 1 {sw_leftovers._namespace()}")
+os.chown(folder, 1, 1)
+print([str(p) for p in sw_leftovers.sweep([os.path.dirname(folder)])] == [folder] and not os.path.exists(folder))
+"""
+
+
+def test_roots_sweep_takes_a_folder_it_gave_to_another_account(root):
+    top, _start = root
+    if subprocess.run([*FAKE_ROOT, "true"], capture_output=True).returncode:
+        pytest.skip("this box gives the account no user namespace with more than one id")
+    run = subprocess.run([*FAKE_ROOT, sys.executable, "-c", GIVEN_AWAY, str(PLUGIN), str(top / "dead")],
+                         capture_output=True, text=True)
+    assert run.stdout.strip() == "True", run.stderr

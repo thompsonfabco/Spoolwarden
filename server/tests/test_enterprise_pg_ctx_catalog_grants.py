@@ -574,7 +574,7 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
             conn.commit()
 
         backup_root = sw_pg.pg_data_root("stby", Path(tempfile.gettempdir())) \
-            if sys.platform.startswith("win") else Path(tempfile.mkdtemp(prefix="fkpg-stbyd-"))
+            if sys.platform.startswith("win") else sw_leftovers.own(tempfile.mkdtemp(prefix="fkpg-stbyd-"))
         sdirs.append(backup_root)
         if pg_cluster.run_as:
             sw_pg._chown_postgres(backup_root)

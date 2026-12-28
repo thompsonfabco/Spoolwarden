@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import sw_leftovers
 import sw_pg
 from spoolwarden.enterprise.store import drill, restore
 
@@ -115,7 +116,7 @@ def test_run_drill_end_to_end_never_wider_and_failure_counter(
     if sys.platform.startswith("win"):
         drill_tmp = sw_pg.pg_data_root("drill", tmp_path)
     else:
-        drill_tmp = Path(tempfile.mkdtemp(prefix="fkdrill-"))
+        drill_tmp = sw_leftovers.own(tempfile.mkdtemp(prefix="fkdrill-"))
     request.addfinalizer(lambda: shutil.rmtree(drill_tmp, ignore_errors=True))
     monkeypatch.setenv("FK_DRILL_TMP", str(drill_tmp))
 
