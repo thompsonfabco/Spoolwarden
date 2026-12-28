@@ -87,6 +87,10 @@ Hub (correct the spool in the inventory instead). One exception: a spool whose n
 charged (the port answers 404) until it is placed on that printer in the Hub. The printer status warns when Moonraker reports usage to another
 spool server, or to none.
 
+The Hub lists a job only when it sees it end. A job that ends while the Hub is stopped or cannot reach the printer can be
+missing from the usage log and its totals. The weight of the spool is still right, unless Moonraker restarts while the Hub is
+stopped.
+
 After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) when no print is running and before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
 This concerns Moonraker v0.10.0 and v0.11.0. Where the printer add-on or `klipper-compat` restarts Moonraker on an idle
 printer, it restarts Klipper first, so the printer has to home again.

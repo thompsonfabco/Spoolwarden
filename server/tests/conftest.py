@@ -117,6 +117,10 @@ def _no_kept_answers_of_another_test():
     status = sys.modules.get("spoolwarden.status")
     if status is not None:
         status._unit_answers.clear()
+    sink = sys.modules.get("spoolwarden.events.sink")
+    if sink is not None:                # which store the events went to, as the test before it left it
+        sink._USE_PG_LAST.clear()
+        sink._USE_PG_MODE.clear()
 
 
 @pytest.fixture(autouse=True)
