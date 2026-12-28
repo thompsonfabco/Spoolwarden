@@ -13,7 +13,7 @@ Applies to the [next release](../release-notes/next.md).
 - **Moving to PostgreSQL:** The move cannot be undone, and a moved Hub cannot go back to 0.8.2. Only the built-in inventory is converted. See [Moving all Hub data to PostgreSQL](enterprise.md#moving-all-hub-data-to-postgresql).
 - **Exporting a moved Hub:** Not everything goes into the files, and they hold passwords and keys in clear. See [Exporting a PostgreSQL Hub as local files](enterprise.md#exporting-a-postgresql-hub-as-local-files).
 - **Windows:** The Hub runs on Ubuntu; there is no Hub for Windows. The Hub in Ubuntu inside Windows is possible but [not supported](install-server.md#running-the-server-in-wsl).
-- **Orca Slicer only:** On a PC without Bambu Studio, presets for Bambu Lab printers need `presets_orca` turned on at the Hub.
+- **Orca Slicer only:** On a PC without Bambu Studio, Slicer presets for Bambu Lab printers need `presets_orca` turned on at the Hub.
 - **Translations:** English is reviewed. German and Russian are provided but have not been human-reviewed.
 
 <a id="outstanding-validation"></a>

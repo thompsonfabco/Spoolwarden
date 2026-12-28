@@ -85,8 +85,9 @@ def test_versions_compare_as_numbers():
 
 def test_two_rows_for_one_release_are_refused():
     data = copy.deepcopy(DATA)
-    data["claims"].append(dict(data["claims"][0], **{"from": "0.9.0"}))
-    assert claims.shape(data) == [f"{data['claims'][0]['id']}: two rows are true for 0.9.0"]
+    row = next(row for row in data["claims"] if not row["until"])  # an ended row would not overlap
+    data["claims"].append(dict(row, **{"from": "0.9.0"}))
+    assert claims.shape(data) == [f"{row['id']}: two rows are true for 0.9.0"]
 
 
 def test_a_row_not_read_for_the_release_is_refused():

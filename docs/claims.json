@@ -1637,7 +1637,7 @@
     },
     {
       "id": "sample-data",
-      "from": "0.9.0",
+      "from": "0.8.90",
       "until": "",
       "checked_for": "0.9.0",
       "state": "deferred",
