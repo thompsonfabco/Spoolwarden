@@ -54,7 +54,8 @@ def _allocated(folder) -> int:
 
 
 def _program_space() -> None:
-    """The disk of the installed program must hold one more copy of it: pip keeps old and new files side by side."""
+    """The disk of the installed program must hold two more copies of it: the one install.sh keeps until the new
+    program is whole, and pip's old and new files side by side."""
     venv = config.paths().opt / "venv"
     if not venv.is_dir():
         return
@@ -63,7 +64,7 @@ def _program_space() -> None:
     except OSError:
         print(f"the free space for the new program in {venv} could not be read; not checked")
         return
-    need = _allocated(venv) + RESERVE
+    need = 2 * _allocated(venv) + RESERVE
     if free < need:
         raise Unready(f"not enough free space for the new program on the disk of {venv}: {free >> 20} MB free, "
                       f"{(need + (1 << 20) - 1) >> 20} MB needed; free some space and try again; nothing was changed")
@@ -360,6 +361,21 @@ def _window():
 
 
 _IN_MAINTENANCE = "The inventory is in maintenance. Try again in a minute."     # another holder, or the window was lost
+
+
+def ask_first(cfg, version) -> None:
+    """What would refuse the update after minutes of download, asked before it with nothing held: a printer at work, a
+    missing backup, no room for the program. Whatever cannot be answered here is left to `admission`."""
+    try:
+        work_admission.refresh(registry.peek())
+        require_backup(cfg, version)
+        _program_space()
+    except release.ReleaseError:
+        raise
+    except work_admission.PrinterBusy as exc:
+        raise Unready(str(exc)) from exc
+    except Exception:  # noqa: BLE001 - asked again under the holds
+        return
 
 
 @contextmanager
