@@ -35,7 +35,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -108,7 +109,8 @@ class HubSecurityTest {
 
     @After fun tearDown() {
         hub.gate?.countDown()
-        scope.cancel()
+        // DataStore shows a new value before the file has its name, so a write can still be under way: let it end
+        runBlocking { scope.coroutineContext.job.cancelAndJoin() }
         dir.deleteRecursively()
         hub.server.close()
         other.server.close()
