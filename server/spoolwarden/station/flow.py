@@ -35,6 +35,7 @@ IDLE_MSG_SECONDS = 4  # transient idle messages auto-clear
 TITLE_WIDTH, LINE_WIDTH = 16, 21  # the OLED's title row (bold) and body rows (6x10 font)
 
 flow = st.flow
+OLDER_HUB_SAID = "This Hub is older. Look at the spool list first, then hold red and scan the tag again."  # spoken
 _last_scale_snap = None
 
 
@@ -129,7 +130,7 @@ def lookup(seq, nfc_id):
     left = waiting.load(client, nfc_id)  # a save of this tag that never got its answer
     if left and status == 200:
         if not r.get("known"):
-            offer_again(seq, left, r.get("save_replay_v1") is True)
+            offer_again(seq, left, r.get("save_replay_v1") is True, "save_replay_v1" not in r)
             return
         waiting.drop(client, left)      # the tag has its spool, so that save is over
     with st.lock:
@@ -153,15 +154,19 @@ def lookup(seq, nfc_id):
         speech.say("The server can't help. Use the phone.")
 
 
-def offer_again(seq, left, keyed):
-    """The last save of this tag has no answer: the next long press sends the very same one again."""
+def offer_again(seq, left, keyed, older):
+    """The last save of this tag has no answer: the next long press sends the very same one again. An older Hub would
+    refuse it, so there it is not offered."""
     with st.lock:
         if seq != flow["seq"]:
             return
         st.state["held"] = left["gross_g"]
         # keyed: an older Hub takes no id, so after a long red the next save goes without one
-        flow.update(filament=left["filament"], waiting=left, keyed=keyed)
-    if go("ready", seq, message="Retry last save"):
+        flow.update(filament=left["filament"], waiting=left, keyed=keyed, older=older)
+    if older:
+        if go("ready", seq, message="Hold red, scan again"):
+            speech.say(OLDER_HUB_SAID)
+    elif go("ready", seq, message="Retry last save"):
         speech.say("The last save of this tag has no answer yet. Hold yellow to send it again.")
 
 
@@ -310,8 +315,7 @@ def save(seq):
             speech.say("Saved, but the tag is not linked. Hold yellow to try again.")
     elif go("ready", seq, message=why(r, "Save failed")):
         beep.beep("nothing")
-        speech.say("This Hub is older. Look at the spool list first, then hold red and scan the tag again." if older
-                   else "Save failed.")
+        speech.say(OLDER_HUB_SAID if older else "Save failed.")
 
 
 def why(r, default):
@@ -363,6 +367,12 @@ def on_yellow(long_press):
         return
     with st.lock:
         back, left = bool(flow.get("returning")), flow.get("waiting")
+        older = bool(flow.get("older"))
+    if left and older and not long_press and step == "ready":
+        go(step, seq, message="Hold red, scan again")
+        beep.beep("nothing")
+        speech.say(OLDER_HUB_SAID)
+        return
     if left and not long_press and step == "ready":  # what was sent once is not weighed again
         go(step, seq, message="Retry last save")
         beep.beep("nothing")
@@ -614,7 +624,8 @@ def screen():
         "recognising": ["Recognising...", "Please wait", "", "", "Red cancels"],
         "weigh": ["Returning", d[0], d[1], "Yellow: weigh it", msg or scale_hint or "Hold: skip weighing"] if back else
                  [d[0], d[1], d[2], "Press yellow: weigh", msg or scale_hint or ("Hold red: reject AI" if ai_matched else "")],
-        "ready": ["%.0f g" % held if held is not None else "-", d[0], d[1], "Hold yellow: save",
+        "ready": ["%.0f g" % held if held is not None else "-", d[0], d[1],
+                  "Older Hub" if f.get("waiting") and f.get("older") else "Hold yellow: save",
                   msg or ("Yel:reweigh Red:rej" if ai_matched else "Press yel: re-weigh")],
         "saving": ["Saving...", d[0], d[1], "", ""],
         "done": [d[0], d[1], d[2], d[3] if back else "", ""],

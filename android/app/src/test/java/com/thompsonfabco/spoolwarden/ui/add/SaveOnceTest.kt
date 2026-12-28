@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.ui.add
 
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.drafts.Draft
 import com.thompsonfabco.spoolwarden.drafts.DraftStore
 import com.thompsonfabco.spoolwarden.net.Api
 import com.thompsonfabco.spoolwarden.net.FilamentChoice
@@ -8,6 +9,8 @@ import com.thompsonfabco.spoolwarden.net.pinnedClient
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
@@ -88,9 +91,9 @@ class SaveOnceTest {
         }
     }
 
-    private fun CoroutineScope.flow(hub: Hub, draftId: String? = null) = AddViewModel(
+    private fun CoroutineScope.flow(hub: Hub, draftId: String? = null, io: CoroutineDispatcher = Dispatchers.Unconfined) = AddViewModel(
         api = IntakeApi.of(hub.api), store = DraftStore(tmp.root), taps = emptyFlow(), draftId = draftId, manual = true,
-        io = Dispatchers.Unconfined, ownScope = this, onDraftSaveError = {},
+        io = io, ownScope = this, onDraftSaveError = {},
     )
 
     private fun AddViewModel.pick() =
@@ -239,6 +242,27 @@ class SaveOnceTest {
             vm.state.first { it.stage == Stage.Done }
             assertEquals(setOf("items", "dry_run"), Json.parseToJsonElement(hub.saves.last()).jsonObject.keys)
         }
+    }
+
+    @Test fun givingUpASaveNeverLeavesTheDraftWithoutItsWarning() = flowTest {
+        val hub = Hub(null, refused(400, null, "bad_request"))
+        val onDisk = mutableListOf<Draft>() // the draft after every piece of disk work, where a kill could leave it
+        val watched = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                block.run()
+                onDisk += DraftStore(tmp.root).list()
+            }
+        }
+        val vm = flow(hub, io = watched)
+        vm.pick()
+        vm.send()
+        hub.keyed = null
+        vm.send()
+        onDisk.clear()
+        vm.addAgainOnOlderHub()
+        vm.state.first { it.stage == Stage.Preview }
+        assertTrue(onDisk.any { it.pendingSave == null })
+        assertTrue(onDisk.all { it.pendingSave != null || it.addedBefore != null })
     }
 
     @Test fun aBusyHubKeepsTryAgain() = flowTest {
