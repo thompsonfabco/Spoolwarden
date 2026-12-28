@@ -10,6 +10,9 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **Answer the questions about filament use.** The Hub takes each print's filament off once. When it cannot tell whether that happened, or whether a printer reported an old print again or printed it a second time, the entry waits for you to choose **Taken off** or **Not taken off** (**Printers**, live view, **Filament used**, or the web app).
 - **A tag reader admitted only by its address now just looks up tags.** After the update a reader that changed spools is refused (403). Checks names the addresses. A registered Klipper printer at the same address keeps its rights, and `sudo spoolwarden config set inventory_reader_only off` lets these readers change spools again.
 - **The administrator address list also applies without multi-user login.** If the list is set, then while multi-user login is off the phone page on the Hub and older pairings with full rights are refused from addresses that are not on it. `sudo spoolwarden enterprise clear-allowlist` clears the list.
+- **Update Slicer Sync on each PC, then install the PrusaSlicer and SuperSlicer presets again.** With presets that 0.8.2 installed, these slicers print the first layer at their own 200 °C on a cold bed. After the Hub, update Slicer Sync, close the slicer and run `spoolwarden-sync exports --target prusa --install` (or `--target superslicer`). A preset you changed in the slicer is not replaced: set its two first-layer temperatures yourself.
+- **Klipper printers: Moonraker is no longer restarted without Klipper.** Where the Hub or the printer add-on restarts Moonraker on an idle printer (for example when a printer is moved to this Hub), it restarts Klipper first, so the printer has to home again. After any other restart of Moonraker (v0.10.0 and v0.11.0), also after an update, restart Klipper (`RESTART` in the console) before you choose another spool; otherwise that spool is charged for all filament fed since Klipper started.
+- **An old label that carries only a spool number, of a number an earlier spool had, opens nothing now.** Find the spool in your hand under **Spools** and print it a new label.
 - **The old importers stay until 0.10.0.** 0.8.0 said they would be removed in 0.9.0: `sudo spoolwarden inventory import --from-url` and `--from-file` still work in this release.
 - **Emergency override files no longer work.** `break-glass.xml` and `setup_code_fallback` change no sign-in or network rule, and Checks names a leftover file that would have. `enterprise disable-login` is refused. To get back in, use `sudo spoolwarden enterprise reset-password <username>` or `sudo spoolwarden enterprise create-admin <username>` at the Hub.
 - **A Hub that had Enterprise set up and loses its settings answers 503** instead of opening without sign-in, also when Enterprise was turned off again. The message says what to do; `sudo spoolwarden enterprise policy repair` writes a new policy when the stored one is damaged.
@@ -35,7 +38,7 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - **Remove Enterprise.** `sudo spoolwarden enterprise remove` takes it off a Hub that has not moved and has Enterprise turned off, after a verified encrypted backup. The database is stopped, not deleted.
 - **A lost master key has a way on.** The Hub never makes a new key in place of a lost one. Import the saved key with `sudo spoolwarden enterprise key-import FILE`. If it is lost for good, `sudo spoolwarden enterprise key-start-anew` lists what can no longer be opened and, after you type `new-key`, lets you enter it again.
 - **Old print files can be cleaned up** (Print Management). It is off until you set a number of days: **Production**, **Print files**, or `sudo spoolwarden config set print_files.keep_days 90`. A removed file comes back only by uploading it again or from an older backup.
-- **Saving spools no longer doubles them after a stop.** Press **Try again**, or let the Hub finish. What is covered is in [the user guide](../docs/user-guide.md#when-a-save-gets-no-answer).
+- **Saving spools no longer doubles them after a stop.** Press **Try again**, or let the Hub finish. The Claude connector is not covered: asking it to add the same spools a second time adds them again. What is covered is in [the user guide](../docs/user-guide.md#when-a-save-gets-no-answer).
 - **Importing the same spool list again asks first.** It adds nothing unless you choose **Add all … again** or use `--again`. One file adds at most 10,000 spools. See [Importing a spool list twice](../docs/user-guide.md#importing-a-spool-list-twice), also if an import was unfinished before the update.
 - **Secrets are hidden in logs shown** on the Hub page and by `spoolwarden logs`, in reports, alerts and the activity list. The log files themselves and the Enterprise audit export are not changed. Not every secret can be recognised: read a log before you share it.
 - **Rules can send an alert**, and the schedule recalculation rule now runs with nobody signed in. See [Rules](../docs/user-guide.md#rules). The alerts have a switch of their own, **Alerts from your rules**.
@@ -73,31 +76,38 @@ Draft notes. See [0.8.2](v0.8.2.md) for the current release. Update the Hub with
 - The updated Hub also takes the install report of a very large preset library.
 - A PrusaSlicer or SuperSlicer preset install that was stopped, or whose preset folder moved, can be cleared with `spoolwarden-sync recover --target prusa --reconcile`, and the messages say what is wrong.
 
+## Known limits
+
+- A restore is refused when a folder it replaces is a disk or bind mount of its own, or has one inside it (the Hub's data on a second disk, for example). The refusal names the steps that work.
+- Filament use that Moonraker could not yet hand over while the Hub was away is kept in Moonraker's memory only. If Moonraker restarts before the Hub is back, it is lost: correct the spool's weight by hand.
+
 ## Going back
 
 **Before you update**, make a backup and copy it off the Hub computer: `sudo spoolwarden backup create`. Keep the backup password with it if you set one. With Enterprise on, also save the master key, which is in no backup: `sudo spoolwarden enterprise key-export --out FILE`.
 
-**A Hub on PostgreSQL cannot go back to 0.8.2.** Any other Hub goes back in one of two ways.
+**A Hub on PostgreSQL cannot go back to 0.8.2.** Neither can a Hub with Enterprise on where PostgreSQL 16 is neither installed nor offered by Ubuntu (Ubuntu 26.04). Any other Hub goes back in one of two ways.
 
 ### With the rollback command
 
 `sudo spoolwarden update --rollback` goes back to the version the Hub still keeps. It refuses, and changes nothing:
 
-- without a checked backup from the last 24 hours (the nightly one counts);
-- while a printer that is neither Bambu nor Klipper is registered;
-- while a rule with `hub.send_alert` is saved (remove such rules first, also before installing an older release by hand);
-- while a printer is mapping slots or loading a spool, or print work is running;
-- when no earlier version is kept, or the disk is too full.
+- without a checked backup from the last 24 hours (the nightly one counts): run `sudo spoolwarden backup create`, then the rollback again;
+- while a printer that is neither Bambu nor Klipper is registered: remove that printer, and add it again after you update;
+- while a rule with `hub.send_alert` is saved: remove such rules (also before installing an older release by hand);
+- while a printer is mapping slots or loading a spool, or print work is running: wait until it has ended;
+- when the disk is too full: free space (`df -h`);
+- when no earlier version is kept: only a fresh install helps;
+- with Enterprise on, when 0.8.2 needs a PostgreSQL package that is neither installed nor offered by this Ubuntu: nothing helps, a fresh install cannot set Enterprise up there either.
 
 ### With a fresh install of 0.8.2
 
-Use this when the command refuses. What you did after the update is lost. A backup made now is for coming back to 0.9.0 later; 0.8.2 is restored from the backup made **before** the update.
+Use this only when no cure above helps, for example because no earlier version is kept. What you did after the update is lost. A backup made now is for coming back to 0.9.0 later; 0.8.2 is restored from the backup made **before** the update.
 
 1. Copy that backup and its password to another computer.
 2. Use another computer, or remove the Hub from this one with `sudo spoolwarden uninstall --purge`, which also deletes its data and its backups.
 3. Download `spoolwarden-0.8.2.tar.gz` from the [0.8.2 release](https://github.com/thompsonfabco/Spoolwarden/releases/tag/v0.8.2), unpack it with `tar xzf`, and in that folder run `sudo ./install.sh --restore BACKUP` (add `--password-file FILE` for an encrypted backup).
 
-On a computer with another name, pair phones and Slicer Sync again. With Enterprise on, these steps are not enough: the database and the master key are brought back by hand (not possible on Ubuntu 26.04), as in the [0.8.2 Enterprise guide](https://github.com/thompsonfabco/Spoolwarden/blob/v0.8.2/docs/enterprise.md#8-backup-restore-and-disaster-recovery).
+On a computer with another name, pair phones and Slicer Sync again. With Enterprise on, these steps are not enough: the database and the master key are brought back by hand (not possible where PostgreSQL 16 is not offered, as on Ubuntu 26.04), as in the [0.8.2 Enterprise guide](https://github.com/thompsonfabco/Spoolwarden/blob/v0.8.2/docs/enterprise.md#8-backup-restore-and-disaster-recovery).
 
 ### What you will notice on 0.8.2
 

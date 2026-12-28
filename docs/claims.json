@@ -2171,13 +2171,13 @@
       "scope": "A save of new spools that got no answer can be sent again without adding them twice.",
       "proof": [
         {
-          "file": "docs/user-guide.md",
-          "has": "When a save gets no answer"
+          "file": "server/spoolwarden/inventory/save_replay.py",
+          "has": "def save_once("
         }
       ],
       "result": "The function is in the code.",
       "test_result": "not run for this row",
-      "limit": "Not with a plugin's inventory or in the demo.",
+      "limit": "Not with a plugin's inventory or in the demo, and not for the Claude connector, which can add spools twice.",
       "wording": [],
       "places": [
         {
@@ -2231,8 +2231,8 @@
       "scope": "Old print files can be cleaned up.",
       "proof": [
         {
-          "file": "docs/enterprise.md",
-          "has": "print_files"
+          "file": "server/spoolwarden/plugins/print_management/file_cleanup.py",
+          "has": "def run():"
         }
       ],
       "result": "The function is in the code.",

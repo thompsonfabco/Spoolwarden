@@ -2111,12 +2111,21 @@ version it replaced: `sudo spoolwarden update --rollback` goes back to that one.
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
 
 **Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
-Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses without a checked
-backup from the last 24 hours, while a printer that is neither Bambu nor Klipper is registered, while a rule with
-`hub.send_alert` is saved, while a printer is mapping or loading or print work is running, when no earlier version is
-kept, and on a Hub whose PostgreSQL data the older release cannot read. The other way is a fresh install of the older
-release with the backup made before the update (`sudo ./install.sh --restore BACKUP` in its unpacked folder); what
-was done since the update is lost. The release notes of each version say what else to watch.
+Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`). `update --rollback` refuses, changing nothing,
+and most refusals have a cure:
+
+- no checked backup from the last 24 hours: run `sudo spoolwarden backup create`, then roll back again;
+- a printer that is neither Bambu nor Klipper is registered: remove it, and add it again after you update;
+- a rule with `hub.send_alert` is saved: remove such rules;
+- a printer is mapping or loading, or print work is running: wait until it has ended;
+- the disk is too full: free space (`df -h`).
+
+Only when no cure helps (for example, no earlier version is kept), install the older release afresh with the backup made
+before the update (`sudo ./install.sh --restore BACKUP` in its unpacked folder, on another computer or after
+`sudo spoolwarden uninstall --purge`); what was done since the update is lost. A Hub whose PostgreSQL data the older
+release cannot read does not go back. Neither does a Hub with Enterprise on whose older release needs a PostgreSQL
+package that is neither installed nor offered by this Ubuntu: the command refuses, and a fresh install cannot set
+Enterprise up there. The release notes of each version say what else to watch.
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
 a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
 PostgreSQL is in recovery or its database conversion is running, updates are refused.
@@ -2174,5 +2183,6 @@ all spool data and backups:
 sudo spoolwarden uninstall --purge
 ```
 
-It asks you to type `purge` to confirm. `--purge` also removes the certbot timer drop-in
+It asks you to type `purge` to confirm. On a Hub that keeps its data in PostgreSQL, the purge removes nothing until you
+name a way back: see [Proof before a purge](enterprise.md#proof-before-a-purge). `--purge` also removes the certbot timer drop-in
 `/etc/systemd/system/certbot.timer.d/acme-window.conf` (the `remote.acme_window` setting).
