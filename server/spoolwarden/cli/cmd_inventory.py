@@ -29,7 +29,12 @@ def _run_pending(word: str, yes: bool) -> int:
     """Run the pending import or Klipper request the console or `get.sh` left (root)."""
     if not context._require_root():
         return output.NEEDS_SUDO
-    if (rc := output.confirm(f"Run the pending {word} now?", yes=yes, doing=f"the pending {word}",
+    question = f"Run the pending {word} now?"
+    if word == "klipper-compat" and inventory_migration.pending_writes_printers():
+        from ..moonraker_takeover import HOME_NOTE
+
+        question += " " + HOME_NOTE
+    if (rc := output.confirm(question, yes=yes, doing=f"the pending {word}",
                              rerun=f"sudo spoolwarden {word} --pending --yes")) is not None:
         return rc
     return int(inventory_migration.run_pending())
@@ -92,6 +97,8 @@ def _follow_registry(yes: bool) -> int:
         output.note(f"{skip.name} is not admitted: {takeover.REASON_TEXT[skip.reason]}.")
     for line in result.instructions:
         output.note(f"On {line.name}, set: {line.line}")
+    if result.instructions:
+        output.note(takeover.RESTART_NOTE)
     return 0
 
 

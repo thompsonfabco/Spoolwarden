@@ -56,7 +56,8 @@ class FakeMoonraker:
                                        "toolhead": {"extruder": "extruder"},
                                        "extruder": {"temperature": 25.0, "target": 0.0},
                                        "heater_bed": {"temperature": 24.0, "target": 0.0},
-                                       "virtual_sdcard": {"progress": 0.0}}
+                                       "virtual_sdcard": {"progress": 0.0},
+                                       "idle_timeout": {"state": "Ready"}}
         self.klippy_state, self.state_message, self.hostname = "ready", "Printer is ready", "fakeprinter"
         self.subscribe_refused = False      # as Moonraker answers a subscribe with Klipper's host disconnected
         self.spool_id: int | None = None

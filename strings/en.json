@@ -7121,6 +7121,7 @@
   "inv_klipper_reader_only_help": "A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.",
   "inv_klipper_readers_only": "Tag readers only look up tags: on.",
   "inv_klipper_readers_open": "Tag readers only look up tags: off. They may change spools.",
+  "inv_klipper_home": "An idle printer's Klipper restarts with its Moonraker, so the printer has to home again.",
   "inv_klipper_started": "The change is running.",
   "inv_fields_title": "Field definitions",
   "inv_fields_key": "Key",

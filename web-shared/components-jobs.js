@@ -46,6 +46,8 @@ const clock = (s) => (s < 60 ? t("job_time_seconds", { seconds: s }) : t("job_ti
 const newest = (text) => text.trimEnd().split("\n").pop().replace(/^==> /, "");
 // a text with `code` parts (restart_timeout_line) as nodes
 const parts = (s) => s.split("`").map((p, i) => (i % 2 ? E("code", "mono", p) : p));
+// a log line that asks something of the owner (Klipper compatibility: moonraker_takeover.RESTART_NOTE, a line to set)
+const ASKS = /restart Klipper \(`RESTART` in the console\)|^On .+, set: /m;
 const UPDATED = "sw.updated";
 const RESTORED = "sw.restore";      // the tab keeps the run of a restore it followed, so that a reload can show its result
 const keep = (id) => { try { if (id) sessionStorage.setItem(RESTORED, id); else sessionStorage.removeItem(RESTORED); } catch (e) { /* not kept */ } };
@@ -250,6 +252,7 @@ export function create(o) {
     // the toast repeats the end line for the eye; the strip's status area is what is announced
     const tt = toast(ok ? end : t("job_failed_toast", { title: ttl }), ok ? "ok" : "bad");
     tt.setAttribute("aria-hidden", "true");
+    if (ASKS.test(text)) { open(false); log.scrollTop = log.scrollHeight; }   // not left in a closed log
     if (o.onEnd) o.onEnd(r, ttl);
     if (missed && missed.id && missed.id === r.run) missed.done(endOf(r));       // a refresh of the page may have found it before the slow question did
     told(endOf(r));

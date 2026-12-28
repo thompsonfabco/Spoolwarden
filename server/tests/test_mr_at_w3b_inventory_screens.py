@@ -41,3 +41,29 @@ def test_a_long_filament_name_wraps_in_the_inventory_screen(hub, tmp_path):
     out = drive(hub, tmp_path, "w3b_long", LONG_DRIVE, LONG_ARM, width=650)
     assert out["page"][0] <= out["page"][1], "the page scrolls sideways"
     assert out["name"][0] <= out["name"][1], "the name runs out of its card"
+
+
+# the questions before the Klipper compatibility is turned on, without and with "Set it on the printer for me"
+KLIPPER_DRIVE = """
+await pageUp();
+await unlockWithCode();
+location.hash = "#inventory/klipper";
+const button = await until(() => $('[data-action="klipper-enable"]'), "the Klipper screen");
+const question = async () => {
+  button.click();
+  const dlg = await until(() => $("dialog[open]"), "the question");
+  const text = dlg.textContent;
+  dlg.close();
+  await until(() => !dlg.isConnected, "the question to close");
+  return text;
+};
+const plain = await question();
+$$("label").find((l) => l.textContent.includes(T("inv_klipper_write"))).querySelector("input").click();
+return { plain, writes: await question(), home: T("inv_klipper_home") };
+"""
+
+
+def test_the_page_says_before_it_sets_a_printer_that_the_printer_homes_again(hub, tmp_path):
+    out = drive(hub, tmp_path, "w3b_klipper", KLIPPER_DRIVE)
+    assert "home again" in out["home"]
+    assert out["home"] in out["writes"] and out["home"] not in out["plain"]

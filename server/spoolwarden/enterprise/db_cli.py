@@ -785,7 +785,7 @@ def refuse_login_override(err_line: Callable[[str], None], *, network: bool = Fa
     message = ("Emergency access requires the root terminal. Run sudo spoolwarden enterprise reset-password "
                "<username> or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
     if network:
-        message += " To remove the administrator allow-list, run sudo spoolwarden enterprise clear-allowlist."
+        message += " To remove the administrator allow-list, run sudo spoolwarden enterprise clear-allowlist"
     err_line(message)
     return 1
 

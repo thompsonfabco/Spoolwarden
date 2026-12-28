@@ -1,4 +1,6 @@
 from contextlib import closing
+import re
+import ast
 import http.server
 import json
 import math
@@ -460,8 +462,12 @@ def test_enable_saves_nothing_when_the_settings_cannot_be_read_again(listener, m
 class _Printer:
     """A Moonraker file API on 127.0.0.1: moonraker.conf kept in memory, every call logged in order."""
 
-    def __init__(self, text, *, keep_writes=True, effective=None):
+    def __init__(self, text, *, keep_writes=True, effective=None, print_state="standby", idle="Ready", klipper_fails=False,
+                 heaters=None, moonraker_fails=False):
+        self.heaters = dict(heaters or {})          # heater name -> target
+        self.moonraker_fails = moonraker_fails      # Moonraker refuses its own restart
         self.text, self.keep_writes, self.log = text, keep_writes, []
+        self.print_state, self.idle, self.klipper_fails = print_state, idle, klipper_fails   # print_state None: unreadable
         self.effective = effective if effective is not None else {}      # what /server/config reports
         handler = self._handler()
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -501,8 +507,21 @@ class _Printer:
                         owner.text = text
                     owner.last_upload = body
                     self._send(b'{"result": {"item": {}}}')
+                elif self.path == "/printer/objects/query":
+                    wanted = json.loads(body or b"{}").get("objects", {})
+                    status = {name: {"target": owner.heaters[name]} for name in wanted if name in owner.heaters}
+                    if "print_stats" in wanted:
+                        owner.log.append("state")
+                        if owner.print_state is not None:
+                            status = {"print_stats": {"state": owner.print_state}, "idle_timeout": {"state": owner.idle},
+                                      "heaters": {"available_heaters": list(owner.heaters)}}
+                    self._send(json.dumps({"result": {"status": status}}).encode())
                 else:
                     owner.log.append("restart " + self.path)
+                    if (owner.klipper_fails and self.path == "/printer/restart") or (
+                            owner.moonraker_fails and self.path == "/server/restart"):
+                        self.send_error(500)
+                        return
                     self._send(b'{"result": "ok"}')
 
         return Handler
@@ -530,9 +549,97 @@ def test_enable_writes_the_printer_setting_reads_it_back_then_restarts_moonraker
     _resolver(monkeypatch, {"a.test": ["127.0.0.1"]})
     listener.printers = {"a": _klipper("a", "a.test", port=fake.port)}
     result = takeover.enable(LAN_CFG, ["a"], write_printer_config=True)
-    assert result.written == ("a",) and result.instructions == ()
-    assert fake.log == ["read", "write", "read", "restart /machine/services/restart?service=moonraker"]
+    assert result.written == ("a",) and result.instructions == () and result.tell == ()
+    assert fake.log == ["read", "write", "read", "state", "restart /printer/restart",
+                        "restart /server/restart"]
     assert fake.text == ("[server]\nhost: 0.0.0.0\n\n[spoolman]\nserver: http://192.168.50.2:7912\nsync_rate: 5\n")
+
+
+@pytest.mark.parametrize("state", [{"print_state": "printing"}, {"print_state": "paused"}, {"idle": "Printing"},
+                                   {"print_state": None}], ids=["printing", "paused", "busy", "unreadable"])
+def test_enable_never_restarts_klipper_on_a_printer_that_is_not_idle(listener, monkeypatch, moonraker_conf, state):
+    fake = moonraker_conf("[server]\n", **state)
+    _resolver(monkeypatch, {"a.test": ["127.0.0.1"]})
+    listener.printers = {"a": _klipper("a", "a.test", port=fake.port)}
+    result = takeover.enable(LAN_CFG, ["a"], write_printer_config=True)
+    assert result.written == ("a",) and len(result.tell) == 1
+    assert [e for e in fake.log if e.startswith("restart")] == ["restart /server/restart"]
+
+
+def test_enable_keeps_the_setting_and_tells_when_klipper_does_not_restart(listener, monkeypatch, moonraker_conf):
+    fake = moonraker_conf("[server]\n", klipper_fails=True)
+    _resolver(monkeypatch, {"a.test": ["127.0.0.1"]})
+    listener.printers = {"a": _klipper("a", "a.test", port=fake.port)}
+    result = takeover.enable(LAN_CFG, ["a"], write_printer_config=True)
+    assert result.written == ("a",) and len(result.tell) == 1 and fake.text != "[server]\n"      # the setting stays
+    assert fake.log[-1] == "restart /server/restart"
+
+
+def _enable_one(listener, monkeypatch, fake):
+    _resolver(monkeypatch, {"a.test": ["127.0.0.1"]})
+    listener.printers = {"a": _klipper("a", "a.test", port=fake.port)}
+    return takeover.enable(LAN_CFG, ["a"], write_printer_config=True)
+
+
+@pytest.mark.parametrize("heaters", [{"extruder": 60.0, "heater_bed": 0.0}, {"extruder": 0.0, "heater_generic chamber": 40.0}],
+                         ids=["nozzle", "chamber"])
+def test_enable_leaves_klipper_alone_while_a_heater_has_a_target(listener, monkeypatch, moonraker_conf, heaters):
+    fake = moonraker_conf("[server]\n", heaters=heaters)
+    result = _enable_one(listener, monkeypatch, fake)
+    assert "restart /printer/restart" not in fake.log and takeover.RESTART_NOTE in result.tell[0]
+
+
+def test_enable_restarts_klipper_when_every_heater_target_is_zero(listener, monkeypatch, moonraker_conf):
+    fake = moonraker_conf("[server]\n", heaters={"extruder": 0.0, "heater_bed": 0.0})
+    result = _enable_one(listener, monkeypatch, fake)
+    assert "restart /printer/restart" in fake.log and result.tell == ()
+
+
+@pytest.mark.parametrize("state,klipper", [({}, "Klipper restarted"), ({"print_state": "printing"}, "Klipper was not restarted")],
+                         ids=["idle", "printing"])
+def test_enable_says_which_restart_failed_and_keeps_the_written_setting(listener, monkeypatch, moonraker_conf, state, klipper):
+    fake = moonraker_conf("[server]\n", moonraker_fails=True, **state)
+    result = _enable_one(listener, monkeypatch, fake)
+    assert result.written == ("a",) and result.instructions == () and fake.text != "[server]\n"
+    assert klipper in result.tell[0] and "Moonraker did not restart" in result.tell[0]
+    assert takeover.RESTART_NOTE in result.tell[0]
+
+
+def test_the_sentence_says_to_wait_for_the_end_of_a_print():
+    assert "when no print is running" in takeover.RESTART_NOTE
+
+
+@pytest.mark.parametrize("tell,lines", [((f"On Voron: {takeover.RESTART_NOTE}",), ()), ((), (takeover.Instruction("a", "Voron", "the line to set"),))],
+                         ids=["not-restarted", "set-by-hand"])
+def test_the_console_job_says_the_restart_sentence(monkeypatch, capsys, tell, lines):
+    from spoolwarden import inventory_migration
+
+    policy = types.SimpleNamespace(clients=("127.0.0.1",))
+    monkeypatch.setattr(takeover, "enable", lambda *a, **k: takeover.EnableResult(policy, (), (), lines, tell))
+    monkeypatch.setattr(inventory_migration, "read_report", lambda: None)
+    assert inventory_migration._run_klipper({"action": "enable", "write_printer_config": "true"}) == 0
+    assert takeover.RESTART_NOTE in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("writes", [True, False])
+def test_the_command_says_before_it_asks_that_the_printer_homes_again(monkeypatch, writes):
+    from spoolwarden import inventory_migration
+    from spoolwarden.cli import cmd_inventory
+
+    asked = []
+    monkeypatch.setattr(cmd_inventory.context, "_require_root", lambda: True)
+    monkeypatch.setattr(cmd_inventory.output, "confirm", lambda question, **kw: asked.append(question) or 1)
+    monkeypatch.setattr(inventory_migration, "pending_writes_printers", lambda: writes)
+    assert cmd_inventory._run_pending("klipper-compat", False) == 1
+    assert (takeover.HOME_NOTE in asked[0]) is writes
+
+
+def test_the_restart_sentence_is_the_same_everywhere():
+    root = Path(__file__).resolve().parents[2]
+    for name in ("docs/klipper.md", "printer-pack/README.md"):
+        assert takeover.RESTART_NOTE in " ".join((root / name).read_text(encoding="utf-8").split()), name
+    pack = (root / "printer-pack" / "sw_pack.py").read_text(encoding="utf-8")
+    assert ast.literal_eval(re.search(r"^RESTART_NOTE = (\(.*?\))$", pack, re.M | re.S).group(1)) == takeover.RESTART_NOTE
 
 
 def test_enable_adds_the_section_when_the_printer_has_none(listener, monkeypatch, moonraker_conf):
@@ -815,3 +922,34 @@ def test_a_name_that_does_not_answer_holds_one_request_and_a_new_address_is_seen
     takeover._looks[("slow.example", 7125)]["at"] -= takeover.LOOKUP_KEEP_S
     assert takeover.admitted_names({"a": printer}, ["192.168.1.51"]) == ["Slow"]
     assert len(asked) == 2
+
+
+def test_follow_says_the_restart_sentence_after_the_lines_to_set(monkeypatch):
+    from spoolwarden.cli import cmd_inventory
+
+    policy = types.SimpleNamespace(clients=("127.0.0.1",))
+    lines = (takeover.Instruction("a", "Voron", "the line to set"),)
+    said = []
+    monkeypatch.setattr(cmd_inventory.context, "_require_root", lambda: True)
+    monkeypatch.setattr(takeover, "follow_now", lambda cfg: takeover.EnableResult(policy, (), (), lines))
+    monkeypatch.setattr(cmd_inventory, "_refresh_report", lambda: None)
+    monkeypatch.setattr(cmd_inventory.output, "result", said.append)
+    monkeypatch.setattr(cmd_inventory.output, "note", said.append)
+    assert cmd_inventory._follow_registry(True) == 0
+    assert said[-1] == takeover.RESTART_NOTE
+
+
+def test_the_update_says_the_restart_sentence_for_a_printer_whose_klipper_did_not_restart(monkeypatch):
+    from spoolwarden import update_migration
+    from spoolwarden.bridge import registry
+
+    off = [types.SimpleNamespace(printer_id="a", reason="elsewhere")]
+    monkeypatch.setattr(takeover, "printers_off_hub", lambda cfg: off)
+    monkeypatch.setattr(registry, "load", lambda: {"a": _klipper("a", "a.test")})
+    monkeypatch.setattr(takeover, "point_at_hub", lambda *a, **k: (("a",), (), (f"On Voron: {takeover.RESTART_NOTE}",)))
+    notes, said = [], []
+    monkeypatch.setattr(update_migration, "_migration",
+                        lambda: types.SimpleNamespace(refresh_printers_pending=lambda: None, add_report_notes=notes.extend))
+    update_migration.repoint_printers(object(), out=said.append)
+    assert said[0] == takeover.HOME_NOTE and f"On Voron: {takeover.RESTART_NOTE}" in said
+    assert notes == [f"On Voron: {takeover.RESTART_NOTE}"]

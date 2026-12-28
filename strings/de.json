@@ -7121,6 +7121,7 @@
   "inv_klipper_reader_only_help": "Ein über seine Adresse zugelassener Tag-Leser kann keine Spulen ändern. Ein registrierter Drucker unter derselben Adresse behält seine Rechte.",
   "inv_klipper_readers_only": "Tag-Leser schlagen nur Tags nach: ein.",
   "inv_klipper_readers_open": "Tag-Leser schlagen nur Tags nach: aus. Sie dürfen Spulen ändern.",
+  "inv_klipper_home": "Bei einem untätigen Drucker startet Klipper zusammen mit Moonraker neu, der Drucker muss danach erneut referenziert werden.",
   "inv_klipper_started": "Die Änderung läuft.",
   "inv_fields_title": "Felddefinitionen",
   "inv_fields_key": "Schlüssel",
