@@ -64,14 +64,14 @@ def _etc(tmp_path: Path, enterprise: bool = True) -> Path:
 
 
 @pytest.mark.parametrize("trace, enterprise, stops", [("restore", True, True), ("", True, False), ("kept", True, False),
-                                                      ("unknown", True, False), ("restore", False, False)])
+                                                      ("unknown", True, True), ("restore", False, False)])
 def test_a_restore_marked_in_the_database_stops_the_run_once_the_driver_is_in(tmp_path, trace, enterprise, stops):
     _stand_in(tmp_path, "from spoolwarden.enterprise.store.restore import situation\n"
               f"situation.database_trace = lambda: {trace!r}\nsituation.advice = lambda: 'run the word'")
     done = _run('set -eu\ndie() { echo "$*" >&2; exit 1; }\nAGAIN=again; VENV="$1"\n' + _block("marks asked again")
                 + "echo went-on\n", tmp_path / "venv", etc=_etc(tmp_path, enterprise))
     assert (done.returncode, "went-on" in done.stdout) == ((1, False) if stops else (0, True)), done.stderr
-    if stops:
+    if stops and trace != "unknown":
         assert dm.REASONS[dm.RESTORE_INTERRUPTED] in done.stderr and "run the word" in done.stderr
     assert _TEXT.index("# END database driver") < _TEXT.index("# BEGIN marks asked again") < \
         _TEXT.index("datastore establish ||")
@@ -169,3 +169,78 @@ def test_a_moved_hub_whose_python_changed_is_asked_by_this_release(tmp_path, whe
         assert "run the install command again" in done.stderr
     assert record.read_bytes() == before and list((tmp_path / "opt").iterdir()) == []
     assert gone or (tmp_path / "venv" / "bin" / "python").read_text(encoding="utf-8") == _GONE
+
+
+@pytest.mark.parametrize("second, stops", [("", False), ("restore", True), ("unknown", True)])
+def test_a_database_that_cannot_be_asked_is_started_and_asked_again(tmp_path, second, stops):
+    count = tmp_path / "asked"    # one mark for each question
+    _stand_in(tmp_path, "from pathlib import Path\nfrom spoolwarden.enterprise.store.restore import situation\n"
+              f"def trace():\n    p = Path({str(count)!r})\n    n = len(p.read_text()) if p.exists() else 0\n"
+              f"    p.write_text('x' * (n + 1))\n    return 'unknown' if n == 0 else {second!r}\n"
+              "situation.database_trace = trace\nsituation.advice = lambda: 'run the word'")
+    made = tmp_path / "pg" / "18" / "spoolwarden"    # the Hub's own cluster
+    made.mkdir(parents=True)
+    (made / ".fk-installed").write_text("", encoding="utf-8")
+    done = _run('set -eu\ndie() { echo "$*" >&2; exit 1; }\nAGAIN=again; VENV="$1"; PG_ETC="$2"\n'
+                'systemctl() { echo "systemctl $*"; }\n' + _block("marks asked again") + "echo went-on\n",
+                tmp_path / "venv", tmp_path / "pg", etc=_etc(tmp_path))
+    assert (done.returncode, "went-on" in done.stdout) == ((1, False) if stops else (0, True)), done.stderr
+    assert "systemctl enable --now postgresql@18-spoolwarden.service" in done.stdout and count.read_text() == "xx"
+    if second == "unknown":
+        assert "could not be asked whether a restore is unfinished, also after starting it" in done.stderr
+    if second == "restore":
+        assert "run the word" in done.stderr
+
+
+@pytest.mark.parametrize("stops_at", ["driver", "record", None])
+def test_every_end_after_the_timers_were_stopped_starts_them_and_says_so(tmp_path, stops_at):
+    """The whole stretch in one piece: the program files go in between the stop and the start."""
+    start, end = _TEXT.index("# BEGIN timers on the way out"), _TEXT.index("if [ -n \"$LEGACY_LIB\" ]")
+    stand = _stand_in(tmp_path / "kept", "import subprocess, types\n"
+                      + ("sys.modules['psycopg'] = None\n" if stops_at == "driver" else
+                         "from spoolwarden.enterprise.store.restore import situation\n"
+                         "situation.database_trace = lambda: ''\n") +
+                      f"subprocess.run = lambda *a, **k: types.SimpleNamespace(returncode={int(stops_at == 'driver')})")
+    stand.write_text(stand.read_text(encoding="utf-8").replace("#!/bin/sh\n", '#!/bin/sh\n[ "$1" != -m ] || exit 0\n'),
+                     encoding="utf-8")
+    command = tmp_path / "kept" / "spoolwarden"    # the new program's command
+    command.write_text(f"#!/bin/sh\nexit {int(stops_at == 'record')}\n", encoding="utf-8")
+    command.chmod(0o755)
+    (tmp_path / "opt").mkdir()
+    running = f"{_USER}-backup.timer"
+    code = (f'set -euo pipefail\ndie() {{ echo "$*" >&2; exit 1; }}\nAGAIN=again; SERVICE_USER={_USER}; VENV="$1/venv"\n'
+            'OPT="$1/opt"; HERE="$1"; WHEEL=spoolwarden-0.9.0-py3-none-any.whl; rebuild=1; PG_ETC="$1/pg"\n'
+            f'systemctl() {{ case "$1 ${{!#}}" in "is-active {running}") return 0 ;; is-active*) return 3 ;; esac; '
+            'echo "$1 ${!#}"; }\n'
+            'python3() { mkdir -p "$VENV/bin"; cp "' + str(stand) + '" "$VENV/bin/python"; cp "' + str(command)
+            + '" "$VENV/bin/spoolwarden"; }\ninstall_program() { :; }\n' + _function("begin_program_files")
+            + _function("end_program_files") + "begin_program_files\n" + _TEXT[start:end])
+    etc = _etc(tmp_path)
+    done = _run(code, tmp_path, etc=etc)
+    assert done.returncode == int(stops_at is not None), done.stderr
+    if stops_at == "driver":    # no timer may run a job without the driver: it is named instead
+        assert "PostgreSQL driver could not be installed" in done.stderr
+        assert f"stay stopped, the daily backup among them if listed: {running}" in done.stderr
+    else:
+        assert done.stdout.count(f"start {running}") == 1, done.stderr
+        assert (f"were started again: {running}" in done.stderr) == (stops_at is not None), done.stderr
+
+
+@pytest.mark.datastore_record
+@pytest.mark.parametrize("mode, built", [("HOME", False), ("LEGACY_SPLIT", False), (None, False),
+                                         ("unreadable", True), ("RECOVERY_REQUIRED", True)])
+def test_the_program_to_ask_is_set_up_only_where_a_restore_could_be(tmp_path, wheel, mode, built):    # noqa: F811
+    authority = tmp_path / "authority"
+    authority.mkdir()
+    _etc(tmp_path)
+    if mode:
+        (authority / dm.RECORD_NAME).write_text("x" if mode == "unreadable" else f"<mode>{mode}</mode>", encoding="utf-8")
+    done = _moved_python(tmp_path, wheel, setup=False)    # a set-up that fails: going on proves that none was tried
+    assert ("went-on" in done.stdout) != built, done.stderr
+
+
+def test_the_folders_a_killed_run_left_are_removed(tmp_path):
+    (tmp_path / ".asking.abc123" / "venv").mkdir(parents=True)
+    done = _run('set -eu\ndie() { echo "$*" >&2; exit 1; }\nOPT="$1"; VENV="$1/venv"; AUTHORITY_DIR="$1/authority"\n'
+                + _function("refuse_held_restore") + "refuse_held_restore\n", tmp_path)
+    assert done.returncode == 0 and not list(tmp_path.glob(".asking.*")), done.stderr

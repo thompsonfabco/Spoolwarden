@@ -140,6 +140,8 @@ begin_program_files() {
 end_program_files() {
     umask "$PROGRAM_UMASK"
     trap - EXIT
+    # timers this run stopped are still its to start, however it ends
+    [ -z "${HELD_TIMERS[0]:-}" ] || trap timers_on_the_way_out EXIT
 }
 
 # Only the clean side makes requests. The two pipes are opened by one builtin
@@ -211,6 +213,7 @@ sys.exit(subprocess.run(egress.enterprise_pip_command()).returncode)'
 refuse_held_restore() {
     local traces="" words="" record="$AUTHORITY_DIR/datastore-mode.xml"
     local unsure='It cannot be told whether a database restore is unfinished, so nothing is installed: run `sudo spoolwarden datastore verify`'
+    [ -z "${OPT:-}" ] || rm -rf "$OPT"/.asking.*    # left by a run that was killed while it asked (up to 100 MB)
     [ ! -e "$AUTHORITY_DIR/restore-journal.xml" ] && [ ! -d "$AUTHORITY_DIR/restore-files" ] || traces=1
     grep -qs '<reason>restore_interrupted</reason>' "$record" && traces=1
     # the installed program knows which word goes on, and asks the databases
@@ -226,6 +229,10 @@ refuse_held_restore() {
             fi
         fi
         if [ -n "$python_now" ] && [ ! -f "$folder/lib/python$python_now/site-packages/spoolwarden/datastore_mode.py" ]; then
+            # Set up only where an unfinished restore could be: a trace of one, or a record that is of a database Hub or
+            # cannot be read. Any other Hub needs no network and no packages here.
+            [ -n "$traces" ] || { [ -e "$record" ] && ! grep -qsE '<mode>(HOME|LEGACY_SPLIT|MIGRATING)</mode>' "$record"; } \
+                || return 0
             made=$(mktemp -d "$OPT/.asking.XXXXXX") || die "no scratch folder could be made; nothing was changed"
             set +e
             ask_with_this_release "$made"
@@ -1493,6 +1500,7 @@ sys.exit(dm._enterprise_installed() and not config.files_say_enterprise_off() an
         for timer in "${HELD_TIMERS[@]}"; do
             systemctl start "$timer" || echo "warning: $timer did not start again (see journalctl -u $timer)" >&2
         done
+        echo "these timers had been stopped and were started again: ${HELD_TIMERS[*]}" >&2
     else
         echo "these timers were stopped and stay stopped, the daily backup among them if listed: ${HELD_TIMERS[*]}. They start at the next good run of the install command, or when this computer is restarted" >&2
     fi
@@ -1565,12 +1573,29 @@ fi
 # END database driver
 # BEGIN marks asked again
 # The gate could not ask a database without the driver: with it in, a restore marked there stops the run before any step
-# that could write or migrate that database (D1111).
-"$VENV/bin/python" -I -c 'from spoolwarden import config, datastore_mode as dm
+# that could write or migrate that database (D1111). A database that cannot be asked is started and asked once more.
+ask_marks='import sys
+from spoolwarden import config, datastore_mode as dm
 if dm._enterprise_installed() and not config.files_say_enterprise_off():
     from spoolwarden.enterprise.store.restore import situation
-    if situation.database_trace() == "restore":
-        raise SystemExit(f"{dm.REASONS[dm.RESTORE_INTERRUPTED]} {situation.advice()}")' \
+    trace = situation.database_trace()
+    if trace == situation.UNKNOWN:
+        sys.exit(3)
+    if trace == "restore":
+        raise SystemExit(f"{dm.REASONS[dm.RESTORE_INTERRUPTED]} {situation.advice()}")'
+asked=0    # 0: nothing unfinished; 3: the database could not be asked
+"$VENV/bin/python" -I -c "$ask_marks" || asked=$?
+if [ "$asked" -eq 3 ]; then
+    for d in "${PG_ETC:-/etc/postgresql}"/*/spoolwarden; do
+        [ -f "$d/.fk-installed" ] || continue
+        unit="postgresql@$(basename "$(dirname "$d")")-spoolwarden.service"
+        systemctl enable --now "$unit" || echo "warning: $unit did not start (see journalctl -u $unit)" >&2
+    done
+    asked=0
+    "$VENV/bin/python" -I -c "$ask_marks" || asked=$?
+fi
+[ "$asked" -ne 3 ] || die "the database could not be asked whether a restore is unfinished, also after starting it, so no database step is run: the new program is installed, the data is as it was. See journalctl -u 'postgresql@*-spoolwarden', then run the install command again: $AGAIN"
+[ "$asked" -eq 0 ] \
     || die "a database restore is unfinished, or it could not be asked (the reason is above), so no database step is run: the new program is installed, the data is as it was"
 # END marks asked again
 # A hold gone past above (D936) is ended here: the boot check that ends it runs once per boot, and it has run.
