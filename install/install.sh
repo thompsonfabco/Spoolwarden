@@ -1461,7 +1461,7 @@ KEPT="$OPT/program-before"
 keep_program() {
     local file
     rm -rf "$KEPT" "$KEPT.marker" "$KEPT.files" "$KEPT.files.old" && mkdir "$KEPT.files" || return 1
-    for file in uninstall.sh uninstall.sh.sha256 installed-release; do    # this release's own, not the next one's
+    for file in uninstall.sh uninstall.sh.sha256 installed-release backup.sh; do    # this release's own, not the next one's
         [ ! -f "$OPT/$file" ] || cp -p "$OPT/$file" "$KEPT.files/" || return 1
     done
     cp -a "$VENV" "$KEPT" && cp "$MARKER" "$KEPT.marker.tmp" && sync -f "$KEPT" \

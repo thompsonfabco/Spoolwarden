@@ -146,6 +146,27 @@ def test_the_script_records_a_failure_once_and_says_where(tmp_path, fails, recor
     assert (calls.read_text().splitlines() if calls.exists() else []) == recorded
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs backup.sh with a stand-in program")
+@pytest.mark.parametrize("encrypt, suffix", [('echo header > "$2"', ".tar.gz.enc"), ("exit 2", ".tar.gz")],
+                         ids=["with a password", "without"])
+def test_the_script_never_takes_an_empty_archive_for_a_backup(tmp_path, encrypt, suffix):
+    """A program that does not know this script's words (0.8.2) answers 0 and writes nothing."""
+    dest, calls, python = tmp_path / "dest", tmp_path / "calls", tmp_path / "python"
+    dest.mkdir()
+    good = dest / f"{datetime.now():%Y-%m-%d}{suffix}"    # that day's good backup
+    good.write_text("good")
+    python.write_text(f'#!/bin/sh\nshift 3\ncmd=$1; shift\ncase $cmd in\nkeep-days) echo 14;;\nnightly-tar) exit 0;;\n'
+                      f'encrypt) {encrypt};;\n*) echo "$cmd $@" >> "{calls}";;\nesac\n')
+    python.chmod(0o700)
+    text = re.sub(r"(?m)^DEST=.*$", f"DEST={dest}", SCRIPT.read_text(encoding="utf-8"))
+    (tmp_path / "backup.sh").write_text(re.sub(r"(?m)^PYTHON=.*$", f"PYTHON={python}", text))
+    done = subprocess.run(["bash", str(tmp_path / "backup.sh")], capture_output=True, text=True, timeout=60,
+                          env=dict(os.environ))
+    assert done.returncode == 1 and "backup written" not in done.stdout, done.stdout + done.stderr
+    assert good.read_text() == "good" and list(dest.iterdir()) == [good]
+    assert calls.read_text().splitlines() == ["event-failed the backup came out empty true"]
+
+
 def _ago(seconds: float) -> str:
     """The time an event would carry that was recorded `seconds` ago."""
     return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")

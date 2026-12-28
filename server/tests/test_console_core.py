@@ -979,6 +979,16 @@ def test_going_back_section(notes, want):
     assert updates.going_back(notes) == want
 
 
+def test_going_back_shows_the_whole_section_of_the_real_notes():
+    folder = Path(__file__).resolve().parents[2] / "release-notes"
+    notes = next(f for f in (folder / "v0.9.0.md", folder / "next.md") if f.is_file()).read_text(encoding="utf-8")
+    said = updates.going_back(notes + "\n\n## What's Changed\nthe generated list\n")
+    for part in ("### With the rollback command", "### With a fresh install of 0.8.2", "### What you will notice on 0.8.2",
+                 "_sw_save"):
+        assert part in said, part
+    assert "the generated list" not in said
+
+
 def test_updates_route_reads_no_network_and_says_what_would_be_refused(app, monkeypatch):
     monkeypatch.setattr(updates, "default_fetcher", lambda cfg: pytest.fail("reached for the network"))
     monkeypatch.setattr(updates, "printers_idle", _busy)
