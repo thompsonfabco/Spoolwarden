@@ -1,5 +1,5 @@
 // Printer actions, drawers, slot mapping, saved reports, and load-map session.
-import { api, S, coded, needCode, theCode, say, working, slot, hubText } from "./setup_core.js";
+import { api, S, coded, needCode, theCode, say, working, slot, boxFor, hubText } from "./setup_core.js";
 import { asking, destroy, entryField } from "./setup_form_kit.js";
 import { fmtDate } from "./setup_tabs.js";
 import { download } from "./setup_backup.js";
@@ -12,6 +12,21 @@ const realSerial = (p) => {
   const known = ((S.printers && S.printers.list) || []).find((x) => x.serial_hash === p.serial_hash && !/^locked-\d+$/.test(x.serial || ""));
   return known ? known.serial : p.serial;
 };
+const standIn = (p) => /^locked-\d+$/.test(p.serial || "");
+const ownRow = (p) => ((S.printers && S.printers.list) || []).find((x) => x.serial_hash === p.serial_hash && !standIn(x));
+// The message box of a locked row once it is drawn again after the unlock; an open sheet keeps the one it shows
+const boxNow = (p, box) => {
+  const known = standIn(p) && !box.closest("dialog[open]") && ownRow(p);
+  return known ? boxFor("printer:" + known.serial) : box;
+};
+// Test connection and Detect ask no code of their own, so a locked row asks first and goes on as the Hub's own row
+async function onOwnRow(p, box, run) {
+  await needCode(async () => {
+    if (globalThis._swFreshPrinters) await globalThis._swFreshPrinters();
+    const known = ownRow(p);
+    if (known) await run(known, boxNow(p, box));
+  });
+}
 // The address of a printer's route once the Hub's own list is in: a row drawn while locked waits for the list read that an unlock starts
 export const freshPrinterPath = async (p, what) => { if (/^locked-\d+$/.test(p.serial || "") && globalThis._swFreshPrinters) await globalThis._swFreshPrinters(); return printerPath(p, what); };
 export const printerPath = (p, what) => `printers/${encodeURIComponent(realSerial(p))}/${what}`;
@@ -118,6 +133,7 @@ function testResult(p, r) {
 const lastTest = {};
 const testingText = (p) => (lockedNow() ? SW.t("printers_testing_name", { name: p.name }) : SW.t("printers_testing_address", { address: addressOf(p) }));
 export async function testConnection(p, box, button) {
+  if (standIn(p)) return onOwnRow(p, box, testConnection);
   if (lastTest[p.serial] && Date.now() - lastTest[p.serial] < 3000) { say(box, SW.t("printers_test_wait"), "warn"); return; }
   lastTest[p.serial] = Date.now();
   working(box, testingText(p));
@@ -129,6 +145,7 @@ export async function testConnection(p, box, button) {
 }
 
 export async function detect(p, box, button) {
+  if (standIn(p)) return onOwnRow(p, box, detect);
   working(box, SW.t("printers_detecting", { name: p.name }));
   if (button) SW.busy(button, SW.t("printers_detecting", { name: p.name }));
   try {
@@ -162,7 +179,7 @@ export function forgetPrinter(p, box, kind) {
     (r) => say(box, SW.t(kind === "dismiss" ? "printers_dismissed" : "printers_forgotten", { name: p.name })
       + (r && r.listener ? " " + SW.t("printers_listener_note", { note: r.listener }) : ""), true));
 }
-export const renamePrinter = (p, box) => asking(box, () => freshPrinterPath(p, "rename"), {
+export const renamePrinter = (p, box) => asking(() => boxNow(p, box), () => freshPrinterPath(p, "rename"), {
   kind: "entry", title: SW.t("printers_rename_title"), confirm: SW.t("common_rename"),
   fields: [entryField({ label: SW.t("common_field_name"), name: "name", value: p.name }, "common_error_name")],
 }, ([name]) => ({ name: name.trim() }));

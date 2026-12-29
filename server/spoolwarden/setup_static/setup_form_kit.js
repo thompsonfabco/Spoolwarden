@@ -65,7 +65,8 @@ export async function change(box, path, body, done, clear, failed, applied) {
   return out;
 }
 
-// (`path` may be a function, async too: the address is read when the request is sent, after any unlock)
+// (`path` may be a function, async too: the address is read when the request is sent, after any unlock; `box` may be a function: the
+// message box is read after the save)
 export async function asking(box, path, o, body = () => ({}), done) {
   const out = await SW.ask({ ...o, run: async (values, { result }) => {
     let r = null;
@@ -79,6 +80,7 @@ export async function asking(box, path, o, body = () => ({}), done) {
     return r || false;
   } });
   if (!out) return null;
+  if (typeof box === "function") box = box();             // the row was drawn again while the code was asked
   await refreshFn(box);
   box._said = null;
   if (done) done(out); else say(box, "Saved.", true);

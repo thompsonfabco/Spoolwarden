@@ -1362,7 +1362,7 @@ await code();
 await until(() => S.printers.list.some((x) => x.name === "Studio X1"), "the new name");
 SW.setLock("locked");
 await sleep(12000);                                   // past the list's next read: the rows are stand-ins again
-(rowOf("Studio X1") || rowOf("Workshop X1")).querySelector('[data-col="actions"] .actions .btn--icon').click();   // the table may still show the old name
+rowOf("Studio X1").querySelector('[data-col="actions"] .actions .btn--icon').click();
 (await until(() => [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.getClientRects().length && text(i) === {T("printers_saved_reports")!r}), "reports")).click();
 const drawer = await dialog((d) => d.querySelector(".detail--drawer"));
 buttonOf(drawer, {T("common_unlock_to_show")!r}).click();
@@ -1374,3 +1374,41 @@ return out;
 """)
     assert page["locked"] == "locked" and page["standIns"] == [], page
     assert f"printers/{X1}/rename" in page["sent"] and f"printers/{X1}/reports" in page["sent"], page
+
+
+# What follows a choice on a locked row is shown in the row that is on screen after the redraw
+NOTE = """
+const noteOf = (name) => { const r = rowOf(name); return r ? text(r.querySelector(".coll__row--note .result[data-state]:not([data-state=run])")) : null; };
+"""
+
+
+@pytest.mark.parametrize("name, label, printer", [("Workshop X1", "printers_test", "x1"), ("Garage Voron", "printers_detect", "voron")])
+def test_test_connection_and_detect_on_a_locked_row_ask_for_the_code_first(printers_hub, tmp_path, name, label, printer):
+    url, voron = printers_hub
+    press = ('rowOf("Workshop X1").querySelector(\'[data-col="actions"] .actions button\').click();' if printer == "x1"
+             else f'rowOf("Garage Voron").querySelector(\'[data-col="actions"] .actions .btn--icon\').click();\n'
+                  f'(await until(() => [...document.querySelectorAll(\'[role="menuitem"]\')].find((i) => i.getClientRects().length && text(i) === {T(label)!r}), "detect")).click();')
+    page = _menu(url, tmp_path, MENU + NOTE + f"""
+{press}
+await code();
+out.note = await until(() => noteOf({name!r}), "the result in the row on screen: " + JSON.stringify(sent()));
+out.standIns = standIns(); out.sent = sent();
+return out;
+""")
+    serial, what = (X1, "test") if printer == "x1" else (voron, "detect")
+    assert page["locked"] == "locked" and page["standIns"] == [], page
+    assert f"printers/{serial}/{what}" in page["sent"] and "no such printer" not in page["note"].lower(), page
+
+
+def test_rename_from_a_locked_row_says_saved_in_the_new_row(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + NOTE + f"""
+await choose({T("common_rename")!r});
+const ask = await dialog((d) => d.querySelector("input[name=name]"));
+type(ask.querySelector("input[name=name]"), "Studio X1");
+buttonOf(ask, {T("common_rename")!r}).click();
+await code();
+out.note = await until(() => noteOf("Studio X1"), "the message in the renamed row");
+return out;
+""")
+    assert page["note"].startswith("Saved."), page
