@@ -10,7 +10,8 @@ step-up verification, a PostgreSQL-backed tamper-evident audit trail with SIEM f
 and optional mutual TLS on the Hub port) and an outbound firewall for the Hub service.
 
 Turn it on with `sudo spoolwarden features on enterprise` followed by `sudo spoolwarden features apply` (or
-`--modules ...,enterprise` at install time). In `HOME` with Enterprise off, sign-in, permissions, paired devices and
+`--modules ...,enterprise` at install time). **On a Hub that holds no data yet this starts PostgreSQL and cannot be
+undone:** Enterprise then stays on. In `HOME` with Enterprise off, sign-in, permissions, paired devices and
 the file-based event store behave as in the base install. The Hub neither starts nor connects to PostgreSQL.
 In `LEGACY_SPLIT`, the Hub may still contact PostgreSQL even with Enterprise off. Demo mode refuses to
 start while the Enterprise module is on.
@@ -613,7 +614,7 @@ Rolling the schema back below 0080 removes the record of what was cleaned up: th
 
 ### Switching Enterprise on, in order
 
-1. Enable and apply the module: `sudo spoolwarden features on enterprise && sudo spoolwarden features apply`. (This creates the local PostgreSQL cluster, applies the 4 base migrations, generates `ctx.key`, imports existing file events and sets up drop-ins.)
+1. Enable and apply the module: `sudo spoolwarden features on enterprise && sudo spoolwarden features apply`. (This creates the local PostgreSQL cluster, applies the 4 base migrations, generates `ctx.key`, imports existing file events and sets up drop-ins. On a Hub that holds no data yet it cannot be undone: the Hub is then on PostgreSQL and Enterprise stays on.)
 2. Create a local administrator: `sudo spoolwarden enterprise create-admin <name>`. Multi-user login cannot be enabled while no active administrator exists or while every sign-in method is off.
 3. Enable multi-user login and review roles under Enterprise > Users & Roles. Sign in as the administrator before proceeding.
 4. Enrol a second factor (`sudo spoolwarden enterprise mfa-enrol-code <user>`) and enable `mfa_require_admins`.
@@ -1010,7 +1011,7 @@ backup zip and a copy of `/etc/spoolwarden-authority`. Do not drop or rename a d
 
 ### Restore runbook (`--resume`, `--abandon`, `--allow-wider`)
 
-Run `sudo spoolwarden enterprise db restore DUMP [--allow-wider | --disaster]` or start a normal restore job from
+This is for a Hub not on PostgreSQL. Run `sudo spoolwarden enterprise db restore DUMP [--allow-wider | --disaster]` or start a normal restore job from
 the Backup tab. Use `--resume` or `--abandon` for an interrupted restore. Restore runs in six crash-safe steps while
 keeping the Enterprise store closed:
 
@@ -1159,7 +1160,7 @@ are refused. `enterprise status`, `enterprise devices` without options and `ente
 | `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |
 | `enterprise db migrate [--to N] [--no-render]` | Runs pending migrations transactionally and renders manifest grants/RLS/views |
 | `enterprise db maintain [--drill]` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check); `--drill` runs the restore drill too |
-| `enterprise db restore DUMP\|ZIP [--allow-wider \| --disaster] [--password-file FILE]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` (`-y` answers the question) | Runs, resumes or abandons a crash-safe database restore. Use explicit `--disaster` on a verified fresh recovery host. |
+| `enterprise db restore DUMP\|ZIP [--allow-wider \| --disaster] [--password-file FILE]` or `enterprise db restore --resume [--allow-wider]` or `enterprise db restore --abandon` (`-y` answers the question) | Runs, resumes or abandons a crash-safe database restore on a Hub not on PostgreSQL. `--disaster` is for a user database that is emptied or gone. |
 | `enterprise db drill [--dump FILE]` | Runs an end-to-end restore verification drill in a temporary cluster, of the latest backup dump or of FILE |
 | `enterprise db upgrade [--drop-old] [--target-major N] [-y]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
 | `enterprise db rotate-context-key [-y]` | Rotates the HMAC key in `ctx.key` |
