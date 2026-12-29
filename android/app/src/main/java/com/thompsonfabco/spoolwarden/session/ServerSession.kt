@@ -8,6 +8,7 @@ import com.thompsonfabco.spoolwarden.net.pinnedClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +101,7 @@ class ServerSession(
     /** The token of the pairing in use, null while none (blank or no config); a different one is a new pairing. */
     private var pairedToken: String? = null
     private var resolveJob: Job? = null
+    private var storing: Job? = null // the last search that found the Hub: it may still be storing the addresses
     private var answered = false // a call was answered while the running search was looking
     @Volatile private var host: String? = null
 
@@ -255,7 +257,7 @@ class ServerSession(
             }
             pairedToken = token
             if (cfg == null) {
-                resolveJob?.cancel()
+                cancelSearch()
                 fingerprint = null
                 pinned = null
                 endpoints = null
@@ -266,7 +268,7 @@ class ServerSession(
                 return
             }
             if (cfg.fingerprint != fingerprint) {
-                resolveJob?.cancel()
+                cancelSearch()
                 val client = clientFor(cfg.fingerprint)
                 val watched = client.newBuilder()
                     .apply { interceptors().add(0, SessionWatcher(router, onAnswer = ::onServerAnswered) { refresh() }) }
@@ -278,7 +280,7 @@ class ServerSession(
             }
             val eps = endpoints
             if (eps == null || endpointsPort != cfg.port || eps.hosts != cfg.endpoints) {
-                resolveJob?.cancel()
+                cancelSearch()
                 endpoints = Endpoints(cfg.endpoints, cfg.port)
                 endpointsPort = cfg.port
                 host = null
@@ -296,8 +298,15 @@ class ServerSession(
                 endUnreached(eps)
                 return
             }
-            host = found
-            _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving, eps.stopped, eps.busy)
+            // over before its result shows, as in [endUnreached]; [storing] keeps what is left of it stoppable
+            synchronized(lock) {
+                if (endpoints !== eps) return
+                storing?.cancel()
+                storing = resolveJob
+                resolveJob = null
+                host = found
+                _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving, eps.stopped, eps.busy)
+            }
             val cfg = _config.value
             if (cfg != null && endpoints === eps && cfg.endpoints != eps.hosts) {
                 // the same token, or blank because that token was rejected meanwhile
@@ -316,14 +325,23 @@ class ServerSession(
         }
     }
 
+    /** Stops the running search and whatever the last one is still storing. */
+    private fun cancelSearch() {
+        resolveJob?.cancel()
+        storing?.cancel()
+    }
+
     /**
      * The end of a search that did not reach the Hub; [state] is set when the reason is known. The search counts as over
      * before its result shows, so a recheck or an answer from then on starts the next one; an answer that came during it
      * starts one here.
      */
-    private fun endUnreached(eps: Endpoints, state: Connection? = null) {
+    private suspend fun endUnreached(eps: Endpoints, state: Connection? = null) {
+        val search = currentCoroutineContext()[Job]
         synchronized(lock) {
-            if (endpoints !== eps) return
+            // a newer search has the say when this one failed only after its result showed (storing the addresses)
+            val latest = resolveJob ?: storing
+            if (endpoints !== eps || (latest !== search && latest?.isActive == true)) return
             resolveJob = null
             _connection.value = state ?: unreachable()
             if (answered) onServerAnswered()
