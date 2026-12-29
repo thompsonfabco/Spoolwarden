@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -368,6 +369,33 @@ class ServerSessionTest {
         }
         made.countDown()
         await { s.connection.first { it == Connection.Online("127.0.0.3") } }
+    }
+
+    @Test fun aRecheckRightAfterTheHubIsFoundIsNotDropped() {
+        val good = httpsServer(cert, "127.0.0.3").also { servers += it }
+        val configs = MutableStateFlow<ServerConfig?>(config(listOf("127.0.0.9", "127.0.0.3"), good.port))
+        val storing = CompletableDeferred<Unit>() // done when a search has begun to store the found address
+        val stopped = AtomicInteger() // stores that were cancelled
+        val s = ServerSession(
+            scope = scope,
+            configs = configs,
+            save = {},
+            discover = { emptyList() },
+            router = router,
+            change = { _, _ ->
+                storing.complete(Unit)
+                try { awaitCancellation() } finally { stopped.incrementAndGet() }
+            },
+        )
+        await { s.connection.first { it == Connection.Online("127.0.0.3") } }
+        await { storing.await() } // the result shows and the address is not stored yet
+        good.close()
+        s.recheck()
+        await { s.connection.first { it == Connection.Offline } }
+        configs.value = null // forgetting the pairing still stops the store
+        await { s.connection.first { it == Connection.Unpaired } }
+        drainScope()
+        assertEquals(1, stopped.get())
     }
 
     @Test fun aRecheckKeepsAChangedCertificateAndDoesNotOpenPair() {
