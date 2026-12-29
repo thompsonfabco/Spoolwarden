@@ -1054,10 +1054,15 @@ the restore:
 
 ### Disaster recovery and moving to another host
 
-1. Verify this is the intended fresh recovery host, then install Spoolwarden and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
-2. Import the master key: `sudo spoolwarden enterprise key-import FILE`. The apply in step 1 made a new key; what was saved with it in between is kept, the import puts it under the imported key.
-3. Run `sudo spoolwarden enterprise db restore DUMP --disaster`. `DUMP` is a database dump with its `.manifest.xml`
-   beside it, or the backup zip of a Hub not on PostgreSQL (then run `sudo spoolwarden restore ZIP` after it).
+**A new machine.** Restore the whole Hub from its backup zip with `install.sh --restore`, and do not turn Enterprise on
+first: on a Hub without data that starts PostgreSQL, where `enterprise db restore` is refused and Enterprise cannot be
+turned off. The steps are in [Restore a Hub on PostgreSQL](#restore-a-hub-on-postgresql): "New or reinstalled machine"
+for a Hub on PostgreSQL, "A home backup with Enterprise on, onto a new machine" for any other. A database dump alone
+does not bring a Hub back on a new machine; you need the backup zip and the key file.
+
+**The same machine, on a Hub not on PostgreSQL, when its user database is emptied or gone.** Run
+`sudo spoolwarden enterprise db restore DUMP --disaster`. `DUMP` is a database dump with its `.manifest.xml` beside it,
+or the Hub's backup zip (then run `sudo spoolwarden restore ZIP` after it).
 
 The flag is required for disaster mode. A restore with or without `--allow-wider` refuses a principal-bearing dump
 when the target has no users or service accounts unless you chose disaster mode. Use a normal restore for a populated
