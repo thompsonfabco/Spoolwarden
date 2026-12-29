@@ -388,7 +388,7 @@ document.addEventListener("sw:state-printers", () => {
   const hashes = new Set();
   for (const s of expanded) { if (serialToHash.has(s)) hashes.add(serialToHash.get(s)); hashes.add(serialHash(s)); }
   for (const p of S.printers.list) { if (!expanded.has(p.serial) && ((p.serial_hash && (expanded.has(p.serial_hash) || hashes.has(p.serial_hash))) || [...expanded].some((s) => matchesId(p, s)))) expanded.add(p.serial); }
-  const held = document.querySelector("#detail-host[open] > .detail");
+  const held = document.querySelector("#detail-host[open] > .detail:not([hidden])");
   drawList(listEl, true);
   if (held && held._standIn) sheetAgain = showOwnSheet(held.closest("dialog"), held, held._standIn);
   readPrinterStates().then((r) => paintLive(listEl, r), () => {});
