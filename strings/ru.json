@@ -1304,6 +1304,7 @@
   "features_note_on": "Включено: {feature}; ему нужны {list}, они тоже включены.",
   "features_note_off": "Выключено: {feature}; это также выключает: {list}.",
   "features_enterprise_backup_password": "Enterprise включён, поэтому резервные копии не создаются, пока не задан пароль резервных копий. Задайте его сейчас.",
+  "features_enterprise_first_on": "На хабе, где ещё нет данных, это запускает PostgreSQL и не может быть отменено: Enterprise после этого остаётся включённым.",
   "features_drawer_off": "Выключить «{feature}»?",
   "features_drawer_on": "Включить «{feature}»?",
   "features_drawer_public_placeholder": "https://hub.example/filament",

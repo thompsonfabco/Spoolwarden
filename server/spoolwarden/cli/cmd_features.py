@@ -228,6 +228,12 @@ def cmd_modules_toggle(name: str, want_on: bool, server: str | None = None, yes:
             return 1
     before = modules.enabled(cfg)
     read = copy.deepcopy(cfg)
+    if want_on and named == "enterprise" and named not in before:
+        # said before anything is asked or applied, without reading the stores
+        output.out(context._hub_catalogue()["features_enterprise_first_on"])
+        if not yes and context._tty() and not output.json_mode() and not context._tty_confirm("Turn Enterprise on? [y/N] "):
+            output.result("Nothing changed.")
+            return output.CANCELLED
     err, asked, declined, unset, plan_shown = _run_toggle(cfg, named, want_on, server, yes)
     if asked:
         also = modules.needs_closure([named], before) if want_on else modules.dependents_closure(named, before)

@@ -282,6 +282,8 @@ def _features_screen(ui, cfg: dict, on=None, raw_apply=None, fresh=False) -> tup
                 explicit.add(names[i])
                 for note in notes:
                     ui.say(note)
+                if names[i] == "enterprise" and "enterprise" in chosen - on:
+                    ui.say(context._hub_catalogue()["features_enterprise_first_on"])
         elif ev[0] == "action":
             mode = {"h": "server", "w": "station", "b": "all-in-one"}[ev[1]]
             before = chosen
