@@ -13,6 +13,7 @@ import com.thompsonfabco.spoolwarden.net.serverCert
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -352,6 +353,21 @@ class ServerSessionTest {
         s.onServerAnswered()
         drainScope()
         assertEquals(before, good.requestCount)
+    }
+
+    @Test fun anAnswerDuringASearchThatFindsNothingLooksAgain() {
+        val good = httpsServer(cert, "127.0.0.3").also { servers += it }
+        val searches = AtomicInteger()
+        var s: ServerSession? = null
+        val made = CountDownLatch(1)
+        s = session(MutableStateFlow(config(listOf("127.0.0.9"), good.port))) {
+            made.await()
+            if (searches.incrementAndGet() > 1) return@session listOf("127.0.0.3")
+            s!!.onServerAnswered() // the Hub is back after this search asked
+            emptyList()
+        }
+        made.countDown()
+        await { s.connection.first { it == Connection.Online("127.0.0.3") } }
     }
 
     @Test fun aRecheckKeepsAChangedCertificateAndDoesNotOpenPair() {
