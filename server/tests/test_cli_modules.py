@@ -528,3 +528,16 @@ def test_enable_station_at_a_terminal_asks_for_the_server_address(applied, monke
     assert cli.main(["modules", "enable", "station"]) == 0
     assert any("The Hub's address (IP address or name): " == q for q in asked)
     assert config.load()["station"]["allow"] == ["10.0.0.5"]
+
+
+def test_turning_enterprise_on_says_first_that_it_may_not_be_undone(capsys, monkeypatch):
+    said = context._hub_catalogue()["features_enterprise_first_on"]  # the catalogue's sentence
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context, "_tty", lambda: False)
+    monkeypatch.setattr(config, "save", lambda *a, **k: None)
+    seen = []  # what was printed when the apply began
+    monkeypatch.setattr(context, "_run_apply", lambda *a, **k: seen.append(capsys.readouterr().out) or 0)
+    assert cli.main(["features", "on", "enterprise", "--yes"]) == 0
+    assert said in " ".join(seen[0].split()), seen  # the terminal wraps it
+    assert cli.main(["features", "off", "enterprise", "--yes"]) == 0  # turning it off says nothing of it
+    assert said not in " ".join((seen[-1] + capsys.readouterr().out).split())

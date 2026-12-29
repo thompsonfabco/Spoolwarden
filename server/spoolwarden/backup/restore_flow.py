@@ -634,8 +634,9 @@ def _enterprise_refusal(work_zip: Path, m: Manifest, enterprise_on: bool) -> str
         if not why and m.enterprise_db is not None and not enterprise_on:
             # Provisioning during apply is too late for the pre-restore access checks.
             return ("set up Enterprise on this Hub before restoring a backup that contains an Enterprise database "
-                    "(sudo spoolwarden features on enterprise; on a new machine give the installer "
-                    "--modules server,enterprise), then run the restore again")
+                    ". If this Hub holds data: sudo spoolwarden features on enterprise, then sudo spoolwarden features "
+                    "apply, then run the restore again. On a new machine or a Hub without data: do not turn Enterprise "
+                    "on; restore with sudo ./install.sh --modules server,enterprise --restore BACKUP")
         return why
     except BackupError as e:
         return str(e)

@@ -244,6 +244,7 @@ async function previewDrawer(o) {
       h("p", {}, h("span", { class: "features__after", textContent: SW.t("features_drawer_afterwards") }), " ",
         p.after.length ? p.after.map(featureName).join(", ") : SW.t("features_drawer_nothing")),
       leadIn,
+      p.name === "enterprise" && p.on && h("p", { class: "features__lead", textContent: SW.t("features_enterprise_first_on") }),
       ...fields,
     ].filter(Boolean));
     apply.removeAttribute("aria-disabled");
