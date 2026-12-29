@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from spoolwarden.profiles import statexml
 
 from test_hub_page_audit import _missing, _node, _run, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps, T, _drive
+from test_hub_printer_live import StubKlipper
 from test_setup_page import CODE, STATIC, FakeManager
 from test_setup_printer_states import _klipper_status
 
@@ -1217,3 +1219,84 @@ range.selectNodeContents(count);
 return { text: text(count), over: Math.round(Math.max(...[...range.getClientRects()].map((r) => r.right)) - cell.getBoundingClientRect().right) };
 """, width=1400)
     assert "not known" in page["text"] and page["over"] <= 0
+
+
+# ================================================================================ the locked row's panel, and a nine-slot strip
+
+PANEL = PRE + """
+const panelOf = (name) => $("#detail-host[open] .detail") || document.getElementById(rowOf(name).querySelector(".coll__expand").getAttribute("aria-controls"));
+const standIns = () => performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /printers\\/locked-/.test(n));
+const seen = (name) => { const p = panelOf(name).querySelector(".plive"); return { note: text(p.querySelector(".plive__locked")),
+  unlock: !!p.querySelector(".plive__locked button"), all: p.innerText, errors: [...p.querySelectorAll(".result")].filter((e) => e.dataset.state === "bad").map(text) }; };
+document.documentElement.setAttribute("data-look", "__LOOK__");
+location.hash = "#printers";
+await until(() => rowOf("Workshop X1") && rowOf("Garage Voron"), "the rows");
+// a phone, a pane and a sheet hold one printer at a time
+const names = SW.phone() || ["sheet", "pane"].includes(SW.profile().detail) ? ["__ONE__"] : ["Workshop X1", "Garage Voron"];
+for (const name of names) rowOf(name).querySelector(".coll__expand").click();
+await sleep(1500);
+const out = { locked: SW.lock.state, before: names.map(seen), askedBefore: standIns() };
+SW.setLock("unlocked", { code: "__CODE__" });
+await until(() => names.every((n) => /Connected/.test(text(panelOf(n).querySelector(".plive__state")))), "the live values in the open panel");
+out.after = names.map(seen);
+SW.setLock("locked");
+await sleep(12000);                                   // past the list's next read
+out.again = names.map(seen);
+out.sheet = !!$("#detail-host[open] .detail");
+out.askedAfter = standIns();
+return out;
+"""
+
+
+@pytest.mark.parametrize("width, one, look", [(1280, "Workshop X1", "console"), (390, "Workshop X1", "console"), (390, "Garage Voron", "console"),
+                                              (1280, "Workshop X1", "palette"), (1280, "Garage Voron", "panes"), (1280, "Workshop X1", "workbench")])
+def test_a_locked_rows_panel_asks_nothing_and_loads_after_the_unlock(printers_hub, monkeypatch, tmp_path, width, one, look):
+    url, _ = printers_hub
+    klipper = StubKlipper()
+    klipper.status = lambda pid: _klipper_status()
+    klipper.model = lambda pid: (SimpleNamespace(light_on="", key="generic", name=""),)
+    monkeypatch.setattr(FakeManager, "klipper", klipper, raising=False)
+    page = _drive(url, tmp_path, PANEL.replace("__ONE__", one).replace("__LOOK__", look), width)
+    assert page["locked"] == "locked" and page["askedBefore"] == [] and page["askedAfter"] == [], page
+    for got in page["before"]:
+        assert got["unlock"] and T("live_locked") in got["note"] and got["errors"] == [], page
+        assert T("printer_waiting") not in got["all"] and "no such printer" not in got["all"], page
+    for got in page["after"]:
+        assert got["errors"] == [] and T("printer_waiting") not in got["all"], page
+    for got in page["again"]:
+        assert got["unlock"] and got["errors"] == [], page
+
+
+@pytest.fixture
+def nine_slots(printers_hub, monkeypatch):
+    """Workshop X1 as a dual-nozzle printer with two AMS units and an outside spool: nine slots, two of them not known."""
+    trays = lambda filled: [{"id": str(i), "tray_type": "PLA" if i < filled else "", "tray_color": "47C1A8FF" if i < filled else "",
+                             "tray_info_idx": "GFA00"} for i in range(4)]
+    report = {**X1_REPORT, "nozzle_temper": 30, "ams": {"tray_now": "1", "ams": [{"id": "0", "tray": trays(4)}, {"id": "1", "tray": trays(2)}]}}
+    held = bridge_status.summarize(report, [], printer_name="Workshop X1", model="H2D")
+    slots = [s for unit in held["ams"] for s in unit["slots"]]
+    held["ams"] = [{**held["ams"][0], "slots": slots + [{**slots[-1], "slot": 254, "label": "Ext", "present": None}]}]
+    held["ams"][0]["slots"][-2] = {**slots[-1], "present": None}
+    rest = FakeManager.status
+    monkeypatch.setattr(FakeManager, "status", lambda self, serial: held if serial == X1 else rest(self, serial), raising=False)
+    return printers_hub
+
+
+@pytest.mark.parametrize("width", [1280, 1440, 1920, 390])
+def test_nine_slots_and_their_line_stay_in_the_slots_column(nine_slots, tmp_path, width):
+    url, _ = nine_slots
+    page = _drive(url, tmp_path, PRE + """
+location.hash = "#printers";
+const strip = () => rowOf("Workshop X1") && rowOf("Workshop X1").querySelector(".slot-strip--compact");
+await until(strip, "the strip");
+await sleep(300);
+const cell = strip().closest("[data-col=slots]"), box = cell.getBoundingClientRect();
+const next = cell.parentElement.querySelector("[data-col=connection]").getBoundingClientRect();
+const parts = [...strip().querySelectorAll(".swatch, .slot-strip__count")].map((e) => e.getBoundingClientRect());
+return { swatches: strip().querySelectorAll(".swatch").length, line: text(strip().querySelector(".slot-strip__count")),
+  out: parts.filter((r) => r.right > box.right + 0.5 || r.left < box.left - 0.5).length,
+  over: parts.filter((r) => next.width && r.right > next.left + 0.5 && r.left < next.right && r.bottom > next.top && r.top < next.bottom).length,
+  sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+""", width)
+    assert page["swatches"] == 9 and "9" in page["line"], page
+    assert page["out"] == 0 and page["over"] == 0 and page["sideways"] <= 0, page
