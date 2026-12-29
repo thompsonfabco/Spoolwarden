@@ -2154,6 +2154,8 @@
     <!-- 1=count -->
     <string name="printers_meta_offline">%1$d offline</string>
     <string name="printers_note_unknown_model">Model not known; slots are read as a generic Klipper printer.</string>
+    <!-- 1=name -->
+    <string name="printers_row_unread">%1$s could not be read from the Hub\'s list of printers, so nothing was done. Reload the page and try again.</string>
     <string name="printers_reports_locked">Saved reports show once this page is unlocked.</string>
     <string name="printers_reports_made">Made</string>
     <!-- 1=grams -->

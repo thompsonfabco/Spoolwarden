@@ -1355,18 +1355,16 @@ def test_rename_and_saved_reports_from_a_locked_row_reach_the_real_printer(print
     url, _ = printers_hub
     page = _menu(url, tmp_path, MENU + f"""
 await choose({T("common_rename")!r});
+await code();
 const ask = await dialog((d) => d.querySelector("input[name=name]"));
 type(ask.querySelector("input[name=name]"), "Studio X1");
 buttonOf(ask, {T("common_rename")!r}).click();
-await code();
 await until(() => S.printers.list.some((x) => x.name === "Studio X1"), "the new name");
 SW.setLock("locked");
 await sleep(12000);                                   // past the list's next read: the rows are stand-ins again
 rowOf("Studio X1").querySelector('[data-col="actions"] .actions .btn--icon').click();
 (await until(() => [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.getClientRects().length && text(i) === {T("printers_saved_reports")!r}), "reports")).click();
-const drawer = await dialog((d) => d.querySelector(".detail--drawer"));
-buttonOf(drawer, {T("common_unlock_to_show")!r}).click();
-await code();
+await code();                                         // the code is asked first, then the drawer opens
 await until(() => sent().some((n) => n.endsWith("/reports")), "the reports read");
 await sleep(300);
 out.standIns = standIns(); out.sent = sent();
@@ -1404,11 +1402,130 @@ def test_rename_from_a_locked_row_says_saved_in_the_new_row(printers_hub, tmp_pa
     url, _ = printers_hub
     page = _menu(url, tmp_path, MENU + NOTE + f"""
 await choose({T("common_rename")!r});
+await code();
 const ask = await dialog((d) => d.querySelector("input[name=name]"));
 type(ask.querySelector("input[name=name]"), "Studio X1");
 buttonOf(ask, {T("common_rename")!r}).click();
-await code();
 out.note = await until(() => noteOf("Studio X1"), "the message in the renamed row");
 return out;
 """)
     assert page["note"].startswith("Saved."), page
+
+
+# Round two: one way into every action of a locked row
+ROW = """
+const noteIn = (name) => { const r = rowOf(name); return r ? text(r.querySelector(".coll__row--note .result[data-state]")) : null; };
+const notes = () => [...document.querySelectorAll(".printers-list .result[data-state]")].map(text);
+const armed = { on: false };
+"""
+
+
+def test_map_slots_from_a_locked_row_shows_progress_and_stop_in_the_row(printers_hub, mapper, monkeypatch, tmp_path):
+    monkeypatch.setattr(mapper, "start", lambda *a, **k: setattr(mapper, "state", "running"), raising=False)
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + ROW + f"""
+await choose({T("printers_map_slots")!r});
+await code();
+const ask = await dialog((d) => buttonOf(d, {T("printers_map_slots")!r}));
+buttonOf(ask, {T("printers_map_slots")!r}).click();
+out.note = await until(() => {{ const r = rowOf("Workshop X1"); const b = r && buttonOf(r.querySelector(".coll__row--note"), {T("common_stop")!r}); return b && b.getClientRects().length ? noteIn("Workshop X1") || "stop" : null; }}, "progress and Stop in the row: " + JSON.stringify([sent(), notes()]));
+out.standIns = standIns();
+return out;
+""")
+    assert page["standIns"] == [] and page["note"], page
+
+
+def test_lane_data_on_a_locked_row_is_a_value_and_not_a_choice(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + f"""
+rowOf("Garage Voron").querySelector(".coll__expand").click();
+await sleep(500);
+const region = document.getElementById(rowOf("Garage Voron").querySelector(".coll__expand").getAttribute("aria-controls"));
+out.choices = region.querySelectorAll(".printers-lane input, .printers-lane button").length;
+out.shown = [...region.querySelectorAll(".kv__row")].filter((r) => text(r).startsWith({T("printers_fact_lane_data")!r})).map((r) => text(r.querySelector(".kv__value")));
+return out;
+""")
+    assert page["locked"] == "locked" and page["choices"] == 0 and page["shown"] == [T("printers_lane_auto")], page
+
+
+def test_a_new_address_typed_from_a_locked_row_is_said_in_that_printers_row_only(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + ROW + f"""
+const prev = window.fetch;
+window.fetch = (input, init) => String(typeof input === "string" ? input : input.url).endsWith("/address")
+  ? Promise.resolve(Response.json({{ ok: true }})) : prev(input, init);        // no printer is there to answer
+await choose({T("printers_change_address")!r});
+await code();
+const ask = await dialog((d) => d.querySelector("input[name=address]"));
+type(ask.querySelector("input[name=address]"), "192.0.2.77");
+type(ask.querySelector("input[name=access_code]"), "12345678");
+buttonOf(ask, {T("printers_change_address")!r}).click();
+out.note = await until(() => noteIn("Workshop X1"), "the message in the row: " + JSON.stringify(notes()));
+SW.setLock("locked");
+await sleep(12000);
+out.after = notes();
+return out;
+""")
+    assert "192.0.2.77" in page["note"] and not any("192.0.2.77" in n for n in page["after"]), page
+
+
+def test_test_in_a_locked_sheet_answers_in_the_open_sheet(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU.replace("location.hash", 'document.documentElement.setAttribute("data-look", "palette");\nlocation.hash', 1) + f"""
+const sheet = () => document.querySelector("#detail-host[open] .detail");
+rowOf("Workshop X1").querySelector(".coll__expand").click();
+await until(sheet, "the sheet");
+sheet().querySelector('[data-action="test-connection"]').click();
+await code();
+out.note = await until(() => sheet() && text(sheet().querySelector(".result[data-state]:not([data-state=run]):not(.plive__msg)")), "the result in the open sheet");
+out.standIns = standIns();
+out.details = document.querySelectorAll("#detail-host .detail").length;
+return out;
+""")
+    assert page["standIns"] == [] and page["details"] == 1 and "192.0.2.40" in page["note"], page
+
+
+@pytest.mark.parametrize("how", ["fails", "gone"])
+def test_a_locked_rows_action_says_so_when_the_printer_cannot_be_read(printers_hub, tmp_path, how):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + ROW + f"""
+const prev = window.fetch;
+window.fetch = async (input, init) => {{
+  const res = await prev(input, init);
+  if (!armed.on || !String(typeof input === "string" ? input : input.url).endsWith("/setup/api/state")) return res;
+  if ("{how}" === "fails") return new Response(JSON.stringify({{ error: "boom" }}), {{ status: 500, headers: {{ "Content-Type": "application/json" }} }});
+  const body = await res.json();
+  body.printers.list = body.printers.list.filter((p) => p.name !== "Workshop X1");
+  return Response.json(body);
+}};
+armed.on = true;
+rowOf("Workshop X1").querySelector('[data-col="actions"] .actions button').click();
+await code();
+out.note = await until(() => notes().find((n) => n.includes("Workshop X1")), "one sentence at the top: " + JSON.stringify(notes()));
+out.sent = sent().filter((n) => n.endsWith("/test"));
+return out;
+""")
+    assert page["note"].startswith(T("printers_row_unread", name="Workshop X1")) and page["sent"] == [], page
+
+
+def test_every_row_menu_entry_of_a_locked_row_reaches_only_its_own_printer(printers_hub, tmp_path):
+    url, voron = printers_hub
+    rows = {"Workshop X1": (X1, ["care_title", "printers_map_slots", "printers_map_loading", "common_rename", "printers_change_address",
+                                 "printers_replace_access_code", "printers_collect_report", "printers_saved_reports", "printers_forget"]),
+            "Garage Voron": (voron, ["care_title", "printers_detect", "printers_map_loading", "common_rename", "printers_change_address",
+                                     "printers_set_key", "printers_forget"])}
+    for name, (serial, entries) in rows.items():
+        for entry in entries:
+            page = _menu(url, tmp_path, MENU + f"""
+rowOf({name!r}).querySelector('[data-col="actions"] .actions .btn--icon').click();
+const items = await until(() => {{ const i = [...document.querySelectorAll('[role="menuitem"]')].filter((x) => x.getClientRects().length); return i.length ? i : null; }}, "the menu");
+out.menu = items.map(text);
+items.find((i) => text(i) === {T(entry)!r}).click();
+await code();
+await until(() => sent().some((n) => n !== "printers/states") || document.querySelector("dialog[open]:not(:has(input[name=code]))"), "what the entry does");
+await sleep(400);
+out.standIns = standIns(); out.sent = sent().filter((n) => n !== "printers/states");
+return out;
+""")
+            assert page["menu"] == [T(e) for e in entries], (name, page)
+            assert page["standIns"] == [] and all(n.startswith(f"printers/{serial}/") for n in page["sent"]), (name, entry, page)

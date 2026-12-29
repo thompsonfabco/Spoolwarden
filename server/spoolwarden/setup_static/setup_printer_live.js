@@ -1,5 +1,5 @@
 // The live printer view of the Printers section.
-import { api, S as hub, hubError, needCode, theCode, unlockToShow, hubText } from "./setup_core.js";
+import { api, hubError, needCode, theCode, unlockToShow, hubText } from "./setup_core.js";
 import { hubCanExport } from "./setup_history.js";
 import { createSlotActions } from "./setup_printer_live_slots.js";
 
@@ -27,27 +27,12 @@ const clockOf = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTim
 const plsentence = (kind, shape, text) => plE("span", "status status--" + kind, SW.shape(shape), text);
 
 // A row drawn while the page is locked has a stand-in serial, which no route knows: its panel asks for nothing and says to unlock.
-// The list the unlock reads draws the printer's own panel; a phone's open sheet stays, so the panel in it gives way to that one there.
-const standIn = (serial) => /^locked-\d+$/.test(serial || "");
-function lockedPanel(p) {
-  const root = hx("section", { class: "plive", "aria-label": t("live_head") },
-    plE("div", "plive__locked", plE("p", "muted", t("live_locked"), " ", unlockToShow())));
-  let own = null;                                        // the panel that took this one's place in a sheet
-  const stopWaiting = () => document.removeEventListener("sw:state-printers", onList);
-  function onList() {
-    const known = ((hub.printers && hub.printers.list) || []).find((x) => x.serial_hash === p.serial_hash && !standIn(x.serial));
-    if (!root.isConnected) stopWaiting();
-    if (!known || !root.closest("dialog[open]")) return; // the redrawn list has its own panel
-    stopWaiting(); own = printerLive(known); root.replaceWith(own);
-  }
-  document.addEventListener("sw:state-printers", onList);
-  root.standIn = true;                                   // the list neither moves nor stops it: it may be in a sheet, and runs nothing
-  root.stop = () => { stopWaiting(); if (own) own.stop(); };
-  return root;
-}
+// The list the unlock reads draws the printer's own panel.
+const lockedPanel = () => hx("section", { class: "plive", "aria-label": t("live_head") },
+  plE("div", "plive__locked", plE("p", "muted", t("live_locked"), " ", unlockToShow())));
 
 export function printerLive(p, ctx = {}) {
-  if (standIn(p.serial)) return lockedPanel(p);
+  if (/^locked-\d+$/.test(p.serial || "")) return lockedPanel();
   const extension = !!p.family && !["bambu", "klipper"].includes(p.family);
   const path = (what) => (ctx.path ? ctx.path(what) : `printers/${enc(p.serial)}/${what}`);
   const call = ctx.api || api;

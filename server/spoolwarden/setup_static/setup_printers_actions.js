@@ -1,5 +1,5 @@
 // Printer actions, drawers, slot mapping, saved reports, and load-map session.
-import { api, S, coded, needCode, theCode, say, working, slot, boxFor, hubText } from "./setup_core.js";
+import { api, S, coded, needCode, theCode, say, working, slot, hubText } from "./setup_core.js";
 import { asking, destroy, entryField } from "./setup_form_kit.js";
 import { fmtDate } from "./setup_tabs.js";
 import { download } from "./setup_backup.js";
@@ -12,21 +12,6 @@ const realSerial = (p) => {
   const known = ((S.printers && S.printers.list) || []).find((x) => x.serial_hash === p.serial_hash && !/^locked-\d+$/.test(x.serial || ""));
   return known ? known.serial : p.serial;
 };
-const standIn = (p) => /^locked-\d+$/.test(p.serial || "");
-const ownRow = (p) => ((S.printers && S.printers.list) || []).find((x) => x.serial_hash === p.serial_hash && !standIn(x));
-// The message box of a locked row once it is drawn again after the unlock; an open sheet keeps the one it shows
-const boxNow = (p, box) => {
-  const known = standIn(p) && !box.closest("dialog[open]") && ownRow(p);
-  return known ? boxFor("printer:" + known.serial) : box;
-};
-// Test connection and Detect ask no code of their own, so a locked row asks first and goes on as the Hub's own row
-async function onOwnRow(p, box, run) {
-  await needCode(async () => {
-    if (globalThis._swFreshPrinters) await globalThis._swFreshPrinters();
-    const known = ownRow(p);
-    if (known) await run(known, boxNow(p, box));
-  });
-}
 // The address of a printer's route once the Hub's own list is in: a row drawn while locked waits for the list read that an unlock starts
 export const freshPrinterPath = async (p, what) => { if (/^locked-\d+$/.test(p.serial || "") && globalThis._swFreshPrinters) await globalThis._swFreshPrinters(); return printerPath(p, what); };
 export const printerPath = (p, what) => `printers/${encodeURIComponent(realSerial(p))}/${what}`;
@@ -133,7 +118,6 @@ function testResult(p, r) {
 const lastTest = {};
 const testingText = (p) => (lockedNow() ? SW.t("printers_testing_name", { name: p.name }) : SW.t("printers_testing_address", { address: addressOf(p) }));
 export async function testConnection(p, box, button) {
-  if (standIn(p)) return onOwnRow(p, box, testConnection);
   if (lastTest[p.serial] && Date.now() - lastTest[p.serial] < 3000) { say(box, SW.t("printers_test_wait"), "warn"); return; }
   lastTest[p.serial] = Date.now();
   working(box, testingText(p));
@@ -145,7 +129,6 @@ export async function testConnection(p, box, button) {
 }
 
 export async function detect(p, box, button) {
-  if (standIn(p)) return onOwnRow(p, box, detect);
   working(box, SW.t("printers_detecting", { name: p.name }));
   if (button) SW.busy(button, SW.t("printers_detecting", { name: p.name }));
   try {
@@ -162,7 +145,7 @@ export async function act(box, label, path, body, done) {
   let out = null;
   await needCode(async () => {
     working(box, label);
-    try { out = await api(typeof path === "function" ? await path() : path, { ...body, code: theCode() }); } catch (e) {
+    try { out = await api(path, { ...body, code: theCode() }); } catch (e) {
       if (e.locked) { SW.result(box, null); throw e; }
       say(box, hubText(e.message), false); return;
     }
@@ -179,7 +162,7 @@ export function forgetPrinter(p, box, kind) {
     (r) => say(box, SW.t(kind === "dismiss" ? "printers_dismissed" : "printers_forgotten", { name: p.name })
       + (r && r.listener ? " " + SW.t("printers_listener_note", { note: r.listener }) : ""), true));
 }
-export const renamePrinter = (p, box) => asking(() => boxNow(p, box), () => freshPrinterPath(p, "rename"), {
+export const renamePrinter = (p, box) => asking(box, printerPath(p, "rename"), {
   kind: "entry", title: SW.t("printers_rename_title"), confirm: SW.t("common_rename"),
   fields: [entryField({ label: SW.t("common_field_name"), name: "name", value: p.name }, "common_error_name")],
 }, ([name]) => ({ name: name.trim() }));
@@ -187,7 +170,7 @@ export const renamePrinter = (p, box) => asking(() => boxNow(p, box), () => fres
 export function changeAddress(p, box) {
   const bambu = !klipperOf(p);
   let typed = "";
-  return asking(box, () => freshPrinterPath(p, "address"), {
+  return asking(box, printerPath(p, "address"), {
     kind: "entry", title: SW.t("printers_change_address_title", { name: p.name }), confirm: SW.t("printers_change_address"),
     fields: [entryField({ label: SW.t(bambu ? "printers_field_address" : "common_address"), name: "address", value: lockedNow() ? "" : bambu ? p.ip || "" : p.host, mono: true,
       hint: bambu ? SW.t("printers_change_address_hint_bambu") : SW.t("printers_change_address_hint_klipper", { port: p.port }) }, "common_error_address"),
@@ -196,24 +179,24 @@ export function changeAddress(p, box) {
   }, ([address, access]) => { typed = address.trim(); return { address: typed, ...(bambu ? { access_code: access } : {}) }; },
   (r) => say(box, SW.t("printers_address_changed", { address: typed, note: r.note ? hubText(r.note) : "" }).replace(/\s+/g, " "), true));
 }
-export const accessCode = (p, box) => asking(box, () => freshPrinterPath(p, "code"), {
+export const accessCode = (p, box) => asking(box, printerPath(p, "code"), {
   kind: "entry", title: SW.t("printers_access_code_title", { name: p.name }), confirm: SW.t(p.configured ? "printers_replace_access_code" : "common_connect"),
   fields: [entryField({ type: "secret", label: SW.t("common_field_access_code"), name: "access_code", mono: true, hint: SW.t("printers_access_code_hint") }, "common_error_access_code")],
 }, ([code]) => ({ access_code: code }));
-export const apiKey = (p, box) => asking(box, () => freshPrinterPath(p, "api_key"), {
+export const apiKey = (p, box) => asking(box, printerPath(p, "api_key"), {
   kind: "entry", title: SW.t("printers_key_title", { name: p.name }), confirm: SW.t("common_save_key"),
   fields: [entryField({ type: "secret", label: SW.t("common_moonraker_key"), name: "key", mono: true, hint: SW.t("printers_key_hint") }, "printers_error_key")],
 }, ([key]) => ({ key: key.trim() }));
-export const clearKey = (p, box) => asking(box, () => freshPrinterPath(p, "api_key"),
+export const clearKey = (p, box) => asking(box, printerPath(p, "api_key"),
   destroy("printers_clear_key_title", "printers_clear_key_body", "printers_clear_key_confirm", { name: p.name }), () => ({ key: "" }));
-export const forgetCertificate = (p, box) => asking(box, () => freshPrinterPath(p, "unpin"), {
+export const forgetCertificate = (p, box) => asking(box, printerPath(p, "unpin"), {
   ...destroy("printers_forget_cert_title", "printers_forget_cert_body", "printers_forget_cert", { name: p.name, address: p.ip }),
   fields: [entryField({ type: "secret", label: SW.t("common_field_access_code"), name: "access_code", mono: true, hint: SW.t("printers_forget_cert_hint") }, "common_error_access_code")],
 }, ([access]) => ({ access_code: access }));
 
 export function usePrinter(p, box) {
   const key = SW.field({ type: "secret", label: SW.t("common_moonraker_key"), optional: true, name: "api_key", mono: true, hint: SW.t("printers_key_hint") });
-  return asking(box, () => freshPrinterPath(p, "connect"), { kind: "entry", title: SW.t("printers_use_title", { name: p.name }),
+  return asking(box, printerPath(p, "connect"), { kind: "entry", title: SW.t("printers_use_title", { name: p.name }),
     text: SW.t("printers_use_body", { host: p.host, port: p.port }), confirm: SW.t("printers_use"), fields: [key] },
   ([k]) => ({ api_key: k.trim() }),
   (r) => say(box, r && r.listener ? SW.t("printers_listener_note", { note: r.listener }) : "Saved.", true));
@@ -225,7 +208,7 @@ export async function collectReport(p, box) {
   reporting.add(p.serial);
   try {
     const inside = () => drawer && drawer.kind === "reports" && drawer.serial === p.serial;
-    const r = await act(box, SW.t("printers_reporting", { name: p.name }), () => freshPrinterPath(p, "report"), {}, () => {});
+    const r = await act(box, SW.t("printers_reporting", { name: p.name }), printerPath(p, "report"), {}, () => {});
     if (!r) return null;
     await hooks.refresh(hooks.listEl() || box);
     const text = SW.t("printers_report_saved", { report: r.name, note: r.note || "" }).trim();
@@ -244,13 +227,13 @@ const mapLines = (v) => [...(v.problems || []).map((t) => line("bad", "s-octagon
 
 export async function startMap(p, box) {
   if (!(await SW.ask({ title: SW.t("printers_map_title", { name: p.name }), text: SW.t("printers_map_body"), confirm: SW.t("printers_map_slots") }))) return;
-  const r = await act(box, SW.t("printers_mapping"), () => freshPrinterPath(p, "map"), {}, () => {});
+  const r = await act(box, SW.t("printers_mapping"), printerPath(p, "map"), {}, () => {});
   if (r) { followMap(p, box); return; }
   try { if ((await api(printerPath(p, "map"))).state === "running") followMap(p, box); } catch { /* refusal in box */ }
 }
 
 export function followMap(p, box) {
-  if (mapping[p.serial]) return;
+  if (mapping[p.serial] || /^locked-\d+$/.test(p.serial || "")) return;   // a locked row is followed once it is drawn again
   mapping[p.serial] = true;
   const prog = mapSlot(p), textEl = E("span", null, SW.t("printers_mapping"));
   let shown = false;
@@ -358,7 +341,7 @@ export async function openReports(p) {
     const open = SW.lock.state !== "locked";
     if (!open) { list.replaceChildren(SW.banner({ kind: "info", inline: true, text: SW.t("printers_reports_locked"), actions: [SW.btn(SW.t("common_unlock_to_show"), { run: (e) => globalThis.SW_LOCK.unlock(null, null, null, e.currentTarget) })] })); return; }
     const L = SW.loading(list, { thing: SW.t("printers_saved_reports"), items: 2, onTry: load, title: SW.t("printers_reports_error") });
-    freshPrinterPath(p, "reports").then((path) => api(path, { code: theCode() })).then((r) => {
+    api(printerPath(p, "reports"), { code: theCode() }).then((r) => {
       L.done(r.reports.length ? reportTable(p, r.reports, result) : SW.empty({ icon: "logs", title: SW.t("printers_reports_empty"), level: 3 }));
     }, (e) => { L.done(); if (e.locked) { SW.setLock("locked"); return; } L.done(SW.errorState({ title: SW.t("printers_reports_error"), text: hubText(e.message), level: 3, onTry: load })); });
   };
@@ -370,14 +353,15 @@ export async function openReports(p) {
 
 const manualOn = {}, starting = new Set();
 export async function manualMap(p, box, start = true) {
-  let base = printerPath(p, "manual-map"), v = null;
+  const base = printerPath(p, "manual-map");
+  let v = null;
   if (start) {
     if (starting.has(p.serial)) return;
     starting.add(p.serial);
   }
   if (!start) box.setAttribute("aria-busy", "true");
   try {
-    if (start) await coded(box, async () => { base = await freshPrinterPath(p, "manual-map"); v = await api(base + "/start", { code: theCode() }); });
+    if (start) await coded(box, async () => { v = await api(base + "/start", { code: theCode() }); });
     else {
       try { v = await api(base); } catch (e) { if (e.status !== 404 && e.status !== 409) throw e; }
     }
