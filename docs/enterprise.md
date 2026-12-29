@@ -25,7 +25,9 @@ secrets and audit trail live in PostgreSQL (a dedicated local cluster by default
 ### Which database holds the current data?
 
 **A Linux Hub installed with Enterprise from the start (`--modules server,enterprise`) starts on PostgreSQL**
-(`ENTERPRISE_PG`), with nothing to convert. **A Hub that has run without it uses split storage until you convert it:**
+(`ENTERPRISE_PG`), with nothing to convert. **So does a Hub that holds no data yet,
+when you first turn Enterprise on.** Enterprise cannot be turned off on either of them afterwards.
+**A Hub that holds data uses split storage until you convert it:**
 Enterprise adds PostgreSQL for the domains below, and inventory and other Hub data still use SQLite and files. Back up
 the whole Hub and keep the keys separately. On split storage, a PostgreSQL dump alone cannot recover the whole
 installation.
