@@ -1,15 +1,16 @@
 import { api, h, hubText, needCode, theCode } from "./setup_core.js";
+import { freshPrinterPath } from "./setup_printers_actions.js";
 
 export function careItem(printer) {
   const { t, field, btn, ask } = globalThis.SW;
-  const path = "printers/" + encodeURIComponent(printer.serial) + "/care";
+  const path = () => freshPrinterPath(printer, "care");   // asked after the code: a locked row has a stand-in serial
   const label = key => t("care_" + key);
   const option = key => ({ value: key, label: label(key) });
   return { action: "printer-care", label: label("title"), run: () => needCode(async () => {
     const content = h("div", {}), result = h("p", { role: "status" });
     let data, days = "30";
     const read = async () => {
-      const r = await fetch("/setup/api/" + path + "?days=" + days, { headers: { "X-Setup-Code": theCode() }, credentials: "same-origin" });
+      const r = await fetch("/setup/api/" + await path() + "?days=" + days, { headers: { "X-Setup-Code": theCode() }, credentials: "same-origin" });
       if (!r.ok) { const d = await r.json(); throw new Error(globalThis.SW.unconfirmedText(d) || d.error); }
       return r.json();
     };
@@ -31,7 +32,7 @@ export function careItem(printer) {
           }
           const key = JSON.stringify(values);
           if (last !== key) { pending = crypto.randomUUID(); last = key; }
-          const out = await api(path + "?days=" + days, { ...values, id: pending, code: theCode() });
+          const out = await api(await path() + "?days=" + days, { ...values, id: pending, code: theCode() });
           if (action === "compatibility") {
             result.textContent = [label(out.result), ...Object.entries(out.rules).map(([k, v]) => label(k) + " — " + label(v)), out.source].filter(Boolean).join(". ");
             return;
@@ -54,7 +55,7 @@ export function careItem(printer) {
         if (fetching || offset == null) return;
         fetching = true;
         try {
-          const r = await fetch("/setup/api/" + path + "?matrix=1&offset=" + offset,
+          const r = await fetch("/setup/api/" + await path() + "?matrix=1&offset=" + offset,
             { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
           if (!r.ok) { const d = await r.json(); throw new Error(globalThis.SW.unconfirmedText(d) || d.error); }
           const page = await r.json();
