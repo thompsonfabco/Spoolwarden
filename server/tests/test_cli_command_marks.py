@@ -32,11 +32,11 @@ COMMAND = re.compile(
     r"status|uninstall|unpair|update|web)\b")
 # a quoted argument, spaces and commas inside it: from a quote to the same quote
 QUOTED = re.compile(r"""(["'])(?:(?!\1).)*\1""")
-# where a command ends in these texts, written the other way round: at the first of a closing bracket, a comma, a
-# semicolon, a full stop followed by a space, two spaces, the end, or a word of the prose that goes on; a quoted
+# where a command ends in these texts, written the other way round: at the first of a closing bracket, a comma
+# (not one inside a list such as server,enterprise), a semicolon, a full stop followed by a space, two spaces, the end, or a word of the prose that goes on; a quoted
 # argument is passed over whole
 CLAUSE = re.compile(r"""(?:"[^"]*"|'[^']*'|.)*?""" +
-                    r"(?=[),;`]| \(|\.(?: |$)|:(?: |$)|  | (?:on|then|installs|tries|showed|first|again|now|and|or|needs|does|makes|"
+                    r"(?=[);`]|,(?!\w)| \(|\.(?: |$)|:(?: |$)|  | (?:on|then|installs|tries|showed|first|again|now|and|or|needs|does|makes|"
                     r"to|for|is|with|so|in)\b|$)")
 # text that is no message: what is written into a file, not shown by the command
 NOT_SHOWN = ("written by filament-kit mcp-route", "<!-- Spoolwarden reader tokens", "curl -fsSLo ", 'echo "')
@@ -164,6 +164,8 @@ def test_the_scan_sees_the_texts_and_the_commands_in_them():
         path.unlink()
     assert got == {2: ["sudo spoolwarden config"], 3: ["sudo systemctl start x"],
                    4: ["sudo spoolwarden cert --purge"]}
+    assert commands("run sudo ./install.sh --modules server,enterprise --restore B, then go") == [
+        "sudo ./install.sh --modules server,enterprise --restore B"]
     assert sum(len(texts(ROOT / m)) for m in MODULES) > 400          # it reads the real modules, not nothing
     assert sum(len(commands(t)) for m in MODULES for _, t in texts(ROOT / m)) > 60
 
