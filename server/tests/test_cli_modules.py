@@ -7,7 +7,7 @@ import pytest
 
 from fakes.hub_settings import NATIVE
 from spoolwarden.cli import common as cli_common, context, modules_menu
-from spoolwarden import apply, cli, config, modules
+from spoolwarden import apply, cli, config, modules, output
 from spoolwarden.apply import station_sync as apply_station_sync
 
 
@@ -326,6 +326,21 @@ def test_modules_menu_raw_prints_choice_only_on_stdout(monkeypatch, capsys):
     assert cap.out.splitlines() == ["station", "set station.allow=192.168.1.5"]
     assert "[x]" in cap.err and "needs: Hub service" in cap.err
     assert "modules" not in config.load()          # --raw changes nothing
+
+
+def test_a_terminal_is_asked_before_enterprise_goes_on(monkeypatch):
+    applied, asked = [], []  # the applies that began; the questions put
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context, "_tty", lambda: True)
+    monkeypatch.setattr(config, "save", lambda *a, **k: None)
+    monkeypatch.setattr(context, "_run_apply", lambda *a, **k: applied.append(1) or 0)
+    monkeypatch.setattr(context, "_tty_confirm", lambda text: asked.append(text) or False)
+    assert cli.main(["features", "on", "enterprise"]) == output.CANCELLED
+    assert not applied and asked == ["Turn Enterprise on? [y/N] "]
+    assert cli.main(["features", "on", "enterprise", "--yes"]) == 0  # --yes and a run without a terminal are not asked
+    monkeypatch.setattr(context, "_tty", lambda: False)
+    assert cli.main(["features", "on", "enterprise", "--yes"]) == 0
+    assert len(applied) == 2 and len(asked) == 1
 
 
 def test_the_menu_says_that_a_first_enterprise_may_not_be_undone(monkeypatch, capsys):

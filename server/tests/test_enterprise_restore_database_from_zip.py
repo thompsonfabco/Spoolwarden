@@ -153,7 +153,7 @@ def test_the_zip_restore_names_the_commands_that_take_this_zip(kit, pg_role_conn
     assert backup.restore(z, yes=True, run=lambda cmd: 0, out=said.append) == 1, said
     assert any("set up Enterprise on this Hub" in s and "features on enterprise" in s for s in said), said
     # a Hub without data must not turn Enterprise on first: that restore would then be refused
-    assert any("do not turn Enterprise on" in s and "--modules server,enterprise --restore BACKUP" in s
+    assert any("do not turn Enterprise on" in s and "--modules server,enterprise --restore BACKUP --password-file FILE --key-file KEYFILE" in s
                for s in said), said
 
 

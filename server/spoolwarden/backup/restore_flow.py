@@ -636,7 +636,8 @@ def _enterprise_refusal(work_zip: Path, m: Manifest, enterprise_on: bool) -> str
             return ("set up Enterprise on this Hub before restoring a backup that contains an Enterprise database"
                     ". If this Hub holds data: sudo spoolwarden features on enterprise, then sudo spoolwarden features "
                     "apply, then run the restore again. On a new machine or a Hub without data: do not turn Enterprise "
-                    "on; restore with sudo ./install.sh --modules server,enterprise --restore BACKUP")
+                    "on; restore with sudo ./install.sh --modules server,enterprise --restore BACKUP --password-file FILE "
+                    "--key-file KEYFILE")
         return why
     except BackupError as e:
         return str(e)
