@@ -89,6 +89,7 @@ function facts(p, box) {
 
 function stopRowLives(keep) {
   for (const [serial, v] of rowViews) {
+    if (v.live && v.live.standIn) continue;              // a locked row's panel stays where it is: an open sheet shows it
     if (keep && v.live) keep.set(serial, v.live);
     else if (v.live && typeof v.live.stop === "function") v.live.stop();
     v.live = null; if (v.region) v.region._live = null;
