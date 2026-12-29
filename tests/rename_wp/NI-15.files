@@ -1,4 +1,4 @@
-STATE | open
+STATE | merged
 # NI-15: Inventory protocol and backup compatibility tests
 server/tests/at02/compat_cases.py
 server/tests/at02/mode_cases.py
