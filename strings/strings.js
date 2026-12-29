@@ -1681,6 +1681,7 @@ window.SW_TEXT = Object.freeze({
   "printers_meta_connected": "{count} connected",
   "printers_meta_offline": "{count} offline",
   "printers_note_unknown_model": "Model not known; slots are read as a generic Klipper printer.",
+  "printers_row_unread": "{name} could not be read from the Hub's list of printers, so nothing was done. Reload the page and try again.",
   "printers_reports_locked": "Saved reports show once this page is unlocked.",
   "printers_reports_made": "Made",
   "printers_slot_grams": "{grams} g",

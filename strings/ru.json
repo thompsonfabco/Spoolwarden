@@ -1845,6 +1845,7 @@
   "printers_meta_connected": "Подключено: {count}",
   "printers_meta_offline": "Офлайн: {count}",
   "printers_note_unknown_model": "Модель неизвестна; слоты считываются как для стандартного принтера Klipper.",
+  "printers_row_unread": "Не удалось прочитать {name} из списка принтеров хаба, поэтому ничего не сделано. Перезагрузите страницу и повторите попытку.",
   "printers_reports_locked": "Сохранённые отчёты появятся после разблокировки этой страницы.",
   "printers_reports_made": "Создан",
   "printers_slot_grams": "{grams} г",

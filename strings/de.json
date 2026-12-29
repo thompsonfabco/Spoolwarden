@@ -1779,6 +1779,7 @@
   "printers_meta_connected": "{count} verbunden",
   "printers_meta_offline": "{count} offline",
   "printers_note_unknown_model": "Modell unbekannt; Slots werden wie bei einem generischen Klipper-Drucker gelesen.",
+  "printers_row_unread": "{name} konnte nicht aus der Druckerliste des Hubs gelesen werden, daher wurde nichts getan. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
   "printers_reports_locked": "Gespeicherte Berichte werden angezeigt, sobald diese Seite entsperrt ist.",
   "printers_reports_made": "Erstellt",
   "printers_slot_grams": "{grams} g",
