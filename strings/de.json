@@ -1272,6 +1272,7 @@
   "features_note_on": "{feature} eingeschaltet; es braucht {list}, jetzt ebenfalls an.",
   "features_note_off": "{feature} ausgeschaltet; dadurch wird auch ausgeschaltet: {list}.",
   "features_enterprise_backup_password": "Enterprise ist eingeschaltet, daher werden keine Sicherungen erstellt, bis ein Sicherungs-Passwort festgelegt ist. Lege jetzt eines fest.",
+  "features_enterprise_first_on": "Auf einem Hub, der noch keine Daten enthält, startet dies PostgreSQL und kann nicht rückgängig gemacht werden: Enterprise bleibt dann eingeschaltet.",
   "features_drawer_off": "{feature} ausschalten?",
   "features_drawer_on": "{feature} einschalten?",
   "features_drawer_public_placeholder": "https://hub.example/filament",

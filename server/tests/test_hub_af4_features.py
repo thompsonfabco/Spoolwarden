@@ -249,3 +249,31 @@ return { stayed, leftEarly, failed };
     assert page["leftEarly"] == {"leftEarly": True, "arrived": False, "hash": "#overview", "bannerWhileRunning": False,
                                  "finish": "#settings/label-reader"}, page
     assert page["failed"] == {"arrived": False, "leftEarly": False, "hash": "#features"}, page
+
+
+def test_turning_enterprise_on_says_it_may_not_be_undone_and_turning_it_off_does_not(hub, tmp_path):
+    page = _drive(hub, tmp_path, PRE + UNLOCK + """
+const realFetch = window.fetch.bind(window);
+let on = true;
+window.fetch = async (u, init) => {
+  if (String(u).includes("/setup/api/modules/preview?name=enterprise")) {
+    return Response.json({ name: "enterprise", on, notes: [], after: ["server"], needs: [], refused: null });
+  }
+  return realFetch(u, init);
+};
+async function drawerText() {
+  location.hash = "#features";
+  await until(() => $('[data-key="enterprise"] button'), "enterprise button");
+  $('[data-key="enterprise"] button').click();
+  const dlg = await until(() => $("dialog[open].dialog--drawer .features__after"), "drawer").then((e) => e.closest("dialog"));
+  const out = text(dlg);
+  dlg.querySelector('[data-action="cancel"]').click();
+  await until(() => !$("dialog[open].dialog--drawer"), "drawer closed");
+  return out;
+}
+const turningOn = await drawerText();
+on = false;
+return { turningOn, turningOff: await drawerText() };
+""")
+    said = T("features_enterprise_first_on")
+    assert said in page["turningOn"] and said not in page["turningOff"], page
