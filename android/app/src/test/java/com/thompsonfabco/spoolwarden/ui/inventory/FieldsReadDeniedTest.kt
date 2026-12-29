@@ -139,13 +139,16 @@ class FieldsReadDeniedTest {
                 }
             }
         }
+        // The model changes before the screen does, so each wait below is for the screen.
+        fun shown(id: Int) = rule.onAllNodesWithText(app.getString(id), ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+        fun editableShows(text: String) =
+            rule.onAllNodes(hasSetTextAction() and hasText(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(WAIT_MS) { model.state.value.loaded }
+        rule.waitUntil(WAIT_MS) { editableShows("Dryer") }
         rule.onNode(hasSetTextAction() and hasText("Dryer")).performScrollTo().performTextReplacement("Draft")
         phase.set(1)
         rule.runOnIdle { model.refresh() }
-        rule.waitUntil(WAIT_MS) { model.state.value.failed }
-        fun shown(id: Int) = rule.onAllNodesWithText(app.getString(id), ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+        rule.waitUntil(WAIT_MS) { shown(R.string.common_try_again) }
         val role = shown(R.string.inventory_role_denied)
         assertEquals(!expectRole, shown(R.string.common_list_load_failed))
         check(!shown(R.string.inventory_admin_only) && !shown(R.string.inventory_console_open))
@@ -155,7 +158,7 @@ class FieldsReadDeniedTest {
         rule.onNodeWithText("Draft").assertExists()
         phase.set(2)
         rule.onNodeWithText(app.getString(R.string.common_try_again), ignoreCase = true).performScrollTo().performClick()
-        rule.waitUntil(WAIT_MS) { !model.state.value.failed }
+        rule.waitUntil(WAIT_MS) { !model.state.value.failed && editableShows("Draft") }
         rule.onNode(hasSetTextAction() and hasText("Draft") and isEnabled()).assertExists()
         assertEquals(reads + reads.take(2) + reads, hub.requests.map { "${it.method} ${it.url.encodedPath}" })
         check(!shown(R.string.inventory_role_denied) && !shown(R.string.common_try_again))
