@@ -115,7 +115,7 @@ def on_tag(nfc_id):
         flow["seq"] += 1
         seq = flow["seq"]
         st.state.update(tag=nfc_id, tag_at=time.time(), held=None, held_at=None, photo=None, photo_at=None, photos=[])
-        flow.update(spool=None, filament=None, display=[], returning=False, keyed=False, waiting=None)
+        flow.update(spool=None, filament=None, display=[], returning=False, keyed=False, waiting=None, older=False)
     log.info("tag %s", nfc_id)
     beep.beep("scan")
     go("lookup")
@@ -420,7 +420,7 @@ def reset():
     """Forget the scan, weight, picture and flow (callers hold the lock)."""
     flow["seq"] += 1
     st.state.update(tag=None, tag_at=None, held=None, held_at=None, photo=None, photo_at=None, photos=[])
-    flow.update(spool=None, filament=None, display=[], returning=False, keyed=False, waiting=None)
+    flow.update(spool=None, filament=None, display=[], returning=False, keyed=False, waiting=None, older=False)
 
 
 def delete_last_photo() -> bool:
@@ -456,7 +456,7 @@ def on_red(long_press: bool = False):
             flow["seq"] += 1
             st.state.update(held=None, held_at=None, photo=None, photo_at=None, photos=[])
             left = flow.get("waiting")
-            flow.update(filament=None, display=[], waiting=None)
+            flow.update(filament=None, display=[], waiting=None, older=False)
             st.state["blink_until"] = time.time() + 0.7
             reject = True
         else:

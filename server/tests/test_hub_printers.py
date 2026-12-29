@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from spoolwarden.profiles import statexml
 
 from test_hub_page_audit import _missing, _node, _run, _serve, hub_app  # noqa: F401
 from test_hub_presets_ui import AsHttps, T, _drive
+from test_hub_printer_live import StubKlipper
 from test_setup_page import CODE, STATIC, FakeManager
 from test_setup_printer_states import _klipper_status
 
@@ -1217,3 +1219,313 @@ range.selectNodeContents(count);
 return { text: text(count), over: Math.round(Math.max(...[...range.getClientRects()].map((r) => r.right)) - cell.getBoundingClientRect().right) };
 """, width=1400)
     assert "not known" in page["text"] and page["over"] <= 0
+
+
+# ================================================================================ the locked row's panel, and a nine-slot strip
+
+PANEL = PRE + """
+const panelOf = (name) => $("#detail-host[open] .detail") || document.getElementById(rowOf(name).querySelector(".coll__expand").getAttribute("aria-controls"));
+const standIns = () => performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /printers\\/locked-/.test(n));
+const seen = (name) => { const p = panelOf(name).querySelector(".plive"); return { note: text(p.querySelector(".plive__locked")),
+  unlock: !!p.querySelector(".plive__locked button"), all: p.innerText, errors: [...p.querySelectorAll(".result")].filter((e) => e.dataset.state === "bad").map(text) }; };
+document.documentElement.setAttribute("data-look", "__LOOK__");
+location.hash = "#printers";
+await until(() => rowOf("Workshop X1") && rowOf("Garage Voron"), "the rows");
+// a phone, a pane and a sheet hold one printer at a time
+const names = SW.phone() || ["sheet", "pane"].includes(SW.profile().detail) ? ["__ONE__"] : ["Workshop X1", "Garage Voron"];
+for (const name of names) rowOf(name).querySelector(".coll__expand").click();
+await sleep(1500);
+const out = { locked: SW.lock.state, before: names.map(seen), askedBefore: standIns() };
+SW.setLock("unlocked", { code: "__CODE__" });
+await until(() => names.every((n) => /Connected/.test(text(panelOf(n).querySelector(".plive__state")))), "the live values in the open panel");
+out.after = names.map(seen);
+SW.setLock("locked");
+await sleep(12000);                                   // past the list's next read
+out.again = names.map(seen);
+out.sheet = !!$("#detail-host[open] .detail");
+out.askedAfter = standIns();
+return out;
+"""
+
+
+@pytest.mark.parametrize("width, one, look", [(1280, "Workshop X1", "console"), (390, "Workshop X1", "console"), (390, "Garage Voron", "console"),
+                                              (1280, "Workshop X1", "palette"), (1280, "Garage Voron", "panes"), (1280, "Workshop X1", "workbench")])
+def test_a_locked_rows_panel_asks_nothing_and_loads_after_the_unlock(printers_hub, monkeypatch, tmp_path, width, one, look):
+    url, _ = printers_hub
+    klipper = StubKlipper()
+    klipper.status = lambda pid: _klipper_status()
+    klipper.model = lambda pid: (SimpleNamespace(light_on="", key="generic", name=""),)
+    monkeypatch.setattr(FakeManager, "klipper", klipper, raising=False)
+    page = _drive(url, tmp_path, PANEL.replace("__ONE__", one).replace("__LOOK__", look), width)
+    assert page["locked"] == "locked" and page["askedBefore"] == [] and page["askedAfter"] == [], page
+    for got in page["before"]:
+        assert got["unlock"] and T("live_locked") in got["note"] and got["errors"] == [], page
+        assert T("printer_waiting") not in got["all"] and "no such printer" not in got["all"], page
+    for got in page["after"]:
+        assert got["errors"] == [] and T("printer_waiting") not in got["all"], page
+    for got in page["again"]:
+        assert got["unlock"] and got["errors"] == [], page
+
+
+@pytest.fixture
+def nine_slots(printers_hub, monkeypatch):
+    """Workshop X1 as a dual-nozzle printer with two AMS units and an outside spool: nine slots, two of them not known."""
+    trays = lambda filled: [{"id": str(i), "tray_type": "PLA" if i < filled else "", "tray_color": "47C1A8FF" if i < filled else "",
+                             "tray_info_idx": "GFA00"} for i in range(4)]
+    report = {**X1_REPORT, "nozzle_temper": 30, "ams": {"tray_now": "1", "ams": [{"id": "0", "tray": trays(4)}, {"id": "1", "tray": trays(2)}]}}
+    held = bridge_status.summarize(report, [], printer_name="Workshop X1", model="H2D")
+    slots = [s for unit in held["ams"] for s in unit["slots"]]
+    held["ams"] = [{**held["ams"][0], "slots": slots + [{**slots[-1], "slot": 254, "label": "Ext", "present": None}]}]
+    held["ams"][0]["slots"][-2] = {**slots[-1], "present": None}
+    rest = FakeManager.status
+    monkeypatch.setattr(FakeManager, "status", lambda self, serial: held if serial == X1 else rest(self, serial), raising=False)
+    return printers_hub
+
+
+@pytest.mark.parametrize("width", [1280, 1440, 1920, 390])
+def test_nine_slots_and_their_line_stay_in_the_slots_column(nine_slots, tmp_path, width):
+    url, _ = nine_slots
+    page = _drive(url, tmp_path, PRE + """
+location.hash = "#printers";
+const strip = () => rowOf("Workshop X1") && rowOf("Workshop X1").querySelector(".slot-strip--compact");
+await until(strip, "the strip");
+await sleep(300);
+const cell = strip().closest("[data-col=slots]"), box = cell.getBoundingClientRect();
+const next = cell.parentElement.querySelector("[data-col=connection]").getBoundingClientRect();
+const parts = [...strip().querySelectorAll(".swatch, .slot-strip__count")].map((e) => e.getBoundingClientRect());
+return { swatches: strip().querySelectorAll(".swatch").length, line: text(strip().querySelector(".slot-strip__count")),
+  out: parts.filter((r) => r.right > box.right + 0.5 || r.left < box.left - 0.5).length,
+  over: parts.filter((r) => next.width && r.right > next.left + 0.5 && r.left < next.right && r.bottom > next.top && r.top < next.bottom).length,
+  sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+""", width)
+    assert page["swatches"] == 9 and "9" in page["line"], page
+    assert page["out"] == 0 and page["over"] == 0 and page["sideways"] <= 0, page
+
+
+# The row menu of a locked row: the choice is made before the code is typed, so no address may be built before it
+MENU = PRE + """
+const standIns = () => performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /printers\\/locked-/.test(n));
+const sent = () => performance.getEntriesByType("resource").map((e) => e.name.replace(/^.*\\/setup\\/api\\//, "")).filter((n) => n.startsWith("printers/"));
+const dialog = (has) => until(() => [...document.querySelectorAll("dialog[open]")].find(has), "a dialog");
+const type = (input, value) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
+const buttonOf = (root, label) => [...root.querySelectorAll("button")].find((b) => text(b) === label);
+async function choose(label) {
+  rowOf("Workshop X1").querySelector('[data-col="actions"] .actions .btn--icon').click();
+  (await until(() => [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.getClientRects().length && text(i) === label), label)).click();
+}
+async function code() {
+  const dlg = await dialog((d) => d.querySelector("input[name=code]"));
+  type(dlg.querySelector("input[name=code]"), "__CODE__");
+  (buttonOf(dlg, "__CONTINUE__") || buttonOf(dlg, "__UNLOCK__")).click();
+}
+location.hash = "#printers";
+await until(() => rowOf("Workshop X1"), "the rows");
+const out = { locked: SW.lock.state };
+"""
+
+
+def _menu(url, tmp_path, script):
+    words = {"__CONTINUE__": T("unlock_continue"), "__UNLOCK__": T("unlock_button")}
+    for key, value in words.items():
+        script = script.replace(key, value)
+    return _drive(url, tmp_path, script)
+
+
+def test_care_from_a_locked_row_loads_and_saves_for_the_real_printer(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + f"""
+await choose({T("care_title")!r});
+await code();
+const sheet = await dialog((d) => d.querySelector("details"));
+const form = [...sheet.querySelectorAll("details")].find((d) => text(d.querySelector("summary")) === {T("care_schedule")!r});
+form.open = true;
+const fields = [...form.querySelectorAll("input, select")];
+type(fields[0], "Grease the rods"); type(fields[2], "100"); type(fields[3], "By the guide");
+buttonOf(form, {T("care_schedule")!r}).click();
+await until(() => text(sheet).includes({T("care_saved")!r}), "the save: " + text(sheet).slice(0, 300));
+out.saved = text(sheet).includes("Grease the rods");
+out.standIns = standIns(); out.sent = sent();
+return out;
+""")
+    assert page["locked"] == "locked" and page["standIns"] == [], page
+    assert page["saved"] and any(n.startswith(f"printers/{X1}/care") for n in page["sent"]), page
+
+
+def test_rename_and_saved_reports_from_a_locked_row_reach_the_real_printer(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + f"""
+await choose({T("common_rename")!r});
+await code();
+const ask = await dialog((d) => d.querySelector("input[name=name]"));
+type(ask.querySelector("input[name=name]"), "Studio X1");
+buttonOf(ask, {T("common_rename")!r}).click();
+await until(() => S.printers.list.some((x) => x.name === "Studio X1"), "the new name");
+SW.setLock("locked");
+await sleep(12000);                                   // past the list's next read: the rows are stand-ins again
+rowOf("Studio X1").querySelector('[data-col="actions"] .actions .btn--icon').click();
+(await until(() => [...document.querySelectorAll('[role="menuitem"]')].find((i) => i.getClientRects().length && text(i) === {T("printers_saved_reports")!r}), "reports")).click();
+await code();                                         // the code is asked first, then the drawer opens
+await until(() => sent().some((n) => n.endsWith("/reports")), "the reports read");
+await sleep(300);
+out.standIns = standIns(); out.sent = sent();
+return out;
+""")
+    assert page["locked"] == "locked" and page["standIns"] == [], page
+    assert f"printers/{X1}/rename" in page["sent"] and f"printers/{X1}/reports" in page["sent"], page
+
+
+# What follows a choice on a locked row is shown in the row that is on screen after the redraw
+NOTE = """
+const noteOf = (name) => { const r = rowOf(name); return r ? text(r.querySelector(".coll__row--note .result[data-state]:not([data-state=run])")) : null; };
+"""
+
+
+@pytest.mark.parametrize("name, label, printer", [("Workshop X1", "printers_test", "x1"), ("Garage Voron", "printers_detect", "voron")])
+def test_test_connection_and_detect_on_a_locked_row_ask_for_the_code_first(printers_hub, tmp_path, name, label, printer):
+    url, voron = printers_hub
+    press = ('rowOf("Workshop X1").querySelector(\'[data-col="actions"] .actions button\').click();' if printer == "x1"
+             else f'rowOf("Garage Voron").querySelector(\'[data-col="actions"] .actions .btn--icon\').click();\n'
+                  f'(await until(() => [...document.querySelectorAll(\'[role="menuitem"]\')].find((i) => i.getClientRects().length && text(i) === {T(label)!r}), "detect")).click();')
+    page = _menu(url, tmp_path, MENU + NOTE + f"""
+{press}
+await code();
+out.note = await until(() => noteOf({name!r}), "the result in the row on screen: " + JSON.stringify(sent()));
+out.standIns = standIns(); out.sent = sent();
+return out;
+""")
+    serial, what = (X1, "test") if printer == "x1" else (voron, "detect")
+    assert page["locked"] == "locked" and page["standIns"] == [], page
+    assert f"printers/{serial}/{what}" in page["sent"] and "no such printer" not in page["note"].lower(), page
+
+
+def test_rename_from_a_locked_row_says_saved_in_the_new_row(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + NOTE + f"""
+await choose({T("common_rename")!r});
+await code();
+const ask = await dialog((d) => d.querySelector("input[name=name]"));
+type(ask.querySelector("input[name=name]"), "Studio X1");
+buttonOf(ask, {T("common_rename")!r}).click();
+out.note = await until(() => noteOf("Studio X1"), "the message in the renamed row");
+return out;
+""")
+    assert page["note"].startswith("Saved."), page
+
+
+# Round two: one way into every action of a locked row
+ROW = """
+const noteIn = (name) => { const r = rowOf(name); return r ? text(r.querySelector(".coll__row--note .result[data-state]")) : null; };
+const notes = () => [...document.querySelectorAll(".printers-list .result[data-state]")].map(text);
+const armed = { on: false };
+"""
+
+
+def test_map_slots_from_a_locked_row_shows_progress_and_stop_in_the_row(printers_hub, mapper, monkeypatch, tmp_path):
+    monkeypatch.setattr(mapper, "start", lambda *a, **k: setattr(mapper, "state", "running"), raising=False)
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + ROW + f"""
+await choose({T("printers_map_slots")!r});
+await code();
+const ask = await dialog((d) => buttonOf(d, {T("printers_map_slots")!r}));
+buttonOf(ask, {T("printers_map_slots")!r}).click();
+out.note = await until(() => {{ const r = rowOf("Workshop X1"); const b = r && buttonOf(r.querySelector(".coll__row--note"), {T("common_stop")!r}); return b && b.getClientRects().length ? noteIn("Workshop X1") || "stop" : null; }}, "progress and Stop in the row: " + JSON.stringify([sent(), notes()]));
+out.standIns = standIns();
+return out;
+""")
+    assert page["standIns"] == [] and page["note"], page
+
+
+def test_lane_data_on_a_locked_row_is_a_value_and_not_a_choice(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + f"""
+rowOf("Garage Voron").querySelector(".coll__expand").click();
+await sleep(500);
+const region = document.getElementById(rowOf("Garage Voron").querySelector(".coll__expand").getAttribute("aria-controls"));
+out.choices = region.querySelectorAll(".printers-lane input, .printers-lane button").length;
+out.shown = [...region.querySelectorAll(".kv__row")].filter((r) => text(r).startsWith({T("printers_fact_lane_data")!r})).map((r) => text(r.querySelector(".kv__value")));
+return out;
+""")
+    assert page["locked"] == "locked" and page["choices"] == 0 and page["shown"] == [T("printers_lane_auto")], page
+
+
+def test_a_new_address_typed_from_a_locked_row_is_said_in_that_printers_row_only(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + ROW + f"""
+const prev = window.fetch;
+window.fetch = (input, init) => String(typeof input === "string" ? input : input.url).endsWith("/address")
+  ? Promise.resolve(Response.json({{ ok: true }})) : prev(input, init);        // no printer is there to answer
+await choose({T("printers_change_address")!r});
+await code();
+const ask = await dialog((d) => d.querySelector("input[name=address]"));
+type(ask.querySelector("input[name=address]"), "192.0.2.77");
+type(ask.querySelector("input[name=access_code]"), "12345678");
+buttonOf(ask, {T("printers_change_address")!r}).click();
+out.note = await until(() => noteIn("Workshop X1"), "the message in the row: " + JSON.stringify(notes()));
+SW.setLock("locked");
+await sleep(12000);
+out.after = notes();
+return out;
+""")
+    assert "192.0.2.77" in page["note"] and not any("192.0.2.77" in n for n in page["after"]), page
+
+
+def test_test_in_a_locked_sheet_answers_in_the_open_sheet(printers_hub, tmp_path):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU.replace("location.hash", 'document.documentElement.setAttribute("data-look", "palette");\nlocation.hash', 1) + f"""
+const sheet = () => document.querySelector("#detail-host[open] .detail");
+rowOf("Workshop X1").querySelector(".coll__expand").click();
+await until(sheet, "the sheet");
+sheet().querySelector('[data-action="test-connection"]').click();
+await code();
+out.note = await until(() => sheet() && text(sheet().querySelector(".result[data-state]:not([data-state=run]):not(.plive__msg)")), "the result in the open sheet");
+out.standIns = standIns();
+out.details = document.querySelectorAll("#detail-host .detail").length;
+return out;
+""")
+    assert page["standIns"] == [] and page["details"] == 1 and "192.0.2.40" in page["note"], page
+
+
+@pytest.mark.parametrize("how", ["fails", "gone"])
+def test_a_locked_rows_action_says_so_when_the_printer_cannot_be_read(printers_hub, tmp_path, how):
+    url, _ = printers_hub
+    page = _menu(url, tmp_path, MENU + ROW + f"""
+const prev = window.fetch;
+window.fetch = async (input, init) => {{
+  const res = await prev(input, init);
+  if (!armed.on || !String(typeof input === "string" ? input : input.url).endsWith("/setup/api/state")) return res;
+  if ("{how}" === "fails") return new Response(JSON.stringify({{ error: "boom" }}), {{ status: 500, headers: {{ "Content-Type": "application/json" }} }});
+  const body = await res.json();
+  body.printers.list = body.printers.list.filter((p) => p.name !== "Workshop X1");
+  return Response.json(body);
+}};
+armed.on = true;
+rowOf("Workshop X1").querySelector('[data-col="actions"] .actions button').click();
+await code();
+out.note = await until(() => notes().find((n) => n.includes("Workshop X1")), "one sentence at the top: " + JSON.stringify(notes()));
+out.sent = sent().filter((n) => n.endsWith("/test"));
+return out;
+""")
+    assert page["note"].startswith(T("printers_row_unread", name="Workshop X1")) and page["sent"] == [], page
+
+
+def test_every_row_menu_entry_of_a_locked_row_reaches_only_its_own_printer(printers_hub, tmp_path):
+    url, voron = printers_hub
+    rows = {"Workshop X1": (X1, ["care_title", "printers_map_slots", "printers_map_loading", "common_rename", "printers_change_address",
+                                 "printers_replace_access_code", "printers_collect_report", "printers_saved_reports", "printers_forget"]),
+            "Garage Voron": (voron, ["care_title", "printers_detect", "printers_map_loading", "common_rename", "printers_change_address",
+                                     "printers_set_key", "printers_forget"])}
+    for name, (serial, entries) in rows.items():
+        for entry in entries:
+            page = _menu(url, tmp_path, MENU + f"""
+rowOf({name!r}).querySelector('[data-col="actions"] .actions .btn--icon').click();
+const items = await until(() => {{ const i = [...document.querySelectorAll('[role="menuitem"]')].filter((x) => x.getClientRects().length); return i.length ? i : null; }}, "the menu");
+out.menu = items.map(text);
+items.find((i) => text(i) === {T(entry)!r}).click();
+await code();
+await until(() => sent().some((n) => n !== "printers/states") || document.querySelector("dialog[open]:not(:has(input[name=code]))"), "what the entry does");
+await sleep(400);
+out.standIns = standIns(); out.sent = sent().filter((n) => n !== "printers/states");
+return out;
+""")
+            assert page["menu"] == [T(e) for e in entries], (name, page)
+            assert page["standIns"] == [] and all(n.startswith(f"printers/{serial}/") for n in page["sent"]), (name, entry, page)

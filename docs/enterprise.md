@@ -557,7 +557,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | State | Meaning | Action |
 |---|---|---|
 | Connected (`ok`) | PostgreSQL major version, schema version and pool utilisation (`used/max`) | None |
-| Unreachable (`fail`) | Database unreachable since timestamp; Enterprise sign-in paused (`503`) | `sudo spoolwarden enterprise db status` |
+| Unreachable (`fail`) | Database unreachable since timestamp; Enterprise sign-in paused (`503`) | The Hub's own cluster: `sudo spoolwarden enterprise db start`. A remote server: `sudo spoolwarden enterprise db status`, and `sudo spoolwarden features apply` if its CA certificate was changed |
 | Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden update` |
 | Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
 | Rights refused (`fail`) | The database answers, but a role, ownership, encoding or TLS rule is not met; the row names the cause | Do what the row says, on the database server or in `database.xml` |
@@ -569,7 +569,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 | Restore drill passed / failed (`ok` / `warn` / `fail`) | Latest monthly drill result; two failures in a row escalate | `sudo spoolwarden enterprise db drill` |
 | Restore drill unavailable (`warn`) | The last drill could not run; the reason is shown | Follow the action in the row |
 | Audit events refused (`warn`) | The database refused spooled events; they are not in the audit trail | Read the `audit.spool_broken` events and the `.refused` files in the audit spool folders, record what they hold, then remove the files |
-| Cluster major old (`warn`) | Local PostgreSQL major is below the OS default | `sudo spoolwarden enterprise db upgrade` |
+| Cluster major old (`warn`) | Local PostgreSQL major is below the OS default | Install the new one first (`sudo apt install postgresql-<major>`), then `sudo spoolwarden enterprise db upgrade` |
 | Data folder high (`warn`) | PostgreSQL data folder exceeds 80% full (`fail` from 90%) | Free disk space or review retention under Enterprise > SIEM Forwarding |
 | Dead tuples high (`warn`) | Table bloat exceeds 30% dead tuples | `sudo spoolwarden enterprise db maintain` (or `REINDEX CONCURRENTLY`) |
 

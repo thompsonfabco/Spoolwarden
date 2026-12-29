@@ -113,13 +113,15 @@ def refusal(files: dict[str, bytes], prefix: str, client: str, *, reason: str | 
 
 
 def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = None, *, damaged_policy: bool = False,
-                   busy: bool = False,
+                   busy: bool = False, query: str = "",
                    rights: bool = False) -> str:
     """Standalone HTTP 503 page shown while the Enterprise database is unavailable, with the reason and the action when the
     Hub settings are lost too; with `refused` (a database mode refusal's refusal_fields) the page names that reason and
     the command that clears it instead. `damaged_policy`: the stored policy cannot be read, so the page names the
-    command that repairs it. `busy`: the database answers but is busy, so the page says to try again."""
+    command that repairs it. `busy`: the database answers but is busy, so the page says to try again. `query`: the
+    request's query, so the page asks again for the same thing."""
     from .. import datastore_mode, datastore_status
+    from ..setup_page.shell_html import come_back
     from ..station.page import catalogue_text
 
     cat = catalogue(files)
@@ -151,6 +153,6 @@ def db_unavailable(files: dict[str, bytes], prefix: str, refused: dict | None = 
     else:
         msg = datastore_mode.db_unavailable_text(msg)
     return (head(prefix, cat.get("app_name", "")) + "<body><main class=standalone>" + brand(files, cat)
-            + f"<meta http-equiv=refresh content='15;url=?'><h1>{html.escape(title)}</h1><p role=alert>{datastore_status.code_html(msg)}</p>{mode}"
+            + f"{come_back(query)}<h1>{html.escape(title)}</h1><p role=alert>{datastore_status.code_html(msg)}</p>{mode}"
             f"<p><a class='btn btn--primary' href=''>{html.escape(text(cat, 'common_try_again'))}</a></p>"
             "</main></body></html>")

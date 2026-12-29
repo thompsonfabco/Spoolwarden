@@ -656,14 +656,17 @@ def due(cfg: dict, now: float) -> bool:
 # ---------------------------------------------------------------- commands
 
 def going_back(notes: str) -> str:
-    """The "Going back ..." section of a release's notes (what a rollback from that release means), or ""."""
+    """The "Going back ..." section of a release's notes (what a rollback from that release means), or "". It ends at
+    the next heading of the same or a higher level: the headings below it are part of it."""
     out: list[str] = []
+    level = 0    # the "#" count of the section's own heading; 0: it is no heading, so any heading ends it
     for line in notes.splitlines():
-        head = line.lstrip("#* ").lower().startswith("going back")
+        marks = len(line) - len(line.lstrip("#"))
         if not out:
-            if head:
+            if line.lstrip("#* ").lower().startswith("going back"):
                 out.append(line)
-        elif line.startswith("#"):
+                level = marks
+        elif marks and (not level or marks <= level):
             break
         else:
             out.append(line)

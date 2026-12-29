@@ -171,9 +171,9 @@ def test_a_second_stop_during_the_installers_put_back_does_not_end_it(tmp_path):
 
 
 @pytest.mark.parametrize("by", ["installer", "command"])
-def test_a_put_back_brings_the_removal_script_and_the_release_of_that_program(tmp_path, by):
+def test_a_put_back_brings_the_scripts_and_the_release_of_that_program(tmp_path, by):
     opt = _hub(tmp_path)
-    names = ("uninstall.sh", "uninstall.sh.sha256", "installed-release")
+    names = ("uninstall.sh", "uninstall.sh.sha256", "installed-release", "backup.sh")
     for name in names:
         (opt / name).write_text("old", encoding="utf-8")
     assert _bash(opt, "keep_program\n" + _HALF_NEW).returncode == 0
@@ -181,7 +181,7 @@ def test_a_put_back_brings_the_removal_script_and_the_release_of_that_program(tm
         (opt / name).write_text("new", encoding="utf-8")
     done = _bash(opt, "put_program_back\n") if by == "installer" else _put_back(opt, "update")
     assert done.returncode == 0, done.stderr
-    assert [(opt / name).read_text(encoding="utf-8") for name in names] == ["old"] * 3
+    assert [(opt / name).read_text(encoding="utf-8") for name in names] == ["old"] * 4
     assert not list(opt.glob("program-before*"))
 
 

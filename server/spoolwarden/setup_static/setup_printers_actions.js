@@ -233,7 +233,7 @@ export async function startMap(p, box) {
 }
 
 export function followMap(p, box) {
-  if (mapping[p.serial]) return;
+  if (mapping[p.serial] || /^locked-\d+$/.test(p.serial || "")) return;   // a locked row is followed once it is drawn again
   mapping[p.serial] = true;
   const prog = mapSlot(p), textEl = E("span", null, SW.t("printers_mapping"));
   let shown = false;

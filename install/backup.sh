@@ -50,6 +50,9 @@ why="nightly backup failed"
 # Epoch warnings apply only to Enterprise dumps, which always require encryption.
 "$PYTHON" -I -m spoolwarden.backup nightly-tar "$tmp" "$DEST" "$base.enc" \
     || { rc=$?; [ "$rc" -eq 3 ] || on_err; exit 1; }    # 3: the reason is recorded already
+# A program that does not know these words (an older one put back under this script) answers 0 and writes nothing:
+# an empty archive is no backup, and takes no good one's place.
+[ -s "$tmp" ] || { why="the backup came out empty"; echo "error: $why" >&2; on_err; exit 1; }
 
 rc=0
 "$PYTHON" -I -m spoolwarden.backup encrypt "$tmp" "$tmp.enc" || rc=$?

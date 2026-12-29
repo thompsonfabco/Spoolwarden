@@ -26,7 +26,13 @@ const timeLeft = (min) => (!min || min < 1 ? "" : min >= 60 ? t("printer_time_ho
 const clockOf = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const plsentence = (kind, shape, text) => plE("span", "status status--" + kind, SW.shape(shape), text);
 
+// A row drawn while the page is locked has a stand-in serial, which no route knows: its panel asks for nothing and says to unlock.
+// The list the unlock reads draws the printer's own panel.
+const lockedPanel = () => hx("section", { class: "plive", "aria-label": t("live_head") },
+  plE("div", "plive__locked", plE("p", "muted", t("live_locked"), " ", unlockToShow())));
+
 export function printerLive(p, ctx = {}) {
+  if (/^locked-\d+$/.test(p.serial || "")) return lockedPanel();
   const extension = !!p.family && !["bambu", "klipper"].includes(p.family);
   const path = (what) => (ctx.path ? ctx.path(what) : `printers/${enc(p.serial)}/${what}`);
   const call = ctx.api || api;

@@ -100,6 +100,7 @@ class ServerSession(
     /** The token of the pairing in use, null while none (blank or no config); a different one is a new pairing. */
     private var pairedToken: String? = null
     private var resolveJob: Job? = null
+    private var answered = false // a call was answered while the running search was looking
     @Volatile private var host: String? = null
 
     init {
@@ -141,6 +142,7 @@ class ServerSession(
                 return
             }
             _connection.value = Connection.Checking
+            answered = false
             resolveJob = scope.launch { resolve(client, eps) }
         }
     }
@@ -158,13 +160,20 @@ class ServerSession(
                 _connection.value = Connection.NeedsLocalNetwork
                 return
             }
+            answered = false
             resolveJob = scope.launch { resolve(client, eps) }
         }
     }
 
-    /** A call got an answer: if the dot still says the server can't be reached, look again now. */
+    /**
+     * A call got an answer: if the dot still says the server can't be reached, look again now. While a search is running
+     * the answer is kept: that search may have asked before the Hub was back.
+     */
     fun onServerAnswered() {
-        if (_connection.value == Connection.Offline) recheck()
+        synchronized(lock) {
+            if (resolveJob?.isActive == true) answered = true
+            else if (_connection.value == Connection.Offline) recheck()
+        }
     }
 
     /**
@@ -284,7 +293,7 @@ class ServerSession(
             val found = eps.firstReachable(client, discover)
             if (endpoints !== eps) return
             if (found == null) {
-                _connection.value = unreachable()
+                endUnreached(eps)
                 return
             }
             host = found
@@ -301,9 +310,24 @@ class ServerSession(
         } catch (e: FingerprintMismatch) {
             router.noteMismatch(e)
             _unreachedAt.value = now()
-            _connection.value = Connection.CertChanged(e.expected, e.actual)
+            endUnreached(eps, Connection.CertChanged(e.expected, e.actual))
         } catch (_: Exception) {
-            _connection.value = unreachable()
+            endUnreached(eps)
+        }
+    }
+
+    /**
+     * The end of a search that did not reach the Hub; [state] is set when the reason is known. The search counts as over
+     * before its result shows, so a recheck or an answer from then on starts the next one; an answer that came during it
+     * starts one here.
+     */
+    private fun endUnreached(eps: Endpoints, state: Connection? = null) {
+        synchronized(lock) {
+            if (endpoints !== eps) return
+            resolveJob = null
+            _connection.value = state ?: unreachable()
+            if (answered) onServerAnswered()
+            answered = false
         }
     }
 

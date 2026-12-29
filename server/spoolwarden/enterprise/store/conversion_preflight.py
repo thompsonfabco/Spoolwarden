@@ -85,6 +85,7 @@ class Database:
     records: int = 0                        # rows of the running Enterprise (audit events, accounts)
     web_paired: tuple[str, ...] = ()        # subject ids of its `device.paired` events of the web unit's device name
     provider: str = "c"                     # collation provider
+    own_events: tuple[int, ...] = ()        # ids of its events of the kinds in import_registry.OWN_EVENTS
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class Facts:
     inventory_file: bool = True             # its file is there
     user_data: bool = True                  # a source store holds more than an install puts there
     seeded_device: str | None = None        # the web unit's own pairing whose event the census found seeded
+    seeded_events: frozenset[int] = frozenset()    # ids of the Hub's own events that the census found seeded
     source_bytes: int = 0                   # size of the source stores
     free_bytes: int = 0                     # free on the state folder's disk
     backup: Backup | None = None            # None: no backup could be verified
@@ -186,6 +188,8 @@ def _data_refusals(facts: Facts, now: float):
     records = facts.database.records if facts.database is not None else 0
     if facts.database is not None and facts.seeded_device and facts.seeded_device in facts.database.web_paired:
         records -= 1    # that one event, which enterprise_db imported from the files (import_registry.SEEDED O01)
+    if facts.database is not None:    # the Hub's own start and nightly events, imported the same way
+        records -= len(facts.seeded_events.intersection(facts.database.own_events))
     if not facts.user_data and not records:
         return          # nothing that could be lost
     if facts.backup is None:
@@ -476,7 +480,7 @@ def read_database(connection, roles: dict[str, str]) -> Database:
             schema = None if row is None else int(row[0])
         targets = [t for t in import_registry.import_tables()
                    if t not in import_registry.SHARED_TABLES and t.split(".")[0] not in KEPT_SCHEMAS]
-        records, web_paired = 0, ()
+        records, web_paired, own_events = 0, (), ()
         for table in ("audit.event", "identity.app_user"):
             if exists(table):
                 cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(*table.split("."))))
@@ -486,13 +490,16 @@ def read_database(connection, roles: dict[str, str]) -> Database:
             cur.execute("SELECT subject_id FROM audit.event WHERE kind = %s AND subject_type = 'device' "
                         "AND subject_name = %s", (import_registry.WEB_EVENT, slots.DEVICE_NAME))
             web_paired = tuple(row[0] for row in cur.fetchall())
+            cur.execute("SELECT id FROM audit.event WHERE kind = ANY(%s)", (list(import_registry.OWN_EVENTS),))
+            own_events = tuple(row[0] for row in cur.fetchall())
         return Database(
             major=major, owner=owner, expected_owner=names["owner"], encoding=encoding, collation=collation,
             schema=schema, cutover_row=filled(f"{dm.SINGLETON_SCHEMA}.{dm.SINGLETON_NAME}"),
             missing_tables=tuple(t for t in JOURNAL_TABLES if not exists(t)),
             missing_roles=tuple(sorted(set(names.values()) - present)),
             leftovers=tuple(t for t in (*targets, "sw_meta.import_pending") if filled(t)),
-            records=records, web_paired=web_paired, provider=provider)
+            records=records, web_paired=web_paired, provider=provider,
+            own_events=own_events)
 
 
 def _database_facts() -> tuple[bool, Database | None, str]:
@@ -559,7 +566,7 @@ def gather(source: core.Source | None = None) -> Facts:
         mode=dm.read_mode().mode, seals=seals, remote=remote, database=database, database_note=note,
         backend=config.load().get("inventory_backend") or "spoolman",    # unset is the old outside inventory
         inventory_file=inventory_file,
-        user_data=user_data, seeded_device=seeded.device, source_bytes=size,
+        user_data=user_data, seeded_device=seeded.device, seeded_events=seeded.events, source_bytes=size,
         free_bytes=shutil.disk_usage(state if state.exists() else state.parent).free,
         backup=newest_backup(), unfinished=unfinished, listed=listed)
 

@@ -1000,3 +1000,12 @@ def test_the_setup_gate_itself_refuses_damaged_settings(install, policy, mode):
     _recovery(client.get("/setup/api/auth/probe"), mode)
     policy.signin = False
     _recovery(client.post("/setup/api/probe", json={}, headers={"Origin": "https://other.example"}), mode)
+
+
+@pytest.mark.datastore_record
+def test_the_outage_page_asks_again_for_the_same_labels(install, policy, tmp_path):  # noqa: F811
+    install(dm.ENTERPRISE_PG)
+    web, _tools = _web(tmp_path)
+    policy.signin = None  # the database does not answer
+    away = web.get("/intake/labels?ids=1,2&size=50x30")
+    assert away.status_code == 503 and "http-equiv=refresh content='15;url=?ids=1,2&amp;size=50x30'" in away.text
