@@ -9,7 +9,8 @@ Two guards:
    root guard: inside `if <root check>:` (or the `else` of `if not <root check>:`), the matching branch of a
    `... if <root check> else ...`, or after `require_root(...)` / `if not <root check>: raise|return` earlier in
    the same block. A root check calls `_is_root`, `root_process` or `os.geteuid`; `in_helper_context` (the local
-   factor providers' own guard) counts for the early exit form.
+   factor providers' own guard) counts for the early exit form. The audit spool has one separately checked
+   root-source arm. Its dispatch convention relies on trusted callers.
 2. Against PostgreSQL with the production peer login and `pg_ident` map (`pg_ident_db`): the test process plays
    the kit server's OS user, the helper's roles are refused to it, and service-process paths fail closed before
    they would ask for them.
@@ -42,9 +43,13 @@ ROOT_ONLY_MODULES: dict[str, str] = {
 
 # Single functions in shared modules that only root calls.
 ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
+    ("cli/cmd_config.py", "_set_keep_days"): "`config set` is a root command",
     ("cli/cmd_enterprise.py", "_enable_local_accounts"): "`enterprise enable-local-accounts` is a root command",
     ("cli/cmd_enterprise.py", "_reset_mfa"): "`enterprise reset-mfa` is a root command",
     ("cli/cmd_enterprise.py", "_rotate_master_key"): "`enterprise rotate-master-key` is a root command",
+    ("cli/enterprise_key_anew.py", "_survey"): "`enterprise key-start-anew` is a root command",
+    ("cli/enterprise_key_anew.py", "_set_aside"): "`enterprise key-start-anew` is a root command",
+    ("cli/enterprise_key_anew.py", "_new_key"): "`enterprise key-start-anew` is a root command",
     ("cli/cmd_enterprise.py", "_clear_allowlist"): "`enterprise clear-allowlist` is a root command",
     ("cli/cmd_enterprise.py", "_revoke_all_sessions"): "`enterprise revoke-all-sessions` is a root command",
     ("cli/cmd_enterprise.py", "_passkey_list"): "`enterprise passkey list` is a root command",
@@ -58,6 +63,8 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("enterprise/rbac.py", "create_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "update_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
     ("enterprise/rbac.py", "delete_role"): "no kit-server caller; the Hub uses the helper op enterprise_role_op",
+    ("plugins/print_management/usage_cutover.py", "_database_lists"): "`print-management inventory-authority` is a "
+                                                                      "root command",
     ("enterprise/saml_auth.py", "ensure_sp_keypair"): "called only by spoolwarden.helper (enterprise_saml_sp_key)",
     ("enterprise/secrets_store.py", "set_config_secret"): "callers: users.set_secret, whose callers are root "
                                                           "(certs.cert_ca_bundle via spoolwarden.helper, the CLI)",
@@ -66,8 +73,6 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
     ("enterprise/secrets_store.py", "finish_key_rotation"): "callers: rotate_all_secrets, the root "
                                                             "`rotate-master-key`, and the root key switches "
                                                             "(use_credential, use_key_file, install_kek)",
-    ("enterprise/store/audit_spool.py", "drain"): "the helper role only for source='root', which only the root "
-                                                  "maintenance run passes (health/pg_checks.py); the root spool is root's",
     ("enterprise/store/health/pg_checks.py", "_cleanup_expired_rows"): "the root maintenance run (`db maintain`, timer)",
     ("enterprise/store/health/pg_checks.py", "_emit_maintenance_event"): "the root maintenance run (`db maintain`, timer)",
     ("enterprise/auth/providers/password.py", "_verify_in_helper"): "called only after `in_helper_context()` "
@@ -156,6 +161,55 @@ def _helper_constants(tree: ast.AST) -> list[ast.Constant]:
     return found
 
 
+SPOOL = "enterprise/store/audit_spool.py"  # the one module whose root arm may name the helper role
+
+
+def _spool_helper_arm(tree: ast.Module) -> ast.Constant:
+    """Allow only the root arm reached by forwarding the validated source through the restore gate."""
+    functions = {fn.name: fn for fn in tree.body if isinstance(fn, ast.FunctionDef)}
+    public = functions["drain"]
+    locked = functions["_drain_locked"]
+    service = functions["drain_service_spool"]
+    assert [ast.unparse(n.value) for n in tree.body if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_VALID_SOURCES" for t in n.targets)] == ["('root', 'service')"]
+    assert ast.unparse(public.args.kw_defaults[0]) == "'service'"
+    check = public.body[1]  # first statement after the docstring
+    assert isinstance(check, ast.If) and ast.unparse(check.test) == "source not in _VALID_SOURCES"
+    assert isinstance(check.body[0], ast.Raise)
+    for fn in (public, locked):
+        assert not any(isinstance(n, ast.Name) and n.id == "source" and isinstance(n.ctx, ast.Store)
+                       for n in ast.walk(fn))
+
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    forwards = [n for n in calls if n.func.id == "_drain_locked"]
+    assert len(forwards) == 1 and forwards[0] in ast.walk(public)
+    assert ast.unparse(forwards[0]) == "_drain_locked(source)"
+    assert [ast.unparse(n) for n in calls if n.func.id == "drain" and n in ast.walk(service)] == [
+        "drain(source='service')"]
+
+    opens = [n for n in ast.walk(locked) if isinstance(n, ast.Call) and ast.unparse(n.func) == "get_store"]
+    assert len(opens) == 1 and ast.unparse(opens[0]) == "get_store('helper' if source == 'root' else 'service')"
+    arm = opens[0].args[0].body
+    assert not _helper_constants(public) and _helper_constants(locked) == [arm]
+    return arm
+
+
+@pytest.mark.parametrize("before, after", [
+    ('"helper" if source == "root" else "service"', '"helper"'),
+    ('"helper" if source == "root" else "service"', '"service" if source == "root" else "helper"'),
+    ('store = get_store(', 'get_store("helper")\n        store = get_store('),
+    ('return drain(source="service")', 'return drain(source="root")'),
+    ("return _drain_locked(source)", 'return _drain_locked("root")'),
+    ("if source not in _VALID_SOURCES:", "if False:"),
+])
+def test_spool_rejects_changed_role_or_dispatch(before, after):
+    source = (PKG / SPOOL).read_text(encoding="utf-8")
+    assert before in source
+    changed = ast.parse(source.replace(before, after))
+    with pytest.raises(AssertionError):
+        _spool_helper_arm(changed)
+
+
 def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     out: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
@@ -234,12 +288,13 @@ def test_service_reachable_code_never_opens_the_helper_role_unguarded():
         if rel in ROOT_ONLY_MODULES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        spool_arm = _spool_helper_arm(tree) if rel == SPOOL else None
         consts = _helper_constants(tree)
         if not consts:
             continue
         parents = _parents(tree)
         for const in consts:
-            if _guarded(const, parents):
+            if const is spool_arm or _guarded(const, parents):
                 continue
             funcs = _enclosing_functions(const, parents)
             if any((rel, fn) in ROOT_ONLY_FUNCTIONS for fn in funcs):
@@ -259,9 +314,17 @@ def test_pg_ident_refuses_the_helper_roles_to_the_kit_user(pg_cluster, pg_ident_
         assert conn.execute("SELECT current_user").fetchone()[0] == "sw_service_r"
     with psycopg.connect(pg_cluster.conninfo(dbname=pg_ident_db, user="sw_service_w")) as conn:
         assert conn.execute("SELECT current_user").fetchone()[0] == "sw_service_w"
-    for role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
+    for role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup", "sw_inventory_r", "sw_inventory_w"):
         with pytest.raises(psycopg.OperationalError):
             psycopg.connect(pg_cluster.conninfo(dbname=pg_ident_db, user=role)).close()
+
+
+def test_pg_ident_gives_the_inventory_account_its_two_roles_only():
+    from spoolwarden.enterprise.store import cluster
+
+    rows = [line.split() for line in cluster.render_pg_ident().splitlines() if line and not line.startswith("#")]
+    assert {role for _map, account, role in rows if account == "spoolwarden-inventory"} == {"sw_inventory_r", "sw_inventory_w"}
+    assert {account for _map, account, role in rows if role.startswith("sw_inventory_")} == {"spoolwarden-inventory"}
 
 
 def test_service_process_paths_never_reach_the_helper_role(pg_ident_db, monkeypatch):  # noqa: F811

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import hashlib
 import http.client
 import json
@@ -232,6 +233,15 @@ class _DispatchTriggerMiddleware:
                 pass
 
 
+def _store_at055_upload(principal, *, display_name, sha256, raw_bytes, **_upload) -> dict:
+    """Keep a native upload in the Hub's own upload store, as the caller; gives the store's reply."""
+    from spoolwarden.plugins.print_management import artifact_store
+
+    ident = artifact_store.create(principal, size=len(raw_bytes), sha256=sha256, filename=display_name)["upload_id"]
+    artifact_store.append(principal, ident, offset=0, data=raw_bytes)
+    return artifact_store.finalize(principal, ident)
+
+
 def _mount_at055_native(app, printers) -> None:
     """Mount real listener.handle_native with MoonrakerAdapter dispatch and live VLAN 103 snapshot."""
     from starlette.routing import Route
@@ -262,6 +272,7 @@ def _mount_at055_native(app, printers) -> None:
                 "printer_state": "idle",
                 "temperatures_c": {"nozzle": 25.0, "bed": 25.0},
             }
+        ctx["store_upload"] = functools.partial(_store_at055_upload, kwargs.get("principal"))
         kwargs["adapter_ctx"] = ctx
         return orig_dispatch(**kwargs)
 

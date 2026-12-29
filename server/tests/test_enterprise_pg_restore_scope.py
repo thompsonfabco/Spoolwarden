@@ -1125,6 +1125,8 @@ def test_rf065_turning_the_module_on_ends_every_earlier_session(pg_db, pg_role_c
 
 
 def test_rf065_only_the_off_to_on_apply_ends_sessions(tmp_path, monkeypatch):
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     root = tmp_path / "root"
     ent = config.paths().etc / "enterprise"

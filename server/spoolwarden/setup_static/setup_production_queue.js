@@ -1,5 +1,5 @@
 // Production queue, job/plate/attempt execution, command receipts, and submission reconciliation views.
-import { api, h, hubText, S } from "./setup_core.js";
+import { productionApi as api, h, hubText, S } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 import { renderAutomationPanel } from "./setup_production_work_orders.js";
 
@@ -147,6 +147,7 @@ function mountCommandPoller(container, commandId, onReconcile, isStopped) {
   return clear;
 }
 
+// `commandId` is the attempt's command a person has to settle with it (an uncertain one), else nothing
 async function openReconcileModal(attempt, commandId, opener, onDone) {
   const target = SW.field({
     type: "select",
@@ -154,14 +155,15 @@ async function openReconcileModal(attempt, commandId, opener, onDone) {
     label: SW.t("prod_reconcile_target"),
     options: RECONCILE_TARGETS.map(v => ({ value: v, label: v })),
   });
-  const runId = SW.field({ name: "run_identity", label: SW.t("prod_reconcile_run_id"), optional: true, value: attempt.run_identity || "" });
-  const cmdOutcome = SW.field({
+  const runId = SW.field({ name: "run_identity", label: SW.t("prod_reconcile_run_id"), optional: true, value: attempt.run_identity || "",
+    hint: SW.t(attempt.run_identity ? "prod_reconcile_run_hint" : "prod_reconcile_run_none") });
+  const cmdOutcome = commandId ? SW.field({
     type: "select",
     name: "command_outcome",
     label: SW.t("prod_reconcile_cmd_outcome"),
-    optional: true,
-    options: [{ value: "", label: SW.t("common_optional") }, ...CMD_OUTCOMES.map(v => ({ value: v, label: v }))],
-  });
+    options: [{ value: "", label: "—" }, ...CMD_OUTCOMES.map(v => ({ value: v, label: v }))],
+    check: v => (v ? null : SW.t("prod_reconcile_cmd_required")),
+  }) : null;
   const evidence = SW.field({
     type: "textarea",
     name: "evidence",
@@ -172,19 +174,66 @@ async function openReconcileModal(attempt, commandId, opener, onDone) {
     kind: "entry",
     title: SW.t("prod_reconcile_title"),
     text: SW.t("prod_reconcile_text"),
-    fields: [target, runId, cmdOutcome, evidence],
+    fields: [target, runId, cmdOutcome, evidence].filter(Boolean),
     confirm: SW.t("prod_action_reconcile"),
     opener,
-    run: async ([targetState, runIdentity, outcome, ev]) => {
+    run: async (values) => {
+      const [targetState, runIdentity] = values, ev = values[values.length - 1];
       const body = { revision: Number(attempt.revision || 1), target_state: targetState, evidence: ev.trim() };
       if (runIdentity.trim()) body.run_identity = runIdentity.trim();
-      if (commandId) body.command_id = commandId;
-      if (outcome) body.command_outcome = outcome;
+      if (commandId) Object.assign(body, { command_id: commandId, command_outcome: values[2] });
       await api(`production/attempts/${encodeURIComponent(attempt.attempt_id || attempt.id)}/reconcile`, body);
       SW.toast(SW.t("prod_reconcile_done"), "ok");
       if (onDone) await onDone();
     },
   });
+}
+
+// D860: material a restore holds as uncertain is released, or kept for its print, after the attempt is settled.
+async function openReservationModal(reservation, choice, opener, onDone) {
+  const evidence = SW.field({
+    type: "textarea",
+    name: "evidence",
+    label: SW.t("prod_reconcile_evidence"),
+    check: v => (v.trim() ? null : SW.t("prod_reason_required")),
+  });
+  await SW.ask({
+    kind: "entry",
+    title: SW.t(choice === "keep" ? "prod_reservation_keep" : "prod_reservation_release"),
+    text: SW.t(choice === "keep" ? "prod_reservation_keep_text" : "prod_reservation_release_text",
+      { grams: reservation.reserved_g }),
+    fields: [evidence],
+    confirm: SW.t(choice === "keep" ? "prod_reservation_keep" : "prod_reservation_release"),
+    opener,
+    run: async ([ev]) => {
+      await api(`production/reservations/${encodeURIComponent(reservation.reservation_id)}/reconcile`,
+        { choice, evidence: ev.trim() });
+      SW.toast(SW.t("prod_reservation_done"), "ok");
+      if (onDone) await onDone();
+    },
+  });
+}
+
+function renderHeldMaterial(attempt, reload) {
+  const held = attempt.uncertain_reservations || [];
+  // Keep needs a print that started; release needs one that no longer holds the printer.
+  const choices = [
+    ...(["completed", "failed", "cancelled", "not_started"].includes(attempt.state) ? ["release"] : []),
+    ...(attempt.state === "not_started" ? [] : ["keep"]),
+  ];
+  return held.map(reservation => {
+    const box = h("div", { class: "banner banner--warn", role: "status" },
+      SW.icon("warning", "icon--s"),
+      h("p", { class: "banner__text" }, SW.t("prod_reservation_held",
+        { grams: reservation.reserved_g, channel: reservation.channel })));
+    if (attempt.state === "uncertain") return [box, h("p", { class: "muted" }, SW.t("prod_reservation_after_attempt"))];
+    if (permLevel("production.execution.reconcile") < 2) return [box, permNote("production.execution.reconcile")];
+    return [box, h("div", { class: "actions" }, choices.map(choice => SW.btn(
+      SW.t(choice === "keep" ? "prod_reservation_keep" : "prod_reservation_release"), {
+        action: "reservation-" + choice,
+        run: e => openReservationModal(reservation, choice, e.currentTarget, reload),
+      })))];
+  }).flat();
 }
 
 async function openReadinessModal(printerId, plate, opener, onDone) {
@@ -196,7 +245,20 @@ async function openReadinessModal(printerId, plate, opener, onDone) {
     ["area_safe", SW.t("prod_check_area_safe")],
   ].map(([name, label]) => SW.check({ name, label }));
   const body = h("div", {}, ...checks);
-  await SW.ask({
+  const url = `production/fleet/${encodeURIComponent(printerId)}/readiness`;
+  let given;    // the server's own values for this plate: what it does not give is not sent
+  try {
+    given = await api(url, { review_plate_id: plate.plate_id || plate.id });
+  } catch (e) {
+    if (e.status !== 404) return SW.toast(hubText(e.message), "bad");
+    given = {};
+  }
+  const lacks = v => v === undefined || v === null || v === "";
+  const missing = ["plate_revision", "qualification_id", "idle_generation", "circuit_id", "circuit_revision"]
+    .filter(name => lacks(given[name])).map(name => SW.t("prod_value_" + name));
+  const unset = ["configuration", "tool", "slot", "mapping", "physical_revision"].filter(name => lacks(given.snapshot?.[name]));
+  if (unset.length) missing.push(SW.t("prod_value_snapshot"));
+  const asked = SW.ask({
     kind: "entry",
     title: SW.t("prod_readiness_title"),
     text: SW.t("prod_readiness_text", { printer: printerId }),
@@ -204,32 +266,23 @@ async function openReadinessModal(printerId, plate, opener, onDone) {
     confirm: SW.t("prod_action_confirm_readiness"),
     opener,
     run: async (_vals, { result }) => {
+      if (missing.length) return false;
       if (checks.some(c => !c._control.checked)) {
         SW.result(result, "bad", SW.t("prod_readiness_all_required"));
         return false;
       }
       const checklist = Object.fromEntries(checks.map(c => [c._control.name, true]));
-      const plateId = plate.plate_id || plate.id;
-      await api(`production/fleet/${encodeURIComponent(printerId)}/readiness`, {
-        plate_id: plateId,
-        plate_revision: Number(plate.revision || 1),
-        qualification_id: plate.qualification_id || plateId,
-        idle_generation: Number(plate.idle_generation || 1),
-        snapshot: plate.snapshot || {
-          configuration: plate.configuration || "default",
-          tool: plate.tool || "T0",
-          slot: plate.slot || "0",
-          mapping: plate.mapping || "direct",
-          physical_revision: String(plate.physical_revision || 1),
-        },
-        circuit_id: plate.circuit_id || plateId,
-        circuit_revision: Number(plate.circuit_revision || 1),
-        checklist,
-      });
+      const { plate_id, plate_revision, qualification_id, idle_generation, snapshot, circuit_id, circuit_revision } = given;
+      await api(url, { plate_id, plate_revision, qualification_id, idle_generation, snapshot, circuit_id, circuit_revision, checklist });
       SW.toast(SW.t("prod_readiness_done"), "ok");
       if (onDone) await onDone();
     },
   });
+  if (missing.length) {
+    SW.disable(body.closest("dialog").querySelector('[data-action="confirm"]'),
+      SW.t("prod_readiness_missing", { values: missing.join(", ") }));
+  }
+  await asked;
 }
 
 async function openStartModal(job, plate, attempt, opener, onCommand) {
@@ -469,7 +522,7 @@ export function renderQueueView(root, query) {
   later(load());
 }
 
-function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClearPoll, isStopped) {
+function renderAttempt(job, plate, attempt, query, reload, pollers, isStopped) {
   const attemptId = attempt.attempt_id || attempt.id;
   const item = h("li", { "data-attempt-id": attemptId });
   const receiptSlot = h("div", {});
@@ -477,6 +530,7 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
   const jobId = job.id || job.job_id;
   const attemptCmd = (job.commands || []).find(c => c.attempt_id === attemptId);
   const latestCmdId = attemptCmd?.command_id || attemptCmd?.id || attempt.latest_command_id;
+  const uncertainCmd = (job.commands || []).find(c => c.attempt_id === attemptId && c.state === "uncertain");
   let dispatching = false;
   item.append(
     h("div", {}, h("span", { class: "mono" }, attemptId), " ", stateBadge(attempt.state), " · ", stamp(attempt.updated_at || attempt.created_at)),
@@ -495,7 +549,7 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
       }
       const res = await api(`production/attempts/${encodeURIComponent(attemptId)}/${action}`, payload);
       const cmdId = res?.command_id || res?.id;
-      if (cmdId) location.hash = link({ view: "job", id: jobId, command: cmdId });
+      if (cmdId) location.hash = link({ view: "job", id: jobId, command: cmdId, attempt: attemptId });
       else await reload();
     } catch (e) {
       SW.toast(action === "stage" ? hubText(e.message) : controlRefusal(e, job, attemptId), "bad");
@@ -512,7 +566,7 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
       item.append(SW.btn(SW.t("prod_action_reconcile"), {
         cls: "btn--danger btn--solid",
         action: "reconcile",
-        run: e => openReconcileModal(attempt, latestCmdId, e.currentTarget, reload),
+        run: e => openReconcileModal(attempt, uncertainCmd?.command_id || uncertainCmd?.id, e.currentTarget, reload),
       }));
     } else {
       item.append(permNote("production.execution.reconcile"));
@@ -535,14 +589,14 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
         cls: "btn--primary",
         action: "start",
         run: e => openStartModal(job, plate, attempt, e.currentTarget, cmdId => {
-          location.hash = link({ view: "job", id: jobId, command: cmdId });
+          location.hash = link({ view: "job", id: jobId, command: cmdId, attempt: attemptId });
         }),
       }));
       if (attempt.state === "paused") {
         const resume = SW.btn(SW.t("prod_action_resume"), {
           action: "resume",
           run: e => openResumeModal(job, attempt, e.currentTarget, cmdId => {
-            location.hash = link({ view: "job", id: jobId, command: cmdId });
+            location.hash = link({ view: "job", id: jobId, command: cmdId, attempt: attemptId });
           }),
         });
         resume.setAttribute("aria-label", controlLabel("prod_action_resume", job, attemptId));
@@ -564,6 +618,8 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
     item.append(actions);
   }
 
+  item.append(...renderHeldMaterial(attempt, reload));
+
   if (permLevel("production.quality.record") >= 2) {
     item.append(SW.btn(SW.t("prod_action_record_qa"), {
       cls: "btn--ghost",
@@ -574,11 +630,13 @@ function renderAttempt(job, plate, attempt, query, reload, getClearPoll, setClea
     item.append(permNote("production.quality.record"));
   }
 
-  const activeCmdId = query.get("command") || latestCmdId;
+  const focused = query.get("command");
+  const command = focused && (job.commands || []).find(c => (c.command_id || c.id) === focused);
+  const target = command?.attempt_id || query.get("attempt");
+  const activeCmdId = focused && target === attemptId ? focused : latestCmdId;
   if (activeCmdId) {
     item.append(receiptSlot);
-    getClearPoll()();
-    setClearPoll(mountCommandPoller(
+    pollers.push(mountCommandPoller(
       receiptSlot,
       activeCmdId,
       () => openReconcileModal(attempt, activeCmdId, receiptSlot, reload),
@@ -677,8 +735,9 @@ export function renderJobView(root, query) {
   root.append(h("a", { href: link({ view: "queue" }) }, SW.t("common_back")), body);
 
   let stopWatch = false;
-  let clearCmdPoll = () => {};
-  watchLifecycle(root, () => { stopWatch = true; clearCmdPoll(); });
+  const pollers = [];
+  const clearPollers = () => { for (const clear of pollers.splice(0)) clear(); };
+  watchLifecycle(root, () => { stopWatch = true; clearPollers(); });
 
   async function load() {
     try {
@@ -689,12 +748,15 @@ export function renderJobView(root, query) {
         h("dt", {}, SW.t("prod_owner")), h("dd", {}, job.owner_id || SW.t("common_unknown")),
         h("dt", {}, SW.t("prod_destination")), h("dd", {}, job.destination || job.pool_id || job.printer_id || SW.t("common_unknown")),
         h("dt", {}, SW.t("prod_qty_label")), h("dd", {}, `${job.accepted_quantity ?? 0}/${job.requested_quantity ?? job.quantity ?? 1}`),
-        job.hold_reason ? [h("dt", {}, SW.t("prod_hold_reason")), h("dd", {}, job.hold_reason)] : null);
+        job.hold_reason ? [h("dt", {}, SW.t("prod_hold_reason")), h("dd", {}, job.hold_reason)] : null,
+        job.file_cleaned_at ? [h("dt", {}, SW.t("prod_files_cleaned_label")), h("dd", {}, SW.t("prod_files_cleaned",
+          { when: new Date(job.file_cleaned_at).toLocaleString(document.documentElement.lang) }))] : null);
 
       const resolvedJobId = job.id || job.job_id || jobId;
       const rawPlates = job.plates && job.plates.length
         ? job.plates
         : [{ plate_id: resolvedJobId, id: resolvedJobId, attempts: job.attempts || [] }];
+      clearPollers();
       const plates = rawPlates.map(plate => {
         const plateId = plate.plate_id || plate.id || plate.attempts?.[0]?.plate_id || resolvedJobId;
         const attempts = Array.isArray(plate.attempts)
@@ -703,13 +765,14 @@ export function renderJobView(root, query) {
         return h("section", { class: "card" },
           h("h3", {}, SW.t("prod_plate_heading", { id: plateId })),
           attempts.length
-            ? h("ul", {}, attempts.map(a => renderAttempt(job, plate, a, query, load, () => clearCmdPoll, fn => { clearCmdPoll = fn; }, () => stopWatch)))
+            ? h("ul", {}, attempts.map(a => renderAttempt(job, plate, a, query, load, pollers, () => stopWatch)))
             : h("p", {}, SW.t("prod_no_attempts")));
       });
 
       body.replaceChildren(h("h2", {}, job.name || resolvedJobId), facts, renderJobActions(job, load), ...plates);
     } catch (e) {
       if (stopWatch || !root.isConnected) return;
+      clearPollers();
       body.replaceChildren(h("p", { role: "status" }, hubText(e.message)));
     } finally {
       body.setAttribute("aria-busy", "false");
@@ -767,6 +830,7 @@ export function renderReconciliationView(root) {
         const recId = item.reconciliation_id || item.question_id || item.id;
         return h("li", {},
           h("span", { class: "mono" }, recId), " · ", item.idempotency_key || item.submission_key || "", " · ", stateBadge(item.latest_resolution || item.recovery_state || item.status || "unresolved"), " ",
+          item.job_id ? h("a", { href: link({ view: "job", id: item.job_id }) }, SW.t("prod_recon_job")) : null, " ",
           canReconcile ? SW.btn(SW.t("prod_action_reconcile"), {
             action: "resolve-submission",
             run: async e => {
@@ -789,10 +853,15 @@ export function renderReconciliationView(root) {
                 confirm: SW.t("prod_action_reconcile"),
                 opener: e.currentTarget,
                 run: async ([res, ev]) => {
-                  await api(`production/submission-reconciliation/${encodeURIComponent(recId)}/resolve`, {
-                    resolution: res,
-                    evidence: ev.trim(),
-                  });
+                  try {
+                    await api(`production/submission-reconciliation/${encodeURIComponent(recId)}/resolve`, {
+                      resolution: res,
+                      evidence: ev.trim(),
+                    });
+                  } catch (x) {    // the bare word says neither what stands in the way nor what to do
+                    if (x.conflict) x.message = SW.t("prod_sub_conflict");
+                    throw x;
+                  }
                   await loadUnresolved();
                 },
               });

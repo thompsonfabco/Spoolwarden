@@ -34,11 +34,19 @@ _spool_extra: contextvars.ContextVar = contextvars.ContextVar("event_spool_extra
 class NullSink:
     """Writes nothing."""
 
+    store_process: str | None = None  # the database process name of a sink outside the Hub and root (the web unit's)
+
     def write(self, kind, subject, actor=None, data=None, **kw):
         return None
 
     def next_id(self) -> int:
         return 0
+
+    def keep(self, kind, subject, actor, data, *, severity: str, event_id, at) -> bool:
+        """`write` for a caller that must know: False when the event is not stored. `event_id` and `at` name it, so
+        that asking again stores nothing twice. A sink with no store has nothing to lose."""
+        self.write(kind, subject, actor, data, severity=severity)
+        return True
 
     def is_raised(self, key: str) -> bool:
         return False
@@ -69,11 +77,16 @@ class StoreSink(NullSink):
         try:
             st = self.store
         except events.EventError as e:
+            if _joined():
+                raise           # the change it records is still open: it fails with the event (T05-4)
             # the store cannot be chosen (settings unreadable on a Hub with an Enterprise database): the event waits in
             # this process's audit spool, which the drain writes to the database; it is never dropped with a log line
             log.error("event %s goes to the audit spool: %s", kind, e)
             events.spool_unplaced(kind, subject, actor or current_actor(), data, **kw)
             return None
+        if isinstance(st, events.PgEventStore) and _joined():
+            # inserted in the open moved-store write of its change (T05-4): any failure fails that change
+            return st.write(kind, subject, actor or current_actor(), data, **kw)
         if event_kinds.is_security(kind) and not isinstance(st, events.PgEventStore):
             record_chain_start(st, kind)
         try:
@@ -104,6 +117,23 @@ class StoreSink(NullSink):
             # any other refusal of a security event (a missing partition, a value too long): recorded, never dropped
             log.error("security event %s refused by the Enterprise database: %s", kind, e)
             return self._record_refusal(st, kind, e)
+
+    def keep(self, kind, subject, actor, data, *, severity: str, event_id, at) -> bool:
+        try:
+            st = self.store
+            if isinstance(st, events.PgEventStore):
+                return st.keep(kind, subject, actor, data, severity=severity, event_id=event_id, at=at)
+            if event_kinds.is_security(kind):
+                record_chain_start(st, kind)
+            # the file store knows a resent event by its time and values (write_many)
+            st.write_many([{"kind": kind, "subject": subject, "actor": actor, "data": data, "severity": severity,
+                            "now": at}])
+            return True
+        except Exception as e:  # noqa: BLE001 - not kept: the caller asks again
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
+            log.warning("event %s not written: %s", kind, e)
+            return False
 
     def _record_refusal(self, st, kind, err):
         """`enterprise.audit_rejected` for a security event the database refused; when that is refused too, it goes
@@ -247,6 +277,7 @@ def held():
     if _held.get() is not None:
         yield
         return
+    _check_event_store()                    # refuse before the change, not after it
     queue: list = []
     token = _held.set(queue)
     try:
@@ -257,7 +288,33 @@ def held():
             _write(kind, subject, actor, data, kw)
 
 
-def _should_audit(kind: str) -> bool:
+def _check_event_store() -> None:
+    """Raise DatastoreRefused now when the database mode refuses the event store (RECOVERY_REQUIRED, or MIGRATING
+    without the migration), so a held block refuses before its change instead of losing the events after it. A store
+    that cannot be chosen for another reason (EventError) is left to the write, which spools the event as before."""
+    try:
+        # Resolve a dynamic StoreSink before mutation. Flush selects again
+        # because authority can change while events are held.
+        if isinstance(_sink, StoreSink) and _sink._store is None:
+            events.store()
+        else:
+            events._use_pg()
+    except events.EventError:
+        pass
+
+
+def _audit_toggles() -> dict:
+    """The policy's toggles, read with the database role of the process the sink in force works for."""
+    from .enterprise import policy
+
+    process = getattr(_sink, "store_process", None)
+    if process is None:
+        return policy.get_toggles()
+    from .enterprise import store
+    return policy.get_toggles(read=store.get(process).read, apply_break_glass=False)
+
+
+def _should_audit(kind: str, *, strict: bool = False) -> bool:
     """Security kinds (event_kinds.is_security: sign-ins, users, roles, policy, sessions, SSO, certificates, the
     audit trail itself) are always recorded; the activity-audit switch governs only the other kinds."""
     if event_kinds.is_security(kind):
@@ -265,9 +322,11 @@ def _should_audit(kind: str) -> bool:
     try:
         from . import enterprise
 
-        if enterprise.is_enabled() and not enterprise.policy.get_toggles().get("activity_audit", True):
+        if enterprise.is_enabled() and not _audit_toggles().get("activity_audit", True):
             return False
     except Exception:  # noqa: BLE001 - never block event emission on policy read error
+        if strict:
+            raise
         log.debug("event_sink: policy read failed checking activity_audit for %s; defaulting to audit", kind, exc_info=True)
     return True
 
@@ -277,13 +336,45 @@ def _is_root() -> bool:
     return getattr(os, "geteuid", lambda: -1)() == 0
 
 
+def _joined() -> bool:
+    """True inside an open moved-store write (ENTERPRISE_PG): an event is inserted in that transaction (T05-4)."""
+    from . import moved_store
+    return moved_store.event_tx() is not None
+
+
+def load_writer() -> None:
+    """Load what writing an event loads late. The updater calls this before it swaps the program files: its event is
+    written after the swap, when a late import reads the other release, which may lack what this one calls."""
+    try:
+        from . import webhooks  # noqa: F401
+        from .enterprise import siem  # noqa: F401
+
+        _should_audit("hub.updated")
+        if isinstance(events.store(), events.PgEventStore):
+            from .enterprise.store import audit_spool  # noqa: F401
+            from .enterprise.store.repos import webhook_outbox  # noqa: F401
+            from .enterprise.store.repos import events as events_repo  # noqa: F401 - read when a webhook rule is on
+    except Exception as e:  # never stops an install: a refusal is reported by the write itself
+        log.debug("Event writer not loaded ahead: %s", e)
+
+
 def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None
+    target = to or _sink
+    joined = _joined()          # the event joins the open moved-store write of its change: its failure fails it
     try:
-        ev = (to or _sink).write(kind, subject, actor, data, **kw)
+        deliver = True
+        if isinstance(target, StoreSink):
+            from . import webhooks
+            deliver = webhooks.check_delivery(kind, subject)
+        ev = target.write(kind, subject, actor, data, **kw)
     except Exception as e:  # noqa: BLE001
-        from . import safe_fs
+        from . import datastore_mode, safe_fs
+        if isinstance(e, datastore_mode.DatastoreRefused):
+            raise           # a mode refusal keeps its reason: the caller's boundary answers it
+        if joined:
+            raise           # the change it records rolls back with it; nothing is spooled (T05-4)
         if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
             # root gave up on the store's lock (another process holds it): a security event is never dropped in
             # silence, the caller fails (E13); the change it reports may already be made, so say so
@@ -292,22 +383,36 @@ def _write(kind, subject, actor, data, kw, to=None):
         log.exception("event %s not written", kind)
         return None
     if ev is not None:
-        try:
-            from . import webhooks
-            webhooks.enqueue(ev)
-        except Exception:
-            log.warning("Webhook queue unavailable for event %s", kind)
         buf = _captured.get()
-        if buf is not None:
-            buf.append(ev)
-        try:
-            from . import enterprise
-            from .enterprise import siem
 
-            if enterprise.is_enabled() and enterprise.policy.get_toggles().get("siem_forwarding", False):
-                siem.enqueue(ev)
-        except Exception:  # noqa: BLE001
-            pass
+        def effects() -> None:
+            try:
+                from . import webhooks
+                if deliver:
+                    webhooks.enqueue(ev)
+            except Exception as e:  # noqa: BLE001
+                from . import datastore_mode
+                if isinstance(e, datastore_mode.DatastoreRefused):
+                    if not isinstance(target, StoreSink):
+                        raise
+                    # The queue changed after preflight. Retrying would duplicate the committed event.
+                    log.warning("Webhook queue refused after recording %s: %s", kind, e.reason)
+                else:
+                    log.warning("Webhook queue unavailable for event %s: %s", kind, e)
+            if buf is not None:
+                buf.append(ev)
+            try:
+                from . import enterprise
+                from .enterprise import siem
+
+                if enterprise.is_enabled() and enterprise.policy.get_toggles().get("siem_forwarding", False):
+                    siem.enqueue(ev)
+            except Exception:  # noqa: BLE001
+                pass
+
+        from . import moved_store
+        if not (joined and moved_store.after_commit(effects)):    # joined: only once the change is committed
+            effects()
     return ev
 
 
@@ -336,9 +441,24 @@ def current_actor() -> dict:
     if a and callable(a.get("name")):
         try:
             a["name"] = a["name"]()
-        except Exception:  # noqa: BLE001 - a name is a courtesy
+        except Exception as exc:  # noqa: BLE001 - a name is a courtesy
+            from . import datastore_mode
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
             a["name"] = ""
     return a or HUB
+
+
+def actor_ref(actor: dict | str | None = None, default: str = "hub") -> str:
+    """Who acts, as a stored row's `updated_by` names it: "<type>:<id>" of `actor` (the type alone when it has no
+    id), else of the current `acting` block, else `default`. No name is looked up."""
+    a = actor if actor is not None else _actor.get()
+    if isinstance(a, str):
+        a = {"type": a}
+    if not isinstance(a, dict) or not a.get("type"):
+        return default
+    ident = a.get("id")
+    return f"{a['type']}:{ident}" if ident not in (None, "") else str(a["type"])
 
 
 def current_actor_or(default: dict | str) -> dict:
@@ -395,12 +515,54 @@ def emit_stored(kind: str, subject, data: dict | None = None, *, actor=None, **k
 
 def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
     """Report an event to the sink in force; returns the event or None. `actor` defaults to the one `acting` set.
-    Never raises: whatever the sink does, the change that reported goes on."""
+    Never raises: whatever the sink does, the change that reported goes on. The exception (ENTERPRISE_PG, T05-4): inside
+    an open moved-store write the event is inserted in that transaction, and a failed insert raises so the change rolls
+    back with it."""
     actor = actor or current_actor()
-    if _held.get() is not None:                         # under a lock: written when the lock is released (`held`)
+    if _held.get() is not None and not _joined():       # under a lock: written when the lock is released (`held`)
         _held.get().append((kind, subject, actor, data, kw))
         return None
     return _write(kind, subject, actor, data, kw)
+
+
+def is_recorded(kind: str, *, strict: bool = False) -> bool:
+    """Whether the settings have events of this kind recorded now. `strict`: settings that cannot be read raise,
+    where the event itself would be recorded."""
+    return _should_audit(kind, strict=True) if strict else _should_audit(kind)
+
+
+def emit_once(kind: str, subject, data: dict, *, field: str, since_at: str, first: bool, actor=None, at=None) -> bool:
+    """Report an event that must be neither missing nor double; `data[field]` names it. True: it is stored, or no store
+    keeps such events. False: not known now, ask again later with `first` false. `first`: no event was reported for it
+    before, so the store is not searched. An unreadable store, or events still waiting in the Enterprise database's
+    spool, answer nothing, so nothing is reported again. `actor` and `at` (a datetime): who did it and when, for an event
+    that is reported after its request ended."""
+    if not isinstance(_sink, StoreSink) or not _should_audit(kind):
+        emit(kind, subject, data, actor=actor)
+        return True
+    if not first:
+        try:
+            if _is_stored(_sink.store, kind, field, data[field], since_at):
+                return True
+        except Exception as exc:  # noqa: BLE001 - unknown, so nothing is written
+            log.warning("cannot look up event %s of %s: %s", kind, data[field], exc)
+            return False
+    return emit(kind, subject, data, actor=actor, **({} if at is None else {"now": at})) is not None
+
+
+def _is_stored(store, kind: str, field: str, value: str, since_at: str) -> bool:
+    if isinstance(store, events.PgEventStore):
+        from .enterprise.store import audit_spool
+        if audit_spool.backlog_count(source="all"):
+            raise RuntimeError("events wait in the audit spool")
+    cursor = 0
+    while True:
+        page = store.read(cursor, 1000, kind, since_at=since_at)
+        if any((ev.get("data") or {}).get(field) == value for ev in page["events"]):
+            return True
+        if page["next"] <= cursor:
+            return False
+        cursor = page["next"]
 
 
 def spool_subject(spool: dict | None, spool_id=None) -> dict:
@@ -428,6 +590,12 @@ def spool_data(kind: str, **values):
 def emit_spool(kind: str, spool: dict | None, spool_id=None, *, undo_of: int | None = None, **values) -> dict | None:
     """A spool event (`spool.moved` ...): the values are `spool`, `before_*` and `after_*` (None ones are left out),
     and the request's `batch`."""
+    subject, data = spool_event(kind, spool, spool_id, **values)
+    return emit(kind, subject, data, **({"undo_of": undo_of} if undo_of is not None else {}))
+
+
+def spool_event(kind: str, spool: dict | None, spool_id=None, **values) -> tuple[dict, dict]:
+    """(subject, data) of a spool event, for a caller that keeps it and reports it later."""
     from .inventory_identity import observation
 
     s = spool_subject(spool, spool_id)
@@ -435,8 +603,7 @@ def emit_spool(kind: str, spool: dict | None, spool_id=None, *, undo_of: int | N
     data = {"spool": s["id"], **observation(spool), **extra, **{k: v for k, v in values.items() if v is not None}}
     if current_batch():
         data["batch"] = current_batch()
-    kw = {"undo_of": undo_of} if undo_of is not None else {}
-    return emit(kind, s, data, **kw)
+    return s, data
 
 
 class RunBook:

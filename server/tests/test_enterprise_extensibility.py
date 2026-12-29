@@ -113,10 +113,12 @@ FIDO_EXT_MANIFEST_FRAGMENT = """
   <table schema="identity" name="credential_fido_ext" template="secret" backup="data">
     <write role="helper_w" access="direct" ops="insert update delete"/>
     <read role="helper_r" access="direct"/>
+    <read role="helper_w" access="direct"/>
   </table>
   <table schema="auth" name="ext_challenge" template="secret" backup="schema-only">
     <write role="helper_w" access="direct" ops="insert delete"/>
     <read role="helper_r" access="direct"/>
+    <read role="helper_w" access="direct"/>
   </table>
 """
 

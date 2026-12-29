@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ... import moved_store
 from .. import xmlfile
 from .hardware import Hardware
 
@@ -71,7 +72,19 @@ def probe(client, hw: Hardware) -> Detected:
     return detect(client.objects(), client.db_namespaces(), str(info.get("hostname") or ""), hw)
 
 
+def _tables():
+    from ...enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
 def save(d: Detected, path: Path) -> None:
+    if moved_store.in_database("M26"):      # the printer's id is its state folder's name
+        tables = _tables()
+        with moved_store.write() as tx:
+            tables.DETECTION.put(tx, tables.clean({
+                "serial": path.parent.name, "model_key": d.model_key, "system_key": d.system_key,
+                "verified": bool(d.verified), "hostname": d.hostname, "reasons": d.reasons}))
+        return
     root = ET.Element("detected", version="1", model=xmlfile.clean(d.model_key), system=xmlfile.clean(d.system_key),
                       verified="true" if d.verified else "false", hostname=xmlfile.clean(d.hostname))
     for r in d.reasons:
@@ -83,6 +96,13 @@ def save(d: Detected, path: Path) -> None:
 
 
 def read(path: Path) -> Detected | None:
+    if moved_store.in_database("M26"):
+        with moved_store.reading() as tx:
+            row = _tables().DETECTION.get(tx, path.parent.name)
+        if row is None or not row["model_key"]:
+            return None
+        return Detected(row["model_key"], row["system_key"] or "single", bool(row["verified"]), row["hostname"] or "",
+                        [str(r or "") for r in row["reasons"] or []])
     try:
         from defusedxml.ElementTree import fromstring
         root = fromstring(path.read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)

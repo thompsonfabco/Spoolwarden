@@ -353,6 +353,15 @@ def test_devices_show_by_name_and_without_a_page(capsys):
     assert not any(r.startswith("device/") for _, r, _ in page.calls)
 
 
+@pytest.mark.parametrize("unknown,word", [(True, "unknown"), (False, "never")])
+def test_devices_show_tells_an_unknown_last_call_from_none(capsys, unknown, word):
+    row = {"id": "reader-r1", "name": "Bench", "kind": "reader", "version": "100", "out_of_date": False, "built_in": False,
+           "last_seen": None, "last_seen_unknown": unknown, "page": False}
+    assert spools_cli.cmd_devices_show(lambda method, path, body=None: {"devices": [row]}, "reader-r1") == 0
+    line, = [ln for ln in capsys.readouterr().out.splitlines() if "Last seen" in ln]
+    assert line.split() == ["Last", "seen", word]
+
+
 def test_devices_show_json_and_unknown(capsys):
     rc, doc = run_json(lambda: spools_cli.cmd_devices_show(devpage(), "weigh"))
     assert rc == 0 and doc["device"]["id"] == "d1" and doc["settings"]

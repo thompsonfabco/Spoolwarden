@@ -3,18 +3,24 @@ the daily cap only for cloud reads, and the HTTP client, against the fake reader
 from __future__ import annotations
 
 import base64
+import http.server
+import json
 import logging
 import socket
+import threading
+import time
+import urllib.request
 
 import anthropic
 import pytest
 from fakes.hub_settings import NATIVE
-from fakes import local_reader_fake as lrf
+from fakes import fake_certs, local_reader_fake as lrf
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
 from spoolwarden import config, intake, local_reader, modules, pairing
 from spoolwarden import secret_input
+from spoolwarden import station_client
 from spoolwarden.api import create_app
 from spoolwarden.inventory_client import InventoryClient
 from test_setup_page import env  # noqa: F401  (a fixture: the setup page's test settings)
@@ -519,6 +525,7 @@ def test_a_redirect_is_never_followed_with_the_token(sm, tmp_path):
     elsewhere = serving.start(Starlette(routes=[Route("/v1/read", other, methods=["GET", "POST"])]))
 
     async def redirect(request):
+        await request.body()      # the whole photo first: an earlier answer can reach the Hub as a broken connection
         return RedirectResponse(f"{elsewhere.url}/v1/read", status_code=302)
     reader = serving.start(Starlette(routes=[Route("/v1/read", redirect, methods=["POST"])]))
     try:
@@ -530,6 +537,256 @@ def test_a_redirect_is_never_followed_with_the_token(sm, tmp_path):
     finally:
         reader.stop()
         elsewhere.stop()
+
+
+class _EarlyReader(http.server.BaseHTTPRequestHandler):
+    """The real reader's order: the token is checked before the body is read, and the connection closes after the answer.
+    With `server.deaf` it closes every connection without an answer."""
+
+    def do_POST(self):
+        self.server.calls.append((self.path, int(self.headers["Content-Length"])))
+        if self.server.deaf:
+            return
+        refused = self.headers.get("Authorization") != "Bearer right"
+        if not refused:
+            self.rfile.read(int(self.headers["Content-Length"]))
+        answer = json.dumps({"error": {"code": "unauthorized" if refused else "no_photos", "message": "x"}}).encode()
+        self.send_response(401 if refused else 400)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(params=["http", "https"])
+def early_reader(request, tmp_path):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _EarlyReader)
+    if request.param == "https":
+        server.socket = fake_certs.Leaf("reader").server_ctx(tmp_path / "reader-tls").wrap_socket(server.socket, server_side=True)
+    server.url = f"{request.param}://127.0.0.1:{server.server_address[1]}"
+    server.calls, server.deaf = [], False
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield server
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def _send_photo(server, size: int) -> str:
+    """The code of the error a read of one photo of `size` bytes ends with."""
+    setup(server.url, {"server": True, "local_intake": True})
+    with pytest.raises(local_reader.LocalReaderError) as e:
+        local_reader.read(config.load(), [b"x" * size], "", [], [], None)
+    return e.value.code
+
+
+@pytest.mark.parametrize("size", [100, 1_000_000, 2_900_000, 12_000_000])
+def test_a_refused_token_is_named_whatever_the_size_of_the_photo(early_reader, size):
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("wrong\n")
+    assert _send_photo(early_reader, size) == "unauthorized"
+    assert early_reader.calls[0][0] == "/v1/read" and early_reader.calls[0][1] > size
+    assert early_reader.calls[1:] in ([], [("/v1/read", 2)])            # at most one small question after it
+
+
+def test_a_reader_that_cuts_every_call_off_does_not_answer(early_reader):
+    """No token is blamed for a reader that closes each connection without a word."""
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("right\n")
+    early_reader.deaf = True
+    assert _send_photo(early_reader, 2_900_000) == "unreachable"
+    assert early_reader.calls[1:] == [("/v1/read", 2)]
+
+
+class _SlowSecondAnswer(http.server.BaseHTTPRequestHandler):
+    """A device that cuts off the large photo, then answers the small question the way `server.mode` says."""
+
+    def do_POST(self):
+        size = int(self.headers["Content-Length"])
+        self.server.calls.append(size)
+        self.server.paths.append(self.path)
+        if size > 100:
+            return                                      # closes: the photo is cut off
+        self.rfile.read(size)                           # a close with the body unread resets the connection on Windows
+        mode = self.server.mode
+        head = b"HTTP/1.0 %d x\r\n" % (403 if mode == "forbidden" else self.server.status)
+        if mode == "cut":                               # a body that ends before its length
+            self.wfile.write(head + b"Content-Length: 100\r\n\r\n" + b"x" * 10)
+        elif mode == "stall":                           # a body that never comes
+            self.wfile.write(head + b"Content-Length: 100\r\n\r\n" + b"x" * 10)
+            self.wfile.flush()
+            self.server.release.wait(30)
+        elif mode == "open":                            # no length, and the connection stays open
+            self.wfile.write(head + b"\r\nxx")
+            self.wfile.flush()
+            self.server.release.wait(30)
+        elif mode == "drip":                            # 8 bytes, one each 0.7 s
+            self.wfile.write(head + b"Content-Length: 8\r\n\r\n")
+            for _ in range(8):
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                if self.server.release.wait(0.7):
+                    return
+        elif mode == "redirect":                        # to another host
+            self.wfile.write(b"HTTP/1.0 307 x\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n" % self.server.elsewhere.encode())
+        elif mode == "forbidden":                       # not a 401, whatever its code says
+            body = json.dumps({"error": {"code": "unauthorized", "message": "x"}}).encode()
+            self.wfile.write(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        else:                                           # a complete 401
+            self.wfile.write(head + b"Content-Length: 2\r\n\r\nno")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def slow_reader(monkeypatch):
+    monkeypatch.setattr(local_reader, "ASK_AGAIN_TIMEOUT", 1.5)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowSecondAnswer)
+    server.url = f"http://127.0.0.1:{server.server_address[1]}"
+    server.calls, server.paths, server.mode, server.status, server.release = [], [], "complete", 401, threading.Event()
+    server.elsewhere = ""                       # where the mode "redirect" sends the caller
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield server
+    server.release.set()
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def _first_error(server, mode: str, status: int = 401) -> str:
+    """The code a read of a large photo ends with when the second question is met the way `mode` says."""
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("wrong\n")
+    server.mode, server.status = mode, status
+    return _send_photo(server, 2_900_000)
+
+
+@pytest.mark.parametrize("status", [401, 500])
+@pytest.mark.parametrize("mode", ["cut", "stall", "open"])
+def test_a_damaged_second_answer_leaves_the_first_error_as_it_was(slow_reader, mode, status):
+    assert _first_error(slow_reader, mode, status=status) == "unreachable"
+    assert slow_reader.calls[1:] == [2]
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_the_small_question_has_one_limit_for_all_of_it(slow_reader, status):
+    """A body of 8 bytes, one each 0.7 s, with a limit of 1.5 s for the question: no limit per socket step is enough."""
+    began = time.monotonic()
+    assert _first_error(slow_reader, "drip", status=status) == "unreachable"
+    assert time.monotonic() - began < 4.0
+
+
+def test_only_a_complete_401_names_the_token(slow_reader):
+    assert _first_error(slow_reader, "complete") == "unauthorized"
+    assert _first_error(slow_reader, "forbidden") == "unreachable"      # another status, whatever its code says
+
+
+@pytest.fixture
+def addressed(slow_reader, monkeypatch):
+    """`slow_reader` with every connection sent to it whatever the address, the address asked for noted in `.asked`."""
+    asked, real = [], socket.create_connection
+
+    def connect(address, *args, **kwargs):
+        asked.append(address)
+        return real(("127.0.0.1", slow_reader.server_address[1]), *args, **kwargs)
+    monkeypatch.setattr(socket, "create_connection", connect)
+    bounded = station_client._connect_before            # the small question connects through this one
+
+    def connect_before(address, deadline):
+        asked.append(address)
+        return bounded(("127.0.0.1", slow_reader.server_address[1]), deadline)
+    monkeypatch.setattr(station_client, "_connect_before", connect_before)
+    slow_reader.asked = asked
+    return slow_reader
+
+
+@pytest.mark.parametrize("address, expected", [
+    ("http://[fd00::a1]", ("fd00::a1", 80)),                # no port: the last group is not one
+    ("http://[fd00::1:80]", ("fd00::1:80", 80)),            # looks like an address and a port
+    ("http://[fd00::a1]:8080", ("fd00::a1", 8080)),
+    ("http://192.0.2.7", ("192.0.2.7", 80)),
+    ("http://192.0.2.7:8080", ("192.0.2.7", 8080)),
+    ("http://reader.example", ("reader.example", 80)),
+    ("http://reader.example:8080", ("reader.example", 8080)),
+])
+def test_the_small_question_goes_where_the_first_request_went(addressed, address, expected):
+    addressed.url = address
+    assert _first_error(addressed, "complete") == "unauthorized"
+    assert set(addressed.asked) == {expected}
+    assert addressed.calls[1:] == [2] and addressed.paths == ["/v1/read", "/v1/read"]
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_the_small_question_takes_the_proxy_rules_of_the_first_request(addressed, monkeypatch, excluded):
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:3128")
+    if excluded:
+        monkeypatch.setenv("no_proxy", "reader.example")
+    monkeypatch.setattr(local_reader, "_OPENER", urllib.request.build_opener(local_reader._NoRedirect))
+    addressed.url = "http://reader.example"
+    assert _first_error(addressed, "complete") == "unauthorized"
+    expect = "/v1/read" if excluded else "http://reader.example/v1/read"          # the proxy gets the whole address
+    assert addressed.paths == [expect, expect]
+
+
+def test_the_small_question_is_not_sent_when_its_time_ran_out_while_connecting(addressed, monkeypatch):
+    """The lookup and the connection take longer than the whole question may: nothing is sent, the time is not extended."""
+    connect = station_client._connect_before
+
+    def slow(address, deadline):
+        sock = connect(address, deadline)
+        if addressed.calls:                                         # the connection of the small question
+            time.sleep(2.0)
+        return sock
+    monkeypatch.setattr(station_client, "_connect_before", slow)
+    began = time.monotonic()
+    assert _first_error(addressed, "drip") == "unreachable"
+    assert addressed.calls[1:] == [] and time.monotonic() - began < 4.0
+
+
+def test_a_redirect_of_the_small_question_never_carries_the_token(slow_reader):
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _EarlyReader)
+    other.calls, other.deaf = [], False
+    thread = threading.Thread(target=other.serve_forever)
+    thread.start()
+    try:
+        slow_reader.elsewhere = f"http://127.0.0.1:{other.server_address[1]}/v1/read"
+        assert _first_error(slow_reader, "redirect") == "unreachable"
+        assert other.calls == []
+    finally:
+        other.shutdown()
+        thread.join()
+        other.server_close()
+
+
+class _TakesTheSend(http.server.BaseHTTPRequestHandler):
+    """A reader that takes the send whole, loses the answer, and refuses the token of the small question."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.paths.append(self.path)
+        if self.path.endswith("/v1/read"):
+            self.wfile.write(b"HTTP/1.0 401 x\r\nContent-Length: 2\r\n\r\nno")
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_send_that_may_have_arrived_is_unknown_not_unauthorized(slow_reader, monkeypatch):
+    slow_reader.RequestHandlerClass = _TakesTheSend
+    monkeypatch.setattr(local_reader, "SUBMIT_LOST", 0.5)
+    (config.paths().etc / local_reader.TOKEN_FILE).write_text("wrong\n")
+    setup(slow_reader.url, {"server": True, "local_intake": True})
+    with pytest.raises(local_reader.LocalReaderError) as e:
+        local_reader.feedback_submit(config.load(), [{"id": "a", "revision": 1, "digest": "d"}], poll_interval=0.05)
+    assert e.value.code == "unknown"
+    assert slow_reader.paths == ["/v1/feedback/submit/reviewed"]        # the small question was not asked
 
 
 def test_a_claude_call_that_never_reached_it_gives_its_read_back(sm, fake_reader):
@@ -726,11 +983,11 @@ def test_feedback_image_and_async_submit_poll(fake_reader):
     added = local_reader.feedback_add(cfg, [b"JPEGDATA"], {"vendor": "X"}, {"vendor": "SUNLU"}, "fix")
     eid = added["id"]
     assert local_reader.feedback_image(cfg, eid, 0) == b"JPEGDATA"
-    res = local_reader.feedback_submit(cfg, poll_interval=0.05)
-    assert res["ok"] is True and res["sent"] == 1 and data["queue"] == []
+    res = local_reader.feedback_submit(cfg, local_reader.feedback_list(cfg)["entries"], poll_interval=0.05)
+    assert res["state"] == "completed" and res["submitted_count"] == 1 and data["queue"] == []
     # Polling error state surfaces upload_failed
     local_reader.feedback_add(cfg, [b"JPEG2"], {"vendor": "X"}, {"vendor": "eSUN"}, "fix2")
     data["submit"] = (502, "feedback_upload_failed")
     with pytest.raises(local_reader.LocalReaderError) as ei:
-        local_reader.feedback_submit(cfg, poll_interval=0.05)
+        local_reader.feedback_submit(cfg, local_reader.feedback_list(cfg)["entries"], poll_interval=0.05)
     assert ei.value.code == "upload_failed"

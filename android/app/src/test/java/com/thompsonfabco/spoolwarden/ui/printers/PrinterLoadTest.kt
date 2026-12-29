@@ -212,6 +212,31 @@ class PrinterLoadTest {
         vm.stop()
     }
 
+    @Test fun usageLineThatWasNeverSentSaysWhyTheHubAsks() {
+        val open = entry("a", error = "deduction_uncertain").copy(attempt = 0)
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_other_spool),
+            usageNote(open.copy(why = "other_spool")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_print_repeated),
+            usageNote(open.copy(why = "print_repeated")),
+        )
+        assertNotNull(usageReason("print_repeated"))
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_uncertain),
+            usageNote(open.copy(why = "something_new")),
+        )
+    }
+
+    @Test fun usageLineOfAPrintReportedMoreThanOnceSaysItIsInNoTotal() {
+        val again = entry("a", error = "printer_unreachable").copy(why = "print_repeated")
+        assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_not_counted), usageNotCounted(again))
+        assertNull(usageNotCounted(entry("a", error = "printer_unreachable")))
+        assertNull(usageNotCounted(entry("a", error = "deduction_uncertain").copy(attempt = 0, why = "print_repeated")))
+        assertNull(usageNotCounted(entry("a").copy(why = "print_repeated")))
+    }
+
     @Test fun usageLinesMarkObserveErrorsAndUndo() {
         assertTrue(UsageHelp.canUndo(entry("a")))
         assertFalse(UsageHelp.canUndo(entry("a", observe = true)))
@@ -222,11 +247,35 @@ class PrinterLoadTest {
             UsageHelp.headline(entry("a")),
         )
         assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_logged), usageNote(entry("a", observe = true)))
+        val lost = entry("k-000001").copy(grams = null)      // a Klipper job with no amount
+        assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_amount_unknown, listOf("7")), usageNote(lost))
+        assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_headline, listOf("–", "Benchy", "A1")), UsageHelp.headline(lost))
+        assertNull(usageNote(entry("k-000002")))
         assertEquals(com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_undone), usageNote(entry("a", undone = true)))
         assertNull(usageNote(entry("a")))
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_uncertain),
+            usageNote(entry("a", error = "deduction_uncertain").copy(attempt = 1)),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_waiting),
+            usageNote(entry("a", error = "deduction_uncertain")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_interrupted),
+            usageNote(entry("a", error = "settlement_interrupted")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_failed),
+            usageNote(entry("a", error = "settlement_failed")),
+        )
+        assertEquals(
+            com.thompsonfabco.spoolwarden.ui.printers.Say.Words(R.string.printer_usage_note_unsaved),
+            usageNote(entry("a", error = "settlement_unsaved")),
+        )
         // every real code (route-contract addendum) has its own reason; an unknown one reads as its code with spaces
         val codes = listOf("file_not_found", "no_slice_info", "plate_not_found", "printer_unreachable", "cert_changed",
-            "spoolman_unreachable", "spoolman_failed", "ambiguous_spool", "no_mapping", "unmapped_slot")
+            "spoolman_unreachable", "spoolman_failed", "ambiguous_spool", "spool_changed", "no_mapping", "unmapped_slot")
         for (c in codes) assertNotNull("$c has its own reason", usageReason(c))
         assertNull(usageReason("something_new"))
         assertEquals(

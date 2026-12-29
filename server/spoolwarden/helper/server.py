@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -9,8 +10,9 @@ import socket
 import sys
 import time
 
-from spoolwarden import config, demo, hostlayout, logging_cfg
+from spoolwarden import config, datastore_mode, demo, hostlayout, logging_cfg, progress
 from spoolwarden.core.plugins import bootstrap_core_providers
+from spoolwarden.enterprise.store.errors import UNCONFIRMED_CODE, UNCONFIRMED_TEXT, unconfirmed_commits
 
 from . import _jobs
 from ._jobs import (
@@ -118,9 +120,35 @@ def _make_pg_helper_sink(event_sink_mod, req):
     return _PgHelperSink()
 
 
+def _as_requester(req):
+    """With Enterprise on, run the operation as whoever asked, so the rows it writes (a sealed key or token) name them."""
+    from spoolwarden import event_sink
+    actor = _request_actor(req) if _is_enterprise_request() else {}
+    # nobody behind it (a timer's operation): the Hub acts, not an unnamed page
+    return event_sink.acting(actor) if actor.get("id") else contextlib.nullcontext()
+
+
 def handle(req) -> dict:
     """One request -> one reply {ok, status[, error][, ...]}. Never raises."""
     from spoolwarden import event_sink
+    noted: list = []    # the store appends to it for each commit without an answer
+    noted_tok = unconfirmed_commits.set(noted)
+    try:
+        return _told(_handle_as(req, event_sink), noted)
+    finally:
+        unconfirmed_commits.reset(noted_tok)
+
+
+def _told(reply: dict, noted: list) -> dict:
+    """A refusal of a request that had a commit without an answer says that the change may have been stored."""
+    if not noted or reply.get("ok"):
+        return reply
+    kept = {k: v for k, v in reply.items() if k != "reason"}    # the other fields of the refusal stay
+    return {**kept, "status": 500, "error": UNCONFIRMED_TEXT, "code": UNCONFIRMED_CODE}
+
+
+def _handle_as(req, event_sink) -> dict:
+    """`handle` with the event sink and the Enterprise setting of this request."""
     ent_on = _enterprise_enabled()
     ent_tok = _ENT_ON_REQ.set(ent_on)
     recheck_tok = _AUTHZ_RECHECK.set(None)
@@ -154,6 +182,15 @@ def handle(req) -> dict:
 
 
 def _translate_store_error(exc: Exception) -> Refused | None:
+    from .. import datastore_mode, safe_fs
+    if isinstance(exc, safe_fs.LockWaitExpired):    # a second saver gave up waiting: say who holds what
+        return Refused(503, str(exc), code="settings_busy")      # the page has its own words for it
+    refused = datastore_mode.refusal_from(exc)     # a database mode refusal: 503 with its reason
+    if refused is not None:
+        log.warning("setup helper: datastore refusal: %s (%s)", refused.reason, refused.detail)
+        fields = datastore_mode.refusal_fields(refused)
+        return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
+                       action=fields["action"])
     mod = sys.modules.get("spoolwarden.enterprise.store.errors")
     if mod is None:
         return None
@@ -161,9 +198,18 @@ def _translate_store_error(exc: Exception) -> Refused | None:
         return Refused(503, str(exc) or "Enterprise database restore is incomplete", code="restore_incomplete")
     if isinstance(exc, mod.SchemaIncompatibleError):
         return Refused(503, str(exc) or "Enterprise database schema is incompatible", code="schema_incompatible")
-    if isinstance(exc, (mod.StoreUnavailable, mod.RoleCheckError)):
+    reason = mod.busy_reason(exc)      # a database that answers but is busy: not the text for one that is down
+    if reason:
+        log.warning("setup helper: enterprise store busy: %s", reason)
+        return Refused(503, "database busy", code="ent_db_unavailable", reason=reason)
+    if isinstance(exc, mod.RoleCheckError):
+        log.warning("setup helper: enterprise store rights refused: %s", exc)
+        return Refused(503, "database rights refused", code="ent_db_unavailable", reason=mod.RIGHTS_REASON)
+    if isinstance(exc, mod.StoreUnavailable):
         log.warning("setup helper: enterprise store unavailable: %s", exc)
-        return Refused(503, "database unavailable", code="ent_db_unavailable")
+        from .. import database_ask
+        away = {"reason": "database_unreachable"} if database_ask.unanswered(exc) else {}
+        return Refused(503, "database unavailable", code="ent_db_unavailable", **away)
     if isinstance(exc, mod.PermissionDenied):
         return Refused(403, str(exc) or "not permitted", code="forbidden")
     if isinstance(exc, mod.ConstraintViolation):
@@ -196,6 +242,7 @@ def _handle(req) -> dict:
     t0 = time.monotonic()
     _REPLY_EVENTS.clear()
     _CALLER.clear()
+    _jobs._STARTED.clear()
     op = req.get("op") if isinstance(req, dict) else None
     op_label = op if isinstance(op, str) and op in OPS else "<unknown>"
     try:
@@ -210,12 +257,21 @@ def _handle(req) -> dict:
             if op not in NO_CODE_OPS:
                 _access(req, spec.access if spec is not None else None)
             elif op not in BASE_NO_CODE_OPS and not _is_enterprise_request():
-                raise Refused(409, "the Enterprise Feature is off")
-            if op in LOCKED_OPS:
-                with _jobs._job_lock():
+                # The Hub records the epoch, and a stale database, even when the Enterprise module is disabled.
+                state = (datastore_mode.read_mode()
+                         if op in ("datastore_copy_epoch", "datastore_mark_stale") else None)
+                if state is not None and not state.ok:
+                    raise state.refusal()
+                if state is None or state.mode != datastore_mode.ENTERPRISE_PG:
+                    raise Refused(409, "the Enterprise Feature is off")
+            with _as_requester(req):
+                if op in LOCKED_OPS:
+                    with _jobs._job_lock():
+                        reply = {"ok": True, "status": 200, **OPS[op](req)}
+                else:
                     reply = {"ok": True, "status": 200, **OPS[op](req)}
-            else:
-                reply = {"ok": True, "status": 200, **OPS[op](req)}
+        if _jobs._STARTED:
+            reply["job_run"] = _jobs._STARTED[-1]
         log.debug("setup helper: op=%s status=200 elapsed_ms=%.1f", op_label, (time.monotonic() - t0) * 1000)
         return _with_events(reply)
     except Refused as e:
@@ -238,12 +294,29 @@ def _handle(req) -> dict:
                                       f"'{hostlayout.SETUP_TEMPLATE_UNIT.replace('@.service', '@*')}'"})
 
 
+# the operations whose time grows with a backup's size
+_LONG_OPS = frozenset({"backup_assurance", "backup_open", "restore_pin", "restore_password"})
+
+
+def _answer(req, reply_to) -> dict:
+    """The reply to ``req``. An operation in ``_LONG_OPS`` sends a space down the socket now and then while it works, so
+    the page's wait and the unit's limit end only one that stands still."""
+    op = req.get("op") if isinstance(req, dict) else None  # the operation asked for
+    if op not in _LONG_OPS or not _is_socket(reply_to.fileno()):
+        return handle(req)
+    with progress.while_working(lambda: os.write(reply_to.fileno(), b" ")):
+        return handle(req)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    logging_cfg.configure(config.load())
+    logging_cfg.configure(config.load_bootstrap())
     bootstrap_core_providers()
     if len(argv) == 2 and argv[0] == "job-run":
         return job_run(argv[1])
+    if len(argv) >= 2 and argv[0] == "restore-ask":     # one question of the database, in its own unit (ask.py)
+        from ..enterprise.store.restore import ask
+        return ask.answer(argv[1:])
     if argv:
         print("usage: python -m spoolwarden.helper job-run NAME", file=sys.stderr)
         return 2
@@ -265,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
             req = json.loads(raw or b"null")
         except (ValueError, RecursionError):
             req = None
-        reply = handle(req)
+        reply = _answer(req, reply_to)
     fd_out = reply.pop("fd", None) if isinstance(reply, dict) else None
     data = json.dumps(reply).encode("utf-8") + b"\n"
     if fd_out is not None:

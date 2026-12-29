@@ -20,9 +20,10 @@ def _backup_keep(req: dict) -> dict:
     if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 365:
         raise Refused(400, "days must be a whole number from 1 to 365", field="days")
     _jobs._not_applying()
-    cfg = config.load()
-    cfg.setdefault("backup", {})["keep_days"] = days
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        cfg.setdefault("backup", {})["keep_days"] = days
+        config.save(cfg)
     _emit_settings_changed(group="backup", names="keep_days")
     return {"days": days}
 
@@ -50,13 +51,14 @@ def _backup_password_remove(req: dict) -> dict:
 
 
 def _backup_list(req: dict) -> dict:
-    from spoolwarden import backup
+    from spoolwarden import backup, datastore_mode
     from spoolwarden.backup import policy as backup_policy
     rows = [{"name": e.name, "download": e.download, "size": e.size, "kind": e.kind, "encrypted": e.encrypted,
              "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(e.at))} for e in backup.listing()]
     return {"backups": rows, "keep_days": backup.keep_days(config.load()),
             "folder": str(backup.backups_dir()), "password_set": backup.password_set(),
-            "backups_stalled": backup_policy.backups_stalled()}
+            "backups_stalled": backup_policy.backups_stalled(),
+            "restore_unfinished": datastore_mode.restore_held_text()}     # verify's word, also before the swap
 
 
 def _backup_last(req: dict | None = None) -> dict:
@@ -68,6 +70,12 @@ def _backup_last(req: dict | None = None) -> dict:
 
 def _pin_summary(m, sha: str) -> dict:
     from spoolwarden import backup
+    from spoolwarden.enterprise.store.restore import command
+    key, why = command.page_refusal(m)
+    if key or why:      # refused before the page offers a confirm
+        from spoolwarden.setup_console.texts import say
+        backup.forget_pending()
+        raise Refused(409, say(key) if key else why)
     return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
                           "replaces_data": (config.paths().etc / "config.json").exists(),
                           "etc_files": m.etc_files(),

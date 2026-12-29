@@ -7,9 +7,9 @@ from spoolwarden.inventory_client import InventoryClient as Client, InventoryErr
 CASE_OLD_CONFIG = "spoolman_config"     # the fail-closed case whose fix is the recovery line
 
 
-def refusal(method: str, path: str, status: int, detail: str = "") -> ClientError:
-    """The error the client raises for an answer with `status`."""
-    return ClientError(f"spoolman {method} {path} -> {status}: {detail}", status=status)
+def refusal(method: str, path: str, status: int, body: dict | None = None) -> ClientError:
+    """The error the client raises for an answer with `status` and the JSON object `body`."""
+    return ClientError(f"spoolman {method} {path} -> {status}", status=status, body=body)
 
 
 def answers(monkeypatch, version: str = "0.8.0") -> None:
@@ -56,7 +56,7 @@ class Inv:
         if path.startswith("field/"):
             _, entity, key = path.split("/")
             if key not in [f["key"] for f in self.fields[entity]] and "field_type" not in body:     # the contract: a new key needs its type
-                raise refusal("POST", path, 400, "field_type is required for a new field")
+                raise refusal("POST", path, 400, {"message": "field_type is required for a new field"})
             self.fields[entity] = [f for f in self.fields[entity] if f["key"] != key] + [{"key": key, "field_type": "text", **body}]
         return {}
 
@@ -67,4 +67,4 @@ class Inv:
     def delete(self, path):
         self._go("DELETE", path)
         if self.used:      # this delete is refused; later calls answer as before (the refusal is not kept in `error`)
-            raise refusal("DELETE", path, 409, f'{{"used_by": {self.used}}}')
+            raise refusal("DELETE", path, 409, {"used_by": self.used})

@@ -12,12 +12,20 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlparse
 
-from . import hubport
+from . import hubport, pg_release
 from .core.plugins import ModuleMeta, discover_plugins
 
 
 class ModuleError(Exception):
     """The module/station settings are inconsistent."""
+
+
+class DrainError(ModuleError):
+    """Print management cannot be switched off or narrowed yet."""
+
+    def __init__(self, message: str, stage: str):
+        super().__init__(message)
+        self.stage = stage      # "needed": not started; "pending": work left; "unknown": the database did not answer
 
 
 @dataclass(frozen=True)
@@ -75,10 +83,10 @@ _BUILTIN_FALLBACK_MODULES: tuple[Module, ...] = (
     # running on another machine); the kit only talks to it over HTTP (local_reader.py). Appended last: numbers
     # 1-13 keep their meaning in the checklist.
     _m("local_intake", "Label Reader: On this Hub", "A label reader on your own network reads spool photos, no cloud",
-       depends=("server",), needs_text="the local reader service (local_intake.url)", optional_ai=True),
+       depends=("server",), needs_text="the local reader service", optional_ai=True),
     _m("enterprise", "Enterprise", "Multi-user logins, custom roles, LDAP/LDAPS and SAML SSO, user activity tracking, and certificate management.",
        units=("filament-kit-egress.timer", "filament-kit-db-maint.timer", "filament-kit-ldap-sync.timer"), depends=("server",),
-       apt=("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")),
+       apt=pg_release.BASE_PACKAGES),   # apply.plan adds the versioned ones
 )
 
 _CANONICAL_ORDER = (  # the order the checklist and the numbers in it keep
@@ -140,6 +148,43 @@ def enabled(cfg: dict) -> frozenset[str]:
     if mods is None:
         return LEGACY
     return frozenset(n for n, v in mods.items() if v and n in MODULES)
+
+
+def enterprise_disable_blocked(state) -> bool:
+    """A missing record is allowed for the first settings save before installation."""
+    from . import datastore_mode
+
+    return (state.mode in (datastore_mode.ENTERPRISE_PG, datastore_mode.MIGRATING)
+            or (state.mode == datastore_mode.RECOVERY_REQUIRED and state.reason != "record_missing"))
+
+
+def check_enterprise_disable(cfg: dict, saved: dict | None = None) -> None:
+    """Check a proposed settings change, leaving previews and already-saved settings alone."""
+    from . import config, datastore_mode
+
+    if "enterprise" in enabled(cfg):
+        return
+    state = datastore_mode.read_mode()
+    if not enterprise_disable_blocked(state):
+        return
+    if "enterprise" in enabled(config.load() if saved is None else saved):
+        if state.mode == datastore_mode.RECOVERY_REQUIRED:
+            raise ModuleError(f"cannot turn Enterprise off during recovery ({state.reason}). {state.action}")
+        message = "turning Enterprise off after the move to PostgreSQL is the uninstall flow"
+        if state.reason:
+            message += f" ({state.reason}). {state.action}"
+        raise ModuleError(message)
+
+
+def save_enterprise(on: bool) -> None:
+    """Save the Enterprise module as on or off and nothing else: for a switch on that stops and is taken up again."""
+    from . import config
+
+    with config.editing():
+        cfg = config.load()
+        names = enabled(cfg)
+        cfg["modules"] = module_map(names | {"enterprise"} if on else names - {"enterprise"}, cfg)
+        config.save(cfg)
 
 
 # Modules newer than an earlier release, with the version that added them. That release's `validate` refuses the
@@ -491,6 +536,22 @@ def _not_a_remote_url(url: str) -> bool:
 def needs_spoolman_url(on, cfg: dict) -> bool:
     """Always False: the built-in inventory needs no address from the person (kept for callers that still ask)."""
     return False
+
+
+def orders_file_error(value: str) -> str | None:
+    """None when `value` is an existing .json file in the Hub's state folder, else what is wrong."""
+    from pathlib import Path
+    from . import config
+    state = config.paths().state.resolve()
+    p = Path(value)
+    try:
+        real = p.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        real = None
+    if (not p.is_absolute() or p.suffix.lower() != ".json" or real is None or not real.is_file()
+            or state not in real.parents):
+        return f"orders.file must be an existing .json file in {state}"
+    return None
 
 
 def check_setting(key: str, value: str) -> str | None:

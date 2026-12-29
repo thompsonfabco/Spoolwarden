@@ -26,6 +26,10 @@ from .models import (
 from .pg_dump_restore import _secret_table_cols
 
 
+class LiveNotInitialised(StoreError):
+    """The live database lacks the tables or the policy that its security state is read from."""
+
+
 def _file_store_last_id() -> int:
     try:
         return int(events.last_id())
@@ -79,9 +83,67 @@ def _append_field_el(parent: ET.Element, name: str, val: Any) -> None:
         f.text = text
 
 
-def _write_disaster_live_state(live_xml_path: Path) -> str:
+def _identity_values(cur: Any) -> list[tuple[str, str, str, int]]:
+    """(schema, table, column, last value given out or 0) of each listed identity column the database has."""
+    from .steps import _IDENTITY_COLUMNS  # steps imports this module
+
+    out: list[tuple[str, str, str, int]] = []  # one entry per column that exists
+    for sch, tbl, col in _IDENTITY_COLUMNS:
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is None:
+            continue
+        cur.execute("SELECT coalesce(pg_catalog.pg_sequence_last_value("
+                    "pg_catalog.pg_get_serial_sequence(%s, %s)::regclass), 0)", (f"{sch}.{tbl}", col))
+        out.append((sch, tbl, col, int(cur.fetchone()[0])))
+    return out
+
+
+def _append_given_ids(root: ET.Element, cur: Any) -> None:
+    """Add what the database has given out (identity values, selection generations) to `root`. A read that fails adds
+    nothing, and the restore then leaves a gap; the savepoint keeps the capture's transaction usable."""
+    try:
+        cur.execute("SAVEPOINT given_ids")
+        values = _identity_values(cur)
+        generations: list[Any] = []
+        cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
+        if cur.fetchone()[0]:
+            cur.execute("SELECT selection_key, generation FROM ops.inventory_selection ORDER BY selection_key")
+            generations = list(cur.fetchall())
+        given = ET.Element("given-ids")
+        for sch, tbl, col, last in values:
+            ET.SubElement(given, "identity", schema=sch, table=tbl, column=col, last=str(last))
+        for key, generation in generations:
+            ET.SubElement(given, "selection", key=str(key), generation=str(int(generation)))
+        cur.execute("RELEASE SAVEPOINT given_ids")
+    except Exception:  # noqa: BLE001 - "cannot be read" is an answer here
+        try:
+            cur.execute("ROLLBACK TO SAVEPOINT given_ids")
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    root.append(given)
+
+
+def _append_given_ids_of_damaged(root: ET.Element, live_conninfo: str) -> None:
+    """Disaster mode: add whatever ids the database still answers with. Nothing here says they are all of them (a
+    rebuilt host, a half-finished restore), so a disaster restore leaves its gap on top of them in every case."""
+    try:
+        conn = _connect(live_conninfo, autocommit=False)
+        try:
+            with conn.cursor() as cur:
+                _append_given_ids(root, cur)
+            conn.rollback()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return
+
+
+def _write_disaster_live_state(live_xml_path: Path, live_conninfo: str | None = None) -> str:
     """``live.xml`` for disaster mode, which only the caller's explicit request selects (revision 5 §11.5)."""
     root = ET.Element("live-security-state", version="1", mode="disaster", file_last_id=str(_file_store_last_id()))
+    if live_conninfo is not None:
+        _append_given_ids_of_damaged(root, live_conninfo)
     ET.indent(root)
     _atomic_write_bytes(live_xml_path, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", 0o600)
     return "disaster"
@@ -109,7 +171,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
             )
             regs = cur.fetchone()
             if not regs or any(r is None for r in regs):
-                raise StoreError(
+                raise LiveNotInitialised(
                     "the live Enterprise database is not initialised, so its security state cannot be read; "
                     "nothing was changed (restore with --disaster to skip the never-wider rules)"
                 )
@@ -126,12 +188,13 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
             )
             pol_row = cur.fetchone()
             if pol_row is None:
-                raise StoreError(
+                raise LiveNotInitialised(
                     "the live Enterprise database has no policy, so its security state cannot be read; "
                     "nothing was changed (restore with --disaster to skip the never-wider rules)"
                 )
 
             root.set("mode", "same_host")
+            _append_given_ids(root, cur)
             cur.execute("SELECT to_regclass('production.scope_deployment')")
             scope_revision = 0
             if cur.fetchone()[0] is not None:
@@ -430,6 +493,38 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
     return "same_host"
 
 
+def _raise_saved_ids(cur: Any, live_xml_path: Path) -> None:
+    """Read the ids again in the transaction that is about to drop the schemas, after locking what is read, and keep
+    the higher values in `live.xml`: what was given out since the first read does not come back. A file that carries
+    no ids is left as it is (the restore then leaves a gap)."""
+    from .steps import _IDENTITY_COLUMNS  # steps imports this module
+
+    raw = safe_fs.read_bytes(live_xml_path) if safe_fs.supported() else live_xml_path.read_bytes()
+    root = SafeET.fromstring(raw)
+    given = root.find("given-ids")
+    if given is None:
+        return
+    _psycopg_mod, sql, _ts = _psycopg()
+    for sch, tbl in [(s, t) for s, t, _c in _IDENTITY_COLUMNS] + [("ops", "inventory_selection")]:
+        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
+        if cur.fetchone()[0] is not None:
+            cur.execute(sql.SQL("LOCK TABLE {}.{} IN ACCESS EXCLUSIVE MODE").format(*map(sql.Identifier, (sch, tbl))))
+    fresh = ET.Element("live")  # holds the second reading
+    _append_given_ids(fresh, cur)
+    now = fresh.find("given-ids")
+    if now is None:
+        raise StoreError("the live database's ids cannot be read again, so nothing was changed")
+    for tag, names, value in (("identity", ("schema", "table", "column"), "last"), ("selection", ("key",), "generation")):
+        saved = {tuple(el.get(n) for n in names): el for el in given.findall(tag)}  # the first reading, by name
+        for el in now.findall(tag):
+            old = saved.get(tuple(el.get(n) for n in names))
+            if old is None:
+                given.append(el)
+            elif int(el.get(value) or "0") > int(old.get(value) or "0"):
+                old.set(value, el.get(value) or "0")
+    _atomic_write_bytes(live_xml_path, ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", 0o600)
+
+
 def _row_dict(el: ET.Element) -> dict[str, Any]:
     return {c.get("name") or "": _decode_scalar_el(c) for c in el.findall("col")}
 
@@ -450,6 +545,14 @@ def _read_live_state(live_xml_path: Path) -> dict[str, Any]:
         el.get("id") or "": int(el.get("floor") or "1")
         for el in root.findall("production-printer-floors/printer")
         if el.get("id")
+    }
+    given = root.find("given-ids")
+    out["identity_values"] = None if given is None else {
+        (el.get("schema") or "", el.get("table") or "", el.get("column") or ""): int(el.get("last") or "0")
+        for el in given.findall("identity")
+    }
+    out["selection_generations"] = None if given is None else {
+        el.get("key") or "": int(el.get("generation") or "0") for el in given.findall("selection")
     }
     if mode != "same_host":
         return out

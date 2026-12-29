@@ -1,13 +1,13 @@
 """Shared immutable row records and type aliases for the Enterprise PostgreSQL store."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-ProcessName = Literal["service", "web", "helper", "owner", "backup"]
+ProcessName = Literal["service", "web", "helper", "owner", "backup", "inventory"]  # processes with database logins
 Consistency = Literal["fresh", "lagging"]
 DeviceKind = Literal[
     "legacy_role",
@@ -337,6 +337,16 @@ class DumpManifest:
     chain_head: ChainHeadRecord
     partition_ranges: dict[str, tuple[str | None, str | None]]
     artifact_blobs: tuple[tuple[str, int], ...] = ()  # Distinct (digest, byte_length) pairs from production.artifact.
+    mode: str = ""  # Datastore mode the dump was taken in; "" in an older archive or on Windows.
+    cutover_id: str = ""  # The installation's cutover the dump belongs to; "" before cutover.
+    epoch: int = 0  # Dataset epoch read in the dump's snapshot; 0 before cutover.
+    migrations: tuple[tuple[int, str, str], ...] = ()  # Applied (version, name, SHA-256 hex) in version order.
+    source_package: str = ""  # Release that took the dump.
+    database_name: str = ""  # Database the dump was taken from.
+    system_identifier_sha256: str = ""  # Hash of its cluster's system identifier; "" when not readable.
+    table_digests: dict[str, str] = field(default_factory=dict)  # schema.table -> canonical digest of its rows.
+    last_stored_at: str = ""  # When the chain head's last event, of any kind, was stored; "" in an older archive.
+    key_fingerprint: str = ""  # secrets_store.key_fingerprint of the source Hub; "" when it had none or in an older archive.
 
 
 @dataclass(frozen=True)
@@ -350,6 +360,7 @@ class RestoreResult:
     policy_carried: bool = False
     held_artifact_blobs: tuple[tuple[str, str], ...] = ()  # (digest, reason) pairs placed on hold during restore.
     details: str = ""
+    note: str = ""  # what the owner must be told besides success, such as a gap left in the ids
 
 
 @dataclass(frozen=True)

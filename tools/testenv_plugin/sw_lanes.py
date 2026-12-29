@@ -11,11 +11,33 @@ from __future__ import annotations
 
 from fnmatch import fnmatch
 
-BROWSER_LANE = (
+BROWSER_LANE = (      # file name patterns of the tests that run on the browser workers
     "test_hub_*.py",
+    "test_w01_t09_1_pages.py",
+    "test_import_once_page.py",
+    "test_w01_print_file_cleanup_ui.py",
+    "test_w01_siem_card.py",
+    "test_w01_same_words.py",
+    "test_w01_pages_mends_ui.py",
+    "test_w01_page_faults_browser.py",
+    "test_advice_commitments.py",
+    "test_pages_as_they_are.py",
+    "test_rule_discard.py",
+    "test_rule_reasons.py",
+    "test_w01_pages3_governed.py",
+    "test_w01_last_lows.py",
+    "test_w01_enrol_page_browser.py",
+    "test_w01_restore_result.py",
+    "test_datastore_residual_readers.py",
+    "test_rows_preview_errors.py",
+    "test_w00_setup_state.py",
     "test_alerts_ui.py",
+    "test_update_toast_browser.py",
+    "test_rule_alerts.py",
+    "test_w01_outage_pages_ui.py",
     "test_menu_ui.py",
     "test_web_app_audit.py",
+    "test_web_add_two_tabs.py",
     "test_webapp_offline_marks.py",
     "test_languages.py",
     "test_vodev_devices.py",
@@ -89,6 +111,14 @@ BROWSER_LANE = (
     "test_mr_at_x0391_activity_links.py",
     "test_mr_at_x0394_form_error_summary.py",
     "test_mr_at_x0396_restart_late_hang.py",
+    "test_x0166_offer_change.py",
+    "test_nav_label_lines.py",
+    "test_nav_rail_focus.py",
+    "test_print_management_banner_transition.py",
+    "test_print_management_drain_banner_entry.py",
+    "test_print_management_end_drain_ui.py",
+    "test_print_management_enterprise_off_ru.py",
+    "test_print_management_status_polling.py",
 )
 
 

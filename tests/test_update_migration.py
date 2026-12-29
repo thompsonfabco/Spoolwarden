@@ -871,11 +871,17 @@ def harness(box):
         f = box.mroot / "0.8.0" / "install.sh"
         f.parent.mkdir(parents=True, exist_ok=True)
         funcs = "\n".join([_function("tell", "add_trust"), _function("pf_check", "migrate_phase"),
-                           _function("migrate_phase", "# `--migrate`, the terminal side"),
+                           _function("migrate_phase", "# `--migrate-steps` after"),
+                           _function("migrate_finish", "# Service accounts need"),
+                           _function("preparation_done", "# Only these parsed values"),
                            _function("migrate_kill_tree", "# `--migrate-run`, the unit"),
                            _function("migrate_run", "# `--migrate-steps` before"),
-                           _function("migrate_before_install", "# `--migrate-steps` after"),
-                           _function("migrate_finish", "MODE=\"\"\n")])
+                           _function("migrate_before_install", "MODE=\"\"\n")])
+        owner = INSTALL_SH.read_text(encoding="utf-8")
+        flags = box.root / "migration_flags.py"      # the owner's own check of the flags the shell side asks for
+        flags.write_text("import sys" + "".join(
+            chr(10) + owner[owner.index(f"def {name}("):owner.index(f"def {after}(")]
+            for name, after in (("require", "prctl"), ("migration_flags", "named"))) + "migration_flags(sys.argv[1:])\n")
         f.write_text(f'''#!/bin/bash
 set -euo pipefail
 say() {{ printf '\\n==> %s\\n' "$*"; }}
@@ -886,6 +892,16 @@ SAVED_ETC="$SPOOLWARDEN_ETC"; STATE_DIR="$SPOOLWARDEN_STATE"; OPT_DIR="$SPOOLWAR
 MIGRATE_ROOT="$SPOOLWARDEN_MIGRATE_ROOT"; MIGRATE_LOG="$SPOOLWARDEN_MIGRATE_LOG"
 HUB_CLI="$BOX_ROOT/bin/hubcli"; VENV="$BOX_ROOT/venv"
 MIGRATE_FLAGS=({os.environ.get("HARNESS_FLAGS", "")})
+INSTALL_ROLE=early
+request_phase() {{             # the installer's owner, which runs the named command of a phase (test_datastore_wiring.py runs the real one)
+    local phase=$1; shift
+    case $phase in
+        switch) "{sys.executable}" -I "{flags}" "$@" && "$HUB_CLI" update-migrate run "$@" || exit 1 ;;
+        apply) "$HUB_CLI" modules apply || exit 1 ;;
+        finished|complete) echo "phase $phase" >> "$BOX_LOG" ;;
+        *) die "unexpected phase $phase" ;;
+    esac
+}}
 {funcs}
 {body}
 ''')
@@ -947,6 +963,7 @@ def test_wrapper_success_ends_on_the_finished_line_and_removes_its_folder(box, h
     write_settings(box.etc, backend="native", modules={"server": True})
     p, log = _wrapper(box, harness, phase=6, rc=0)
     assert p.returncode == 0 and log[-1].startswith("Migration finished") and log[0] == "earlier run"
+    assert "phase complete" in calls(box)                   # the owner is told, so that it lets the lock go
     assert not (box.mroot / "0.8.0").exists()
 
 
@@ -1044,8 +1061,8 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
     """a failure in `apt-get` (the dpkg lock) or `pip install --upgrade pip` happens with the 0.7.7 program untouched, so
     the failure rule must still see a phase below 4: it starts the stopped units again and says that nothing was changed."""
     text = INSTALL_SH.read_text(encoding="utf-8")
-    before = text[text.index("migrate_before_install() {"):text.index("# `--migrate-steps` after")]
-    assert "migrate_phase 4" not in before
+    before = text[text.index("migrate_before_install() {"):text.index('\nMODE=""\n')]
+    assert "migrate_phase 3" in before and "migrate_phase 4" not in before
     main = text[text.index("[ \"$MIGRATE\" -ne 3 ] || migrate_before_install"):]
     at = main.index('[ "$MIGRATE" -ne 3 ] || migrate_phase 4')
     for earlier in ('apt-get -o DPkg::Lock::Timeout="$DPKG_LOCK_TIMEOUT" update', 'install -y python3-venv curl'):
@@ -1053,9 +1070,9 @@ def test_phase_4_is_written_just_before_the_first_step_that_replaces_program_fil
     for later in ('rm -rf "$VENV"', 'pip install -q --upgrade pip', "install_program" + chr(10)):
         assert at < main.index(later), later
     assert main.count("migrate_phase 4") == 1
-    probe = main.index('[ "$MIGRATE" -ne 3 ] || migrate_pip_probe')       # the first pip step: before phase 4 and the marker
+    probe = main.index("    migrate_pip_probe\n")                          # the first pip step: before phase 4 and the marker
     assert main.index('install -y python3-venv curl') < probe < at
-    assert main.count("migrate_pip_probe") == 1
+    assert main.count("    migrate_pip_probe\n") == 1
 
 
 def _wheel(path: Path, name: str, version: str, requires: str = "", lock: str = "") -> Path:
@@ -1074,7 +1091,7 @@ def _wheel(path: Path, name: str, version: str, requires: str = "", lock: str = 
     return path
 
 
-def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
+def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None, shell: str = ""):
     """`migrate_pip_probe` cut out of install.sh (with the pin reader when the script has one) and run against a real pip:
     the release wheel needs `probedep` for its `station` extra, which only the given environment can supply."""
     wheel = _wheel(tmp_path / "spoolwarden-0.8.0-py3-none-any.whl", "spoolwarden", "0.8.0", "probedep", pins)
@@ -1084,7 +1101,7 @@ def _probe_run(box, tmp_path, *, pins: str = "", index: dict | None = None):
     script = tmp_path / "probe.sh"
     script.write_text("#!/bin/bash" + chr(10) + "set -euo pipefail" + chr(10)
                       + "die() { printf 'error: %s' \"$*\" >&2; exit 1; }" + chr(10)
-                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
+                      + f"OPT_DIR={box.opt}; WHEEL={wheel}; STUB_WHEEL=''" + chr(10) + shell + chr(10) + chr(10).join(funcs) + chr(10) + "migrate_pip_probe" + chr(10))
     env = {**box.env, "PIP_RETRIES": "0", "PIP_TIMEOUT": "5", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_CACHE_DIR": str(tmp_path / "cache"), **(index or {})}
     box.opt.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen([BASH, str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
@@ -1121,6 +1138,91 @@ def test_the_download_probe_passes_with_every_package_at_hand_and_holds_to_the_p
     out, err = proc.communicate(timeout=120)
     assert proc.returncode == 0, (out, err)
     assert _left_over(box) == []
+
+
+@unix
+@pytest.mark.parametrize("migrate, python, dependency, passes", [
+    (0, "Python 3.12.3", True, True), (0, "Python 3.12.3", False, False),
+    (0, "Python 3.13.0", True, False), (3, "Python 3.12.3", True, False)])
+def test_the_probe_with_the_index_away_asks_the_installed_venv(box, tmp_path, migrate, python, dependency, passes):
+    """without `--migrate`, a venv that stays and has every package needs no index."""
+    venv = box.root / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    if dependency:
+        dep = _wheel(tmp_path / "probedep-1.0-py3-none-any.whl", "probedep", "1.0")
+        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "-q", "--no-index", str(dep)], check=True)
+    mark = box.root / "marker"
+    mark.write_text("spoolwarden-0.7.7.whl" + chr(10) + "Python 3.12.3" + chr(10))
+    shell = (f"MIGRATE={migrate}; VENV={venv}; " + "FK" + f"_MARKER={mark}; PYVER='{python}'" + chr(10)
+             + _function("venv_stays", "prepare_install() {"))
+    proc, _ = _probe_run(box, tmp_path, index=_closed_index(tmp_path), shell=shell)
+    out, err = proc.communicate(timeout=180)
+    assert (proc.returncode == 0) is passes, (out, err)
+    assert ("already installed" in out) if passes else ("nothing was changed" in err)
+    assert _left_over(box) == []
+
+
+def _whole_program(box, tmp_path, *, marker: bool = True):
+    """The stage as an install over a native Hub: real wheels, the whole preparation; before the installer's owner
+    the script ends with `PAST`. Returns the marker."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    name = "filament" + "-kit"  # the installed folders' name
+    for old, new in ((f"\nOPT=/opt/{name}\n", f"\nOPT={box.opt}\n"),
+                     (f"/var/backups/{name}", str(box.root / "backups")),
+                     (f"\nETC=/etc/{name}\n", f"\nETC={box.etc}\n"),
+                     (f"\nSTATE=/var/lib/{name}\n", f"\nSTATE={box.state}\n"),
+                     ('\nprepare_install "$@"\n[ -d ', '\nprepare_install "$@"\necho PAST; exit 0\n[ -d ')):
+        assert old in text, old
+        text = text.replace(old, new)
+    (box.stage / "install.sh").write_text(text, encoding="utf-8")
+    _wheel(box.stage / "spoolwarden-0.8.0-py3-none-any.whl", "spoolwarden", "0.8.0", "probedep")
+    stub = "filament" + "_kit"
+    _wheel(box.stage / f"{stub}-0.8.0-py3-none-any.whl", stub, "0.8.0")
+    _stub(box, "apt-get", "exit 0")
+    write_settings(box.etc, backend="native", modules={"server": True})
+    (box.opt / "venv").mkdir(parents=True, exist_ok=True)
+    (box.opt / "venv" / "kept").write_text("program")
+    mark = box.opt / (".fk" + "-installed")
+    if marker:
+        mark.write_text("spoolwarden-0.7.7.whl\nPython 3.12.3\n")
+    return mark
+
+
+def _closed_index(tmp_path) -> dict:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    return {"PIP_INDEX_URL": f"http://127.0.0.1:{closed}/simple/", "PIP_RETRIES": "0", "PIP_TIMEOUT": "5",
+            "PIP_CONFIG_FILE": os.devnull, "PIP_CACHE_DIR": str(tmp_path / "cache")}
+
+
+@unix
+def test_install_over_a_whole_program_with_the_index_away_changes_nothing(box, tmp_path):
+    """0.8.2's updater sets no variable: the new install.sh asks before the marker is touched."""
+    mark = _whole_program(box, tmp_path)
+    before = mark.read_text()
+    rc, out, err = sh(box, env=_closed_index(tmp_path))
+    assert rc == 1 and "nothing was changed" in err and "PAST" not in out, (out, err)
+    assert mark.read_text() == before and (box.opt / "venv" / "kept").read_text() == "program"
+    assert _left_over(box) == []
+
+
+@unix
+@pytest.mark.parametrize("marker, checked", [(False, ""), (True, "1")])
+def test_no_probe_without_a_marker_or_after_the_updaters_check(box, tmp_path, marker, checked):
+    _whole_program(box, tmp_path, marker=marker)
+    rc, out, err = sh(box, env={**_closed_index(tmp_path), "SPOOLWARDEN_PROGRAM_CHECKED": checked})
+    assert rc == 0 and "PAST" in out, (out, err)
+
+
+@unix
+def test_install_over_a_whole_program_on_a_full_disk_is_refused_before_the_download(box, tmp_path):
+    mark = _whole_program(box, tmp_path)
+    _stub(box, "df", 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\nx 9 9 2048 99%% /\\n"')
+    rc, out, err = sh(box, env=_closed_index(tmp_path))
+    assert rc == 1 and "2 MB free" in err and "MB needed; nothing was changed" in err, (out, err)
+    assert "pip could not download" not in err and mark.is_file()
 
 
 @unix
@@ -1165,7 +1267,7 @@ def test_steps_after_the_install_check_again_then_run_apply_then_clear_the_state
         assert p.returncode == 0, p.stderr
         log = calls(box)
         assert "check" in log[0] and "--after-install" in log[0] and f"--trust-cert {HEX}" in log[0]
-        assert log[1:] == [f"cli update-migrate run --import-anyway --trust-cert {HEX}", "cli modules apply", "cli update-migrate finish"]
+        assert log[1:] == [f"cli update-migrate run --import-anyway --trust-cert {HEX}", "cli modules apply", "cli update-migrate finish", "phase finished"]
         assert (box.mroot / "0.8.0" / ".phase").read_text().strip() == "6"
         box.log.unlink()
         p = subprocess.run([BASH, str(f)], capture_output=True, text=True, timeout=60, env={**box.env, "BOX_RUN_RC": "1"})
@@ -1180,7 +1282,12 @@ def test_steps_after_the_install_check_again_then_run_apply_then_clear_the_state
 def server_env(tmp_path, monkeypatch):
     """The server package against throwaway folders, with NI-5's importer interfaces replaced by fakes."""
     um = pytest.importorskip("spoolwarden.update_migration", reason="the server package needs its dependencies here")
-    from spoolwarden import config, inventory_migration, updates, work_admission
+    from spoolwarden import config, datastore_mode as dm, inventory_migration, updates, work_admission
+    # The root suite does not inherit the server suite's temporary HOME authority.
+    record = tmp_path / dm.RECORD_NAME
+    record.write_bytes(dm.render(dm.Record(mode=dm.HOME, changed_at="2026-01-01T00:00:00Z", release="test")))
+    monkeypatch.setattr(dm, "record_path", lambda: record)
+    dm.forget_cache()
     for n in ("etc", "state", "bk", "opt"):
         (tmp_path / n).mkdir()
     monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path / "etc"))
@@ -1359,7 +1466,7 @@ def _klipper_off_hub(monkeypatch, *, reasons):
 
     def point(chosen, policy, *, write, every=False):
         written.append((sorted(chosen), write))
-        return tuple(chosen), ()
+        return tuple(chosen), (), ()
 
     monkeypatch.setattr(takeover, "point_at_hub", point)
     return written
@@ -1390,7 +1497,7 @@ def test_a_printer_that_cannot_be_written_is_named_with_the_line_to_set_and_the_
     from spoolwarden import moonraker_takeover as takeover
     _klipper_off_hub(monkeypatch, reasons={"v1": "elsewhere"})
     monkeypatch.setattr(takeover, "point_at_hub",
-                        lambda chosen, policy, *, write, every=False: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),)))
+                        lambda chosen, policy, *, write, every=False: ((), (takeover.Instruction("v1", "V1", "[section] server: http://10.0.0.2:7000"),), ()))
     monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: argparse.Namespace(config=lambda: {}))
     monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
     said = []
@@ -1417,7 +1524,7 @@ def _repoint_case(server_env, monkeypatch, *, addresses, reasons=None, policy_cl
                         lambda printer: {ipaddress.IPv4Address(a) for a in addresses[printer.serial]})
     monkeypatch.setattr(pairing, "local_ips", lambda: ["10.0.0.2"])
     wrote = []
-    monkeypatch.setattr(takeover, "_write_printer", lambda printer, ip, url: wrote.append((printer.serial, url)) or writes)
+    monkeypatch.setattr(takeover, "_write_printer", lambda printer, ip, url: wrote.append((printer.serial, url)) or ("restarted" if writes else ""))
     policy = takeover.Policy.parse({"bind": "0.0.0.0", "clients": list(policy_clients)}) if policy_clients else None
     monkeypatch.setattr(e.um, "listener_policy", lambda cfg, source, flags: policy)
     monkeypatch.setattr(e.im, "refresh_printers_pending", lambda: None, raising=False)
@@ -1427,6 +1534,12 @@ def _repoint_case(server_env, monkeypatch, *, addresses, reasons=None, policy_cl
     e.um.run(e.um.Flags(repoint_printers=True), out=said.append)
     assert said[-1] == "The settings now select the built-in inventory."      # nothing here fails the finished update
     return said, notes, wrote
+
+
+def _restart_note() -> str:
+    """The line that follows every printer left to set by hand."""
+    from spoolwarden import moonraker_takeover as takeover
+    return takeover.RESTART_NOTE
 
 
 def _hub_line() -> str:
@@ -1450,7 +1563,8 @@ def test_repoint_names_a_printer_it_cannot_resolve_or_admit_with_the_line_in_out
     assert len(named) == 1 and reason in named[0]
     line = next(s for s in said if s.startswith("On V2, set: "))
     assert line == f"On V2, set: {_hub_line()}"                 # the Hub's address on its network, or its first one
-    assert len(notes) == 1 and notes[0].startswith(server_env.um.HAND_NOTE + "V2: ") and reason in notes[0]
+    assert len(notes) == 2 and notes[0].startswith(server_env.um.HAND_NOTE + "V2: ") and reason in notes[0]
+    assert notes[1] == _restart_note()
     assert notes[0].endswith(line.removeprefix("On V2, set: "))
 
 
@@ -1459,13 +1573,14 @@ def test_repoint_names_a_printer_whose_settings_could_not_be_written(server_env,
     assert [w[0] for w in wrote] == ["v1"] and _hub_line().endswith(wrote[0][1]) and "1 printers now report to this Hub." not in said
     assert "V1 was not set to report to this Hub: its Moonraker settings could not be written." in said
     assert f"On V1, set: {_hub_line()}" in said and notes == [
-        f"{server_env.um.HAND_NOTE}V1: its Moonraker settings could not be written; on it, set: {_hub_line()}"]
+        f"{server_env.um.HAND_NOTE}V1: its Moonraker settings could not be written; on it, set: {_hub_line()}",
+        _restart_note()]
 
 
 def test_repoint_names_a_printer_that_cannot_be_reached_and_does_not_write_it(server_env, monkeypatch):
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"]}, reasons={"v1": "unreachable"})
     assert wrote == [] and "V1 was not set to report to this Hub: it could not be reached." in said
-    assert f"On V1, set: {_hub_line()}" in said and len(notes) == 1
+    assert f"On V1, set: {_hub_line()}" in said and len(notes) == 2 and notes[-1] == _restart_note()
 
 
 def test_repoint_names_every_printer_when_no_printer_is_admitted(server_env, monkeypatch):
@@ -1473,7 +1588,7 @@ def test_repoint_names_every_printer_when_no_printer_is_admitted(server_env, mon
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": [], "v2": ["10.0.0.7", "10.0.0.8"]},
                                        policy_clients=())
     assert wrote == [] and [s for s in said if s.startswith("On ")] == [f"On V1, set: {_hub_line()}", f"On V2, set: {_hub_line()}"]
-    assert len(notes) == 2
+    assert len(notes) == 3 and notes[-1] == _restart_note()
 
 
 def test_repoint_names_every_printer_when_setting_them_fails(server_env, monkeypatch):
@@ -1486,7 +1601,7 @@ def test_repoint_names_every_printer_when_setting_them_fails(server_env, monkeyp
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"], "v2": ["10.0.0.6"]})
     assert "V1 was not set to report to this Hub: the update could not set it." in said
     assert "V2 was not set to report to this Hub: the update could not set it." in said
-    assert f"On V1, set: {_hub_line()}" in said and f"On V2, set: {_hub_line()}" in said and len(notes) == 2
+    assert f"On V1, set: {_hub_line()}" in said and f"On V2, set: {_hub_line()}" in said and len(notes) == 3 and notes[-1] == _restart_note()
 
 
 def test_repoint_still_ends_well_when_even_the_hand_line_cannot_be_worked_out(server_env, monkeypatch):
@@ -1504,7 +1619,7 @@ def test_repoint_still_ends_well_when_even_the_hand_line_cannot_be_worked_out(se
     said, notes, wrote = _repoint_case(server_env, monkeypatch, addresses={"v1": ["10.0.0.5"], "v2": ["10.0.0.6"]},
                                        reasons={"v1": "unreachable", "v2": "elsewhere"})
     placeholder = f"[{takeover.SECTION}] server: http://<this Hub's address>:{takeover.PORT}"
-    assert f"On V1, set: {placeholder}" in said and f"On V2, set: {placeholder}" in said and len(notes) == 2
+    assert f"On V1, set: {placeholder}" in said and f"On V2, set: {placeholder}" in said and len(notes) == 3 and notes[-1] == _restart_note()
     assert "V1 was not set to report to this Hub: it could not be reached." in said
 
 
@@ -1982,7 +2097,7 @@ def test_the_disk_need_is_measured_from_the_data_the_release_the_program_and_the
     after = pf.disk_needs(lib=lib, opt=opt, state=state, db_bytes=3 * M, release_dir=rel, packages=[], program=False)
     assert [w for w, _, _ in after] == ["the new inventory and the backup"]            # after the install only the data is left
     assert pf.missing_packages({"server"}, installed=lambda n: n == "curl") == ["python3-venv", "avahi-daemon", "libnss-mdns"]
-    assert "postgresql-16" in pf.missing_packages({"server", "enterprise"}, installed=lambda n: False)
+    assert "libpq5" in pf.missing_packages({"server", "enterprise"}, installed=lambda n: False)
     assert "ffmpeg" not in pf.missing_packages({"server", "spoolman"}, installed=lambda n: False)
 
 
@@ -1996,7 +2111,7 @@ def test_the_package_budgets_cover_every_apt_package_of_the_release(server_env):
             found[name] = pkgs
     assert {k: set(v) for k, v in found.items()} == {k: set(v) for k, v in pf.MODULE_PACKAGES.items()}
     every = {n for v in pf.MODULE_PACKAGES.values() for n in v} | set(pf.BASE_PACKAGES)
-    assert every == set(pf.APT_PACKAGE_MIB)
+    assert every | {"postgresql", "postgresql-client"} == set(pf.APT_PACKAGE_MIB)   # budgets of the versioned ones
     base = re.search(r"apt-get [^\n]*install -y ([^<\n]*?) </dev/null", INSTALL_SH.read_text(encoding="utf-8"))
     assert tuple(base[1].split()) == pf.BASE_PACKAGES
 

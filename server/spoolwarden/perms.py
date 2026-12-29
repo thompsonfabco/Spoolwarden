@@ -45,10 +45,13 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc", Perm(ROOT, KIT, 0o2750)),
     ("etc/config.xml", _HUB_READS),
     ("etc/config.json", _HUB_READS),
+    (f"etc/{config.SPLIT_MARKER}", _HUB_READS),
+    (f"etc/{config.START_COPY}", _HUB_READS),             # the last known start settings, no secret
     (f"etc/{config.PRINT_ADMISSION_ANCHOR}", _HUB_READS),  # Admission checks read the root-owned host epoch.
     (f"etc/{config.PRINT_MANAGEMENT_MARKER}", _HUB_READS),  # Committed local activation is service-readable.
     ("etc/config.xml.unreadable*", _HUB_READS),          # a set-aside copy keeps what config.xml had
     ("etc/.config-save.lock", _ROOT_ONLY),                # the settings' save lock (F-102)
+    ("etc/.listener.lock", _ROOT_ONLY),                   # held while the Klipper listener's printers are changed
     ("etc/anthropic_key", _HUB_READS),
     ("etc/web_passphrase", _HUB_READS),
     ("etc/github_token", _HUB_READS),
@@ -67,8 +70,10 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/setup_lockout", _ROOT_ONLY),                    # the development builds' JSON form (removed by --new)
     ("etc/setup_trusted.xml", _ROOT_ONLY),
     ("etc/job.lock", _ROOT_ONLY),
+    ("etc/job_run", _ROOT_ONLY),                          # the id of the job run about to start (helper/_jobs.py)
     ("etc/demo.lock", _HUB_READS),                        # the demo's lock: root makes it, the Hub flocks it read-only
     ("etc/pending_port", _ROOT_ONLY),
+    ("etc/corrections-send.xml", _ROOT_ONLY),             # the reviewed corrections a send job takes (reader_corrections.py)
     ("etc/backup_password", _ROOT_ONLY),                  # the backups' password (backup.py)
     ("etc/reader-setup.xml", _ROOT_ONLY),                 # a pending reader flash (reader_flash.py), and its old forms
     ("etc/reader-setup.json", _ROOT_ONLY),
@@ -83,15 +88,19 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/csr_key.pem", _ROOT_ONLY),
     ("etc/enterprise/master.key.new", _ROOT_ONLY),        # becomes master.key's entry when it is committed
     ("etc/enterprise/master.key", _HUB_READS),
+    ("etc/enterprise/master.key.unusable*", _ROOT_ONLY),  # a damaged key file, kept aside (secrets_store)
+    ("etc/enterprise/web.key", _ROOT_ONLY),               # the web unit's own key: systemd hands it over
     ("etc/enterprise/key_mode", _ROOT_ONLY),              # the I13 switch: root writes and reads it (secrets_store)
     ("etc/enterprise/mtls_ca.pem", Perm(ROOT, KIT, 0o644)),
     ("etc/enterprise/mtls_client.pem", _HUB_READS),       # the loopback health check's client pair (__main__.py)
     ("etc/enterprise/mtls_client.key", _HUB_READS),
     ("etc/enterprise/setup_code_fallback", _HUB_READS),
     ("etc/enterprise/database.xml", _HUB_READS),          # PG connection config (no secrets)
+    ("etc/enterprise/db-ca.pem", Perm(ROOT, KIT, 0o644)),  # the copy of a remote server's CA (store/server_ca.py)
     ("etc/enterprise/break-glass.xml", _HUB_READS),       # root break-glass switch
     ("etc/enterprise/network-lkg.xml", _HUB_READS),       # the last known network policy, for an outage
     ("etc/enterprise/restore-pending.xml", _HUB_READS),   # restore-in-progress host marker
+    ("etc/enterprise/last-drill.xml", _HUB_READS),        # the last restore drill's result (store/drill.py)
     ("etc/enterprise/db", Perm(ROOT, ROOT, 0o700)),       # remote PG credentials (systemd LoadCredential)
     ("etc/enterprise/db/*", _ROOT_ONLY),
     ("etc/enterprise/audit-spool", Perm(ROOT, ROOT, 0o700)),

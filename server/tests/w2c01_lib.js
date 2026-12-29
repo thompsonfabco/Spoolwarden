@@ -19,5 +19,6 @@ async function unlockWithCode() {
   input.value = "__CODE__"; input.dispatchEvent(new Event("input", { bubbles: true }));
   btnIn(dlg, T("unlock_button")).click();
   await until(() => SW.lock.state === "unlocked", "the page to unlock");
+  await until(() => !dlg.isConnected, "the unlock dialog to close");      // its close event moves the focus to the chip
 }
 function typeInto(input, value) { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); }

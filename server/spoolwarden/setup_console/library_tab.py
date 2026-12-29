@@ -50,6 +50,7 @@ def routes(page) -> list[tuple]:
 
         def run() -> tuple[dict, str]:
             try:
+                builds._request_path()
                 entry, line = library.add_local(data)
             except ValueError as e:
                 raise Refused(400, f"entry not added: {e}") from None
@@ -66,6 +67,7 @@ def routes(page) -> list[tuple]:
     async def add_form(request, body):
         def run() -> dict:
             try:
+                builds._request_path()
                 row = library.add_local_form(body)
             except library.FormError as e:
                 raise Refused(400, str(e) or say("hub_library_check_fields"),
@@ -85,6 +87,7 @@ def routes(page) -> list[tuple]:
             raise Refused(400, say("hub_library_missing_id"))
 
         def run() -> bool:
+            builds._request_path()
             removed = library.remove_local(entry_id)
             if not removed:
                 raise Refused(404, say("hub_library_no_such_entry"))

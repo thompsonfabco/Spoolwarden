@@ -8,11 +8,10 @@
 // Prints one JSON object: { flow, width, hash, title, h1, events, errors, ...flow facts }. Exit 0 when the run itself worked
 // (the facts are for the test to judge), 2 when it did not (no browser, a call timed out), 3 when the browser cannot run here.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "./aut5_profile.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 
 process.exitCode = 2;
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
@@ -36,7 +35,7 @@ async function main() {
   if (!base || !flow) { console.error("usage: --url <page> --flow add-found|add-klipper|add-guided|clear-slot|forget"); return 2; }
   const exe = findBrowser();
   if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); return 2; }
-  const profile = mkdtempSync(join(tmpdir(), "aut5-"));
+  const profile = makeProfile();
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
@@ -46,17 +45,14 @@ async function main() {
   proc.on("error", (e) => { browserExit = e.code || e.message; });
   const cleanup = () => {
     endOwnBrowser(proc);
-    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
+    removeProfile(profile);
   };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+  markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
   try {
-    let port;
-    for (let i = 0; i < 300 && !port && browserExit === null; i++) {
-      await sleep(100);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
-    if (!port) { console.error(`AUT-5: the browser could not start (${exe})\n${browserErr.trim()}`); return 3; }
+    const port = await announcedPort(proc, START_MS);
+    if (!port) { console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + browserExit})\n${browserErr.trim()}`); return 3; }
     const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0, origin = "";
     const waiting = new Map(), errors = [];
@@ -143,6 +139,7 @@ async function main() {
         facts.addressFilled = await evaluate(`document.querySelectorAll("dialog[open] input")[0].value`);
         await click(`dialog[open] [data-action=add]`);
         facts.failed = await until(`!!document.querySelector("dialog[open] [data-action=add-anyway]:not([hidden])")`);
+        await until(`!!document.querySelector("dialog[open] .result[data-state=bad] .result__text")`);     // the words follow the mark a moment later
         facts.failText = await evaluate(`(document.querySelector("dialog[open] .result[data-state=bad]") || {}).innerText || ""`);
         facts.cardsDuringFail = await evaluate(`document.querySelectorAll(".pitem").length`);
         await click(`dialog[open] [data-action=add-anyway]`);
@@ -214,4 +211,4 @@ async function main() {
   }
 }
 
-main().then((code) => { process.exitCode = code; }, (e) => { console.error("AUT-5:", e.message); process.exitCode = 2; });
+main().then(endRun, (e) => { console.error("AUT-5:", e.message); endRun(2); });

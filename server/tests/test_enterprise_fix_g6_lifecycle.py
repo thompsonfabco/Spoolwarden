@@ -905,8 +905,10 @@ def test_all_rw_role_can_turn_a_role_into_an_admin_class_role():
     _, c = _mgr_client()
     rbac.create_role("helpers", "Helpers", {"spools": rbac.RO}, {})
     users.create_user("hal", "helpers", password=ADMIN_PW)
+    roles = c.get("/setup/api/enterprise/roles", headers=ORIGIN).json()["roles"]
+    baseline = next(row["baseline"] for row in roles if row["id"] == "helpers")
     r = c.post("/setup/api/enterprise/roles", headers=ORIGIN,
-               json={"id": "helpers", "name": "Helpers", "sections": {"enterprise": "RW"}})
+               json={"id": "helpers", "name": "Helpers", "baseline": baseline, "sections": {"enterprise": "RW"}})
     assert r.status_code == 200, r.text
     assert rbac.is_admin_role("helpers")
     r = c.post("/setup/api/enterprise/roles", headers=ORIGIN,

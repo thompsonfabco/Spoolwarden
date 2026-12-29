@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
@@ -67,8 +68,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/** The public answer of the Hub behind [api]; null until it came, and never the answer of the Hub selected before. */
 @Composable
-internal fun rememberServerInfo(api: Api?, online: Boolean): ServerInfo? {
+internal fun rememberServerInfo(api: Api?, online: Boolean): ServerInfo? = key(api) {
     val info by produceState<ServerInfo?>(null, api, online) {
         val a = api
         value = if (a == null || !online) null else try {
@@ -79,7 +81,7 @@ internal fun rememberServerInfo(api: Api?, online: Boolean): ServerInfo? {
             null
         }
     }
-    return info
+    info
 }
 
 @Composable
@@ -149,6 +151,17 @@ internal fun AppPollingEffects(
     }
 }
 
+/**
+ * Reads the paired answer of the Hub ([reread]) whenever the phone reaches it, also again after a break, whatever screen is
+ * open: the demo notice follows that answer, and only Home and the Hub screen read it themselves.
+ */
+@Composable
+internal fun PairedAnswerEffect(api: Api?, online: Boolean, inPairing: Boolean, reread: () -> Unit) {
+    LaunchedEffect(api, online, inPairing) {
+        if (!inPairing && api != null && online) reread()
+    }
+}
+
 @Composable
 internal fun AppPairingSyncEffects(
     app: AppViewModel,
@@ -164,6 +177,18 @@ internal fun AppPairingSyncEffects(
         if (pairAgainRequests > app.handledPairRequests) {
             app.handledPairRequests = pairAgainRequests
             if (!nav.currentDestination.inPairing()) pushPairing()
+        }
+    }
+    // a Forget that ended: whichever screen is showing now opens pairing, with nothing of the old Hub behind it
+    val forgets by app.forgets.collectAsStateWithLifecycle()
+    LaunchedEffect(forgets) {
+        if (forgets > app.handledForgets) {
+            app.handledForgets = forgets
+            nav.clearSavedStacks()
+            nav.navigate(PairGraph) {
+                popUpTo(nav.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
         }
     }
     if (inPairing) {
@@ -183,6 +208,7 @@ internal fun finishPairingNavigation(
     sameHub: Boolean,
 ) {
     app.router.clear()
+    app.clearForgetFailed()
     scope.launch {
         val saved = try { app.settings.server.first() } catch (_: java.io.IOException) { null }
         val hubNow = if (saved != null) hubIdentity(saved) else hubBefore

@@ -11,7 +11,7 @@ DATA = Path(__file__).parent / "data" / "h2d_pushall.json"
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "paths", lambda: type("P", (), {"state": tmp_path, "etc": tmp_path})())
+    monkeypatch.setattr(config, "paths", lambda: type("P", (), {"state": tmp_path, "etc": tmp_path, "web": tmp_path, "backups": tmp_path})())
     return tmp_path
 
 

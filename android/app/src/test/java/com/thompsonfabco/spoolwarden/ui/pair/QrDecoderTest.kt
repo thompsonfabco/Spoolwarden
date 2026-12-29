@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.ui.pair
 
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -34,7 +35,7 @@ class QrDecoderTest {
         val gate = QrFrameGate<String> { frame ->
             if (frame == "slow") {
                 started.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(WAIT_MS, TimeUnit.MILLISECONDS)
                 null
             } else {
                 frame
@@ -42,7 +43,7 @@ class QrDecoderTest {
         }
         var slowClosed = false
         val worker = thread { gate.offer("slow") { slowClosed = true } }
-        assertTrue(started.await(5, TimeUnit.SECONDS))
+        assertTrue(started.await(WAIT_MS, TimeUnit.MILLISECONDS))
 
         var droppedClosed = false
         assertNull("busy: dropped unread", gate.offer(uri) { droppedClosed = true })

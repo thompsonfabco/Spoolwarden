@@ -31,8 +31,9 @@ from .errors import RoleCheckError, SchemaIncompatibleError, StoreError
 STORE_DIR = Path(__file__).resolve().parent
 MIGRATIONS_DIR = STORE_DIR / "migrations"
 SCHEMA_XML = STORE_DIR / "schema.xml"
+DATASTORE_CAPABILITY = "1"    # the version of schema.xml's datastore declaration this release reads
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name where database.xml names none
     "owner": "sw_owner",
     "views": "sw_views",
     "ctx": "sw_ctx",
@@ -44,15 +45,19 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_r": "sw_helper_r",
     "helper_w": "sw_helper_w",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
 }
 
-PROCESS_ROLE_KEYS: tuple[str, ...] = (
+PROCESS_ROLE_KEYS: tuple[str, ...] = (    # the ops.process names of this release
     "service_r",
     "service_w",
     "web_r",
     "helper_r",
     "helper_w",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 
 DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
@@ -147,6 +152,54 @@ def parse_schema_xml(data: bytes | str) -> tuple[int, int]:
     if compatible_from > version:
         raise ValueError(f"schema.xml compatible_from ({compatible_from}) exceeds version ({version})")
     return version, compatible_from
+
+
+def parse_datastore_modes(data: bytes | str) -> frozenset[str]:
+    """The record modes a release's `schema.xml` declares it understands; empty when it declares none, declares them in
+    another version of the field, or cannot be parsed."""
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    try:
+        root = DET.fromstring(raw)
+    except Exception:  # noqa: BLE001 - a malformed declaration declares nothing
+        return frozenset()
+    if root.tag != "schema" or root.attrib.get("datastore_capability") != DATASTORE_CAPABILITY:
+        return frozenset()
+    return frozenset(root.attrib.get("datastore_modes", "").split())
+
+
+def parse_working_space_mb(data: bytes | str | None) -> int | None:
+    """The room in MB (1 to 1048576) a release's `schema.xml` says its migration needs (`working_space_mb`); None when
+    it declares none, or a value that cannot be used."""
+    raw = data.encode("utf-8") if isinstance(data, str) else data or b""
+    try:
+        root = DET.fromstring(raw)
+    except Exception:  # noqa: BLE001 - a malformed declaration declares nothing
+        return None
+    text = root.attrib.get("working_space_mb", "") if root.tag == "schema" else ""
+    return int(text) if _POS_INT_RE.fullmatch(text) and int(text) <= 1048576 else None
+
+
+def read_minimum_release(cursor: Any = None) -> str | None:
+    """The oldest release the cutover row (`sw_meta.datastore_singleton`) allows on this dataset, or None when it names
+    none. Raises when there is no database configured or it cannot be read. `cursor` reads on a connection the caller
+    holds: the store refuses while the record says RECOVERY_REQUIRED."""
+    def read(cur: Any) -> str | None:
+        cur.execute("SELECT minimum_release FROM sw_meta.datastore_singleton")
+        row = cur.fetchone()
+        return str(row[0]) if row is not None and row[0] is not None else None
+
+    if cursor is not None:
+        return read(cursor)
+    if not (config.paths().etc / "enterprise" / "database.xml").is_file():
+        raise FileNotFoundError("database.xml is missing")
+
+    from . import get as get_store
+
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    st_handle = get_store("helper" if is_root else "service")
+    ctx_cm = st_handle.read.helper() if is_root else st_handle.read.task("status")
+    with ctx_cm as tx:
+        return read(tx.cur)
 
 
 def schema_requirement() -> tuple[int, int]:
@@ -350,12 +403,18 @@ def _ensure_ctx_key(cur: Any) -> None:
 
 
 def _sync_process_roles(cur: Any, roles: dict[str, str]) -> None:
-    """Synchronize `ops.process_role` from configured roles without deleting unknown newer processes."""
+    """Synchronize `ops.process_role` from configured roles without deleting unknown newer processes.
+
+    An older schema (a dump restored at its own version) does not know every process yet; those are skipped."""
     cur.execute("SELECT to_regclass('ops.process_role') IS NOT NULL")
     row = cur.fetchone()
     if not row or not row[0]:
         return
+    cur.execute("SELECT name FROM ops.process")
+    known = {str(name) for (name,) in cur.fetchall()}
     for proc in PROCESS_ROLE_KEYS:
+        if proc not in known:
+            continue
         cur.execute(
             "INSERT INTO ops.process_role (process, role) VALUES (%s, %s) "
             "ON CONFLICT (process) DO UPDATE SET role = EXCLUDED.role "
@@ -438,6 +497,8 @@ def run_migrations(
         with conn.cursor() as cur:
             cur.execute("SET LOCAL lock_timeout = '10s'")
             cur.execute("SET LOCAL statement_timeout = 0")
+            # the dump before the migrations runs in this transaction and may take longer than the owner's idle limit
+            cur.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
 
             cur.execute("SELECT to_regclass('ops.schema_state') IS NOT NULL")
             state_exists = bool(cur.fetchone()[0])
@@ -535,9 +596,19 @@ def run_migrations(
 
             if render:
                 from . import render as render_mod
+                from .render import fingerprint
 
-                render_mod.apply_manifest(conn, additive=False)
-                render_mod.check_rls_gate(conn)
+                unchanged = not pending and fingerprint.unchanged(cur, roles)
+                if unchanged:   # nothing to write again; the gate still runs, and takes no lock that stops a plain read
+                    render_mod.refresh_rows(conn)
+                    try:
+                        render_mod.check_rls_gate(conn, policy_text_noted=True)
+                    except RoleCheckError:
+                        unchanged = False       # mended by a full render where it can be, else refused by its gate
+                if not unchanged:
+                    render_mod.apply_manifest(conn, additive=False)
+                    render_mod.check_rls_gate(conn)
+                    fingerprint.note(cur, roles)
 
             return new_version
 

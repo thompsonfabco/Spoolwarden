@@ -10,6 +10,7 @@ from spoolwarden.core.plugins import AccessRule, OpSpec
 from . import (
     ops_backup,
     ops_certs,
+    ops_datastore,
     ops_enterprise_auth,
     ops_enterprise_policy,
     ops_enterprise_secrets,
@@ -19,12 +20,14 @@ from . import (
 )
 from .access import _access
 
+# Operation definitions used to compile the helper's protocol and access tables.
 _ALL_SPECS: tuple[OpSpec, ...] = (
     *ops_system.OP_SPECS,
     *ops_storage.OP_SPECS,
     *ops_printers.OP_SPECS,
     *ops_backup.OP_SPECS,
     *ops_certs.OP_SPECS,
+    *ops_datastore.OP_SPECS,
     *ops_enterprise_secrets.OP_SPECS,
     *ops_enterprise_policy.OP_SPECS,
     *ops_enterprise_auth.OP_SPECS,
@@ -39,8 +42,12 @@ _AUDIT_EVENTS: dict[str, str] = {name: spec.audit_event for name, spec in OP_REG
 LOCKED_OPS = (
     "module", "setting", "general", "general_group", "spoolman_url",
     "mode", "backup_keep", "apply", "job", "reader_usb", "port_change", "klipper_listener",
+    "print_drain_end", "setup_code_use",
 )
+# Operations with their own checks that do not take a setup code.
 NO_CODE_OPS = (
+    "datastore_copy_epoch",
+    "datastore_mark_stale",
     "trust_status",
     "backup_last",
     "enterprise_factor_begin",

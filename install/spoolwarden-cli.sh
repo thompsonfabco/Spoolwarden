@@ -13,7 +13,9 @@ set -euo pipefail
 
 BIN=/opt/filament-kit/venv/bin/filament-kit
 STATION_DIR=/etc/filament-kit-station
+ENTERPRISE_DIR=${STATION_DIR%-station}/enterprise     # in the Hub's settings folder, beside the station's
 KIT_OPT=/opt/filament-kit
+MODE_RECORD=/etc/spoolwarden-authority/datastore-mode.xml
 
 # install.sh removes this marker before it replaces the program and writes it once that is done, so no marker means
 # an install stopped halfway, unless one is running now. This only says what to do: repairing is a root action, and
@@ -23,7 +25,36 @@ kit_installing() {
         filament-kit-setup-job@rollback.service filament-kit-setup-job@apply.service 2>/dev/null && return 0
     pgrep -f '(^|/)install\.sh' >/dev/null 2>&1
 }
-if [ -d "$KIT_OPT" ] && [ ! -f "$KIT_OPT/.fk-installed" ] && ! kit_installing; then
+MARKER="$KIT_OPT/.fk-installed"
+# An install that was cut left the program that ran before whole beside the new one: `update` puts it back first, which
+# needs no network (D1119).
+KEPT="$KIT_OPT/program-before"
+word=""    # the command: the first word that is no switch and no value of --color
+for word in "$@"; do
+    case "$word" in -* | auto | always | never) ;; *) break ;; esac
+done
+if [ "$word" = update ] && [[ " $* " != *" --check "* ]] && [ "$(id -u)" = 0 ] && [ -f "$KEPT.marker" ] && ! kit_installing; then
+    if [ -f "$MARKER" ]; then    # the new program is whole: the copy is of no use any more
+        rm -f "$KEPT.marker" && rm -rf "$KEPT" "$KEPT.files" "$KEPT.files.old"
+    else
+        trap '' TERM HUP INT    # a stop here would leave no program
+        if [ -d "$KEPT" ]; then rm -rf "$KIT_OPT/venv" && mv "$KEPT" "$KIT_OPT/venv"; fi
+        if [ -d "$KEPT.files" ]; then    # the removal script and the release, as they were
+            rm -f "$KIT_OPT/uninstall.sh" "$KIT_OPT/uninstall.sh.sha256" && cp -pR "$KEPT.files/." "$KIT_OPT/" \
+                && rm -rf "$KEPT.files.old" && mv "$KEPT.files" "$KEPT.files.old" && rm -rf "$KEPT.files.old"
+        fi
+        mv -f "$KEPT.marker" "$MARKER" && rm -f "$KIT_OPT/installing-release" && sync "$KIT_OPT"
+        trap - TERM HUP INT
+        echo "the last install or update was cut: the program that ran before it is back" >&2
+        # restarted, not only started: a running one goes on with the files it started from; one that is off stays off
+        for unit in "${KIT_OPT##*/}.service" "${KIT_OPT##*/}-inventory.service"; do
+            verb=try-restart
+            ! systemctl is-enabled --quiet "$unit" 2>/dev/null || verb=restart
+            systemctl "$verb" "$unit" || echo "warning: $unit did not restart; run the install command again" >&2
+        done
+    fi
+fi
+if [ -d "$KIT_OPT" ] && [ ! -f "$MARKER" ] && ! kit_installing; then
     repair='curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh'
     # the state as the program reads it: the kit's own Python, through statexml.read as updates.py does, so a
     # state.json that an older release changed wins; the state.json of an earlier release when that cannot
@@ -44,15 +75,37 @@ print(p if isinstance(p, str) else "")
     if [ "$xml_read" = 0 ]; then
         earlier=$(sed -n 's/.*"previous": *"\([0-9][0-9.]*\)".*/\1/p' "$KIT_OPT/releases/state.json" 2>/dev/null) || earlier=""
     fi
+    # the release that is half in place (install.sh writes it down and removes it once whole) goes before the earlier one
+    half=$(cat "$KIT_OPT/installing-release" 2>/dev/null) || half=""
+    case "$half" in *[!0-9.]*) half="" ;; esac
+    earlier=${half:-$earlier}
     case "$earlier" in *[!0-9.]*) earlier="" ;; esac
-    if [ -n "$earlier" ]; then
-        repair="$repair --version $earlier"
-    fi
-    printf 'error: the last install or update stopped halfway. To repair it, run:\n  %s\n' "$repair" >&2
+    how="run"
+    case "$earlier" in
+        "") ;;
+        # a last part of 90 or higher is a build from unstable, never published: only its own folder installs it
+        *.*.9[0-9]) how="run the installer again from the folder it was unpacked in"; repair="sudo ./install.sh" ;;
+        *) repair="$repair --version $earlier" ;;
+    esac
+    [ ! -f "$KEPT.marker" ] || { how="run"; repair="sudo spoolwarden update"; }    # no download: the copy is put back
+    printf 'error: the last install or update stopped halfway. To repair it, %s:\n  %s\n' "$how" "$repair" >&2
     if [ ! -x "$BIN" ]; then
         exit 1
     fi
 fi
+
+# An Ubuntu upgrade changes the system Python's number: the program lies under the old one and no command can start.
+# `uninstall` is a script of its own and still runs.
+now=$(readlink -f "$KIT_OPT/venv/bin/python" 2>/dev/null) || now=""
+now=${now##*/}
+case "$now:$*" in
+    *uninstall*) ;;
+    python3.[0-9]*)
+        if [ -d "$KIT_OPT/venv/lib" ] && [ ! -d "$KIT_OPT/venv/lib/$now" ]; then
+            echo "Ubuntu was upgraded and the program needs to be set up again. Run the installer once more; your data stays." >&2
+            exit 1
+        fi ;;
+esac
 
 # The switches every command takes (`--plain`, `--no-progress`, `--json`, `--quiet`, `-q`, `--color <when>`) may stand
 # before the command, as in `sudo spoolwarden --plain backup create`: they are set aside here, so the route below is
@@ -66,9 +119,19 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 run_as_root() { exec "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"; }
+# A program put back from an earlier release (0.8.2) has no cli_credentials: it runs as that release ran it.
+has_credentials() {
+    local package
+    for package in "$KIT_OPT"/venv/lib/python*/site-packages/spoolwarden; do
+        [ ! -d "$package" ] || [ -e "$package/cli_credentials.py" ] || return 1
+    done
+}
 # The service user is not a member of `spoolwarden-db` (the Enterprise database socket folder's group; only the service
 # units are given it), so a command that opens the Enterprise database as the user is given the group for that one call.
 # `-G` replaces the user's supplementary groups, so they are listed again (once each) with `spoolwarden-db` added.
+# With the Enterprise database on (ENTERPRISE_PG, or LEGACY_SPLIT before the move) the command also needs the keys
+# systemd hands the Hub's unit (the master key, the certificates or
+# password files of a remote server): spoolwarden.cli_credentials gives this one call those, and then starts runuser.
 run_as_user() {
     local svc=filament-kit groups=() have g seen=" "
     if getent group spoolwarden-db > /dev/null 2>&1; then
@@ -79,6 +142,10 @@ run_as_user() {
             groups+=(-G "$g")
         done
         groups=(-g "$svc" "${groups[@]}")
+    fi
+    if grep -qsE '<mode>(ENTERPRISE_PG|LEGACY_SPLIT)</mode>' "$MODE_RECORD" && has_credentials; then
+        exec "$KIT_OPT/venv/bin/python" -I -m spoolwarden.cli_credentials "$svc" -- \
+            runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
     fi
     exec runuser -u "$svc" ${groups[@]+"${groups[@]}"} -- "$BIN" ${SWITCHES[@]+"${SWITCHES[@]}"} "$@"
 }
@@ -142,15 +209,18 @@ if [ "${1:-}" = locations ]; then
         add | edit | move | remove | default-overflow | sealed) run_as_root "$@" ;;
     esac
 fi
-# `update-migrate` (run by install.sh) and `klipper-compat` (the console's pending request) are root's.
+# `update-migrate` (run by install.sh), `klipper-compat` (the console's pending request) and `datastore` (the database
+# mode record, which only root writes and checks) are root's.
 case "${1:-}" in
-    update-migrate | klipper-compat) run_as_root "$@" ;;
+    update-migrate | klipper-compat | datastore) run_as_root "$@" ;;
 esac
 # `inventory import` and `old-data remove` write the root-owned request and the old data's archive, and `api-clients
-# add`, `remove` and `role` write the root-owned client list; the other `inventory` commands read as the user below.
+# add`, `remove` and `role` write the root-owned client list; `klipper-jobs go-on|seen` are root's; the other `inventory` commands read as the user below.
 if [ "${1:-}" = inventory ]; then
     case "${2:-}" in
         import) run_as_root "$@" ;;
+        end-save) run_as_root "$@" ;;
+        klipper-jobs) [ -n "${3:-}" ] && run_as_root "$@" ;;
         old-data) [ "${3:-}" = remove ] && run_as_root "$@" ;;
         api-clients)
             case "${3:-}" in
@@ -159,15 +229,27 @@ if [ "${1:-}" = inventory ]; then
             ;;
     esac
 fi
+# `alerts set`, `test` and `rules` refuse unless root; `alerts` and `alerts list` read as the user below.
+if [ "${1:-}" = alerts ]; then
+    case "${2:-}" in
+        set | test | rules) run_as_root "$@" ;;
+    esac
+fi
+# `demo on` and `off` (and `demo start`) refuse unless root; `demo status` reads as the user.
+if [ "${1:-}" = demo ]; then
+    case "${2:-}" in
+        on | off) run_as_root "$@" ;;
+    esac
+fi
 # `demo start` fills an empty Hub; `print-management` keeps `status` for the user and runs its other commands as root;
-# `tag-reader new-token` and `revoke` are the old names of `reader token` and `revoke`.
+# `tag-reader new-token`, `revoke` and `flash` are `reader token`, `revoke` and `setup` under their other name.
 if [ "${1:-}" = demo ] && [ "${2:-}" = start ]; then
     run_as_root "$@"
 fi
 if [ "${1:-}" = print-management ] && [ -n "${2:-}" ] && [ "${2:-}" != status ]; then
     run_as_root "$@"
 fi
-if [ "${1:-}" = tag-reader ] && { [ "${2:-}" = new-token ] || [ "${2:-}" = revoke ]; }; then
+if [ "${1:-}" = tag-reader ] && { [ "${2:-}" = new-token ] || [ "${2:-}" = revoke ] || [ "${2:-}" = flash ]; }; then
     run_as_root "$@"
 fi
 # `label-reader corrections` (list, remove, retry, package, send) uses the reader's root-owned token; `status` and
@@ -195,10 +277,20 @@ if [ "$(id -u)" -eq 0 ]; then
         fi
     fi
     # `status`: the station's pairing folder is closed to the service user, so root looks and status gets the answer
-    # (one line, never the token). With no folder there is no pairing to find, and status says so itself.
-    if [ "${1:-}" = status ] && [ -d "$STATION_DIR" ]; then
-        state="$("$BIN" station pairing-state 2>/dev/null)" || state=failed
-        run_as_user "$@" "--station-pairing=$state"
+    # (one line, never the token). With no folder there is no pairing to find, and status says so itself. The same for
+    # the master key, whose credential only root can open: one word on its state, never the key. With no word, status
+    # looks itself and says nothing about what it cannot see.
+    if [ "${1:-}" = status ]; then
+        seen=()
+        if [ -d "$STATION_DIR" ]; then
+            state="$("$BIN" station pairing-state 2>/dev/null)" || state=failed
+            seen+=("--station-pairing=$state")
+        fi
+        if [ -d "$ENTERPRISE_DIR" ]; then
+            word="$("$BIN" enterprise key-mode --status-word 2>/dev/null)" || word=""
+            case "$word" in "" | *[!a-z0-9:]*) ;; *) seen+=("--master-key=$word") ;; esac
+        fi
+        run_as_user "$@" ${seen[@]+"${seen[@]}"}
     fi
     run_as_user "$@"
 fi

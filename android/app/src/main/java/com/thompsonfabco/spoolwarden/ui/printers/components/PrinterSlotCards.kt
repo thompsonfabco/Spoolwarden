@@ -53,6 +53,9 @@ internal fun SlotsPanel(state: PrinterUiState, onSlot: (AmsSlot) -> Unit) {
             )
         }
         units.forEach { unit -> UnitGroup(unit, onSlot) }
+        state.status?.reused.orEmpty().forEach {
+            Text(it, Modifier.padding(SpoolwardenTheme.space.s4), style = MaterialTheme.typography.bodyMedium)
+        }
         state.slotNote?.let { Box(Modifier.padding(SpoolwardenTheme.space.s3)) { SlotResult(it, state.slotAlso) } }
     }
 }
@@ -80,10 +83,17 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
     val waiting = PrinterHelp.slotWaiting(slot)
     val headline = if (waiting) {
         stringResource(R.string.slot_waiting)
+    } else if (PrinterHelp.slotReading(slot)) {
+        stringResource(R.string.common_reading)
+    } else if (PrinterHelp.slotUnknown(slot)) {
+        stringResource(R.string.slot_unknown)
+    } else if (PrinterHelp.slotUnidentified(slot)) {
+        stringResource(R.string.printer_slot_unknown)
     } else if (empty) {
         stringResource(R.string.common_empty)
     } else {
         listOfNotNull(material.ifBlank { null }, spool?.name?.ifBlank { null }).joinToString(SEPARATOR)
+            .ifBlank { stringResource(R.string.printer_slot_unknown) }
     }
     val left = spool?.remainingWeight?.let { stringResource(R.string.printer_slot_left, it.roundToInt()) }
     val open = stringResource(R.string.a11y_action_open)
@@ -94,16 +104,25 @@ private fun SlotRow(slot: AmsSlot, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(slot.label, Modifier.width(SpoolwardenTheme.sizes.slotLabel), style = SpoolwardenTheme.type.data)
-        ColorSwatch(slot.colorHex.ifBlank { spool?.colorHex }, empty = empty && !waiting, waiting = waiting)
+        ColorSwatch(PrinterHelp.slotHex(slot), empty = empty && !waiting && !PrinterHelp.slotUnknown(slot), waiting = waiting)
         Column(Modifier.weight(1f)) {
             Text(headline, style = MaterialTheme.typography.bodyLarge)
             if (left != null) Text(left, color = colors.muted, style = SpoolwardenTheme.type.dataSmall)
+            if (slot.sensorEmpty) SensorEmpty()
         }
         if (slot.active) {
             Text(stringResource(R.string.slot_in_use), color = colors.accentText, style = MaterialTheme.typography.labelMedium)
         }
         SwIcon(R.drawable.sw_ic_chevron, null, tint = colors.muted)
     }
+}
+
+@Composable
+private fun SensorEmpty() {
+    Text(
+        stringResource(R.string.slot_sensor_empty),
+        color = SpoolwardenTheme.colors.muted, style = SpoolwardenTheme.type.dataSmall,
+    )
 }
 
 /** What a tap on a slot offers (05-android-app 9.5): its spool, or to load one. */
@@ -159,6 +178,7 @@ private fun SlotSheetSpoolBody(
                     color = SpoolwardenTheme.colors.muted, style = SpoolwardenTheme.type.dataSmall,
                 )
             }
+            if (slot.sensorEmpty) SensorEmpty()
         }
     }
     SwButton(stringResource(R.string.printer_slot_open_spool), { onOpenSpool(spool) }, Modifier.fillMaxWidth(), kind = SwButtonKind.Main)
@@ -183,10 +203,15 @@ private fun SlotSheetEmptyBody(
     val waiting = PrinterHelp.slotWaiting(slot)
     Text(
         if (waiting) stringResource(R.string.printer_slot_waiting)
+        else if (PrinterHelp.slotReading(slot)) stringResource(R.string.common_reading)
+        else if (PrinterHelp.slotUnknown(slot)) stringResource(R.string.printer_slot_not_known)
+        else if (PrinterHelp.slotUnidentified(slot)) stringResource(R.string.printer_slot_unknown)
         else if (empty) stringResource(R.string.printer_slot_empty)
+        else if (slot.type.isBlank()) stringResource(R.string.printer_slot_unknown)
         else stringResource(R.string.printer_slot_unlinked, slot.type),
         style = MaterialTheme.typography.bodyMedium,
     )
+    if (slot.sensorEmpty) SensorEmpty()    // a spool the inventory does not know
     SwButton(stringResource(R.string.printer_slot_load), onLoad, Modifier.fillMaxWidth(), kind = SwButtonKind.Main, enabled = connected)
     if (!connected) Reason(R.string.slot_load_disabled)
     ClearButton(onClear, state, slot)

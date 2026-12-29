@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .. import config, pairing
+from .. import config, datastore_mode, pairing
 from .errors import Problem
 
 log = logging.getLogger(__name__)
@@ -35,12 +35,14 @@ NOT_PAIRED = "this web unit is not paired with the Hub yet; pair it: sudo spoolw
 AUTO_UNDO_REFUSALS = ("auto_not_possible", "changed_since", "too_old", "already_undone", "not_undoable")
 
 
-def pair_token(f: Path, role: str | None = None, name: str = DEVICE_NAME) -> str:
+def pair_token(f: Path, role: str | None = None, name: str = DEVICE_NAME, *, claim: bool = True) -> str:
     """Pair as the device `name` ('web (MCP)') and keep the token in `f` (0600). Run by `modules apply` as root (then
     handed to the web unit's user), or in-process where the process may write the kit's pairings (one-user installs,
-    and the kit server's own phone web app)."""
+    and the kit server's own phone web app). Without `claim` the server claims it at the first call, and so records
+    the pairing in the event log: a process that hands its events over may not record it (D432)."""
     tok = pairing.issue(name, role=role).token
-    pairing.check(tok)                   # claims the device, like a phone's first call
+    if claim:
+        pairing.check(tok)               # claims the device, like a phone's first call
     f.parent.mkdir(parents=True, exist_ok=True)
     pairing._write_atomic(f, (tok + "\n").encode("utf-8"), 0o600)
     return tok
@@ -55,8 +57,41 @@ class SlotError(Problem):
                  body: dict | None = None):
         super().__init__(message, field)
         self.code, self.http = code, http
+        self.reply: dict = {}             # the Hub's whole answer, for the web unit's saves (`mcp_tools.Tools._ask_hub`)
         self.body = body                  # a 400 `invalid_entry` keeps the kit's whole answer, `problems` with it
         self.problems = body.get("problems") if isinstance(body, dict) else None
+
+    @property
+    def is_datastore_refusal(self) -> bool:
+        """Only a mode refusal carries the Hub's recovery instructions."""
+        if self.http != 503:
+            return False
+        body = self.body if isinstance(self.body, dict) else {}
+        return datastore_mode.REFUSAL_CODE in (self.code, body.get("error"), body.get("code"))
+
+
+def _datastore_error(err: dict) -> SlotError | None:
+    """Keep only the Hub's public refusal fields, including any spools already saved."""
+    code = datastore_mode.REFUSAL_CODE
+    if code not in (err.get("error"), err.get("code")):
+        return None
+    reason = err.get("reason")
+    if not isinstance(reason, str) or reason not in datastore_mode.REASONS:
+        text = "The Hub refused datastore access. Check the Hub before retrying."
+        body = {"error": code, "code": code, "message": text}
+    else:
+        action = err.get("action")
+        mode = err.get("mode")
+        refused = datastore_mode.DatastoreRefused(reason, mode=mode if isinstance(mode, str) else "",
+                                                  action=action if isinstance(action, str) else None)
+        body = {"error": code, **datastore_mode.refusal_fields(refused)}
+        text = f"{body['message']} {refused.action}".strip()
+    ids = err.get("partial_spool_ids")
+    if isinstance(ids, list) and all(type(i) is int for i in ids):
+        body["partial_spool_ids"] = ids
+        if ids:
+            text += f" (spools already added: {ids})"
+    return SlotError(text, code=code, http=503, body=body)
 
 
 # ---------- ids (port of ops h2d_tools.py) ----------
@@ -102,7 +137,7 @@ class KitApi:
                  token_file: Path | None = None, device: str = DEVICE_NAME, role: str | None = None):
         """`token_file`, `device`, `role`: another caller's own pairing (the kit server's phone web app keeps one in
         its state folder); by default the web unit's."""
-        cfg = config.load()
+        cfg = config.load_bootstrap()     # the port only, read from the files: the Hub starts with the database away
         self._file, self._device, self._role = token_file, device, role
         port = cfg.get("port", config.DEFAULTS["port"])     # a settings file without one runs on the default port
         self.base = (base_url or f"https://127.0.0.1:{port}").rstrip("/")
@@ -138,7 +173,8 @@ class KitApi:
             except OSError:
                 pass
             try:
-                tok = pair_token(f, self._role, self._device) if self._file else pair_token(f)
+                tok = (pair_token(f, self._role, self._device, claim=self._device != CLI_DEVICE) if self._file
+                       else pair_token(f))
             except (OSError, pairing.PairingError) as e:   # the web unit's user may not write the kit's pairings
                 raise SlotError(f"{NOT_PAIRED} ({type(e).__name__})", code="unpaired") from None
             log.info("paired with the kit server as %r", DEVICE_NAME)
@@ -164,14 +200,14 @@ class KitApi:
         return ReaderKit(self, reader_id)
 
     def _call(self, method: str, path: str, body: dict | None = None, headers: dict | None = None, *,
-              bearer: str | None = None):
+              bearer: str | None = None, timeout: float = 30):
         """`bearer`: a signed-in user's own session token, sent instead of this process's pairing, so the Hub reads in
         that user's context; the Hub refusing it is that session's end, never this pairing's."""
-        data = json.dumps(body).encode() if body is not None else None
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method=method, headers={
             "Authorization": f"Bearer {bearer or self._token()}", "Content-Type": "application/json", **(headers or {})})
         try:
-            return _http_json(req, 30, self._ctx())
+            return _http_json(req, timeout, self._ctx())
         except urllib.error.HTTPError as e:
             try:
                 err = json.loads(e.read() or b"{}")
@@ -186,13 +222,19 @@ class KitApi:
                 self._refuse()
                 raise SlotError(UNPAIRED, code="unpaired", http=401) from None
             err = err if isinstance(err, dict) else {}
+            if e.code == 503:
+                refused = _datastore_error(err)
+                if refused is not None:
+                    raise refused from None
             code = err.get("error") if isinstance(err.get("error"), str) else None
             message = err.get("message")
             if code not in AUTO_UNDO_REFUSALS and err.get("code") in AUTO_UNDO_REFUSALS:
                 message, code = message or code, err["code"]
-            raise SlotError(message or f"the kit server answered {e.code}", code=code,
-                            http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None,
-                            body=err if (e.code == 400 and err.get("error") == "invalid_entry") or (e.code == 409 and "used_by" in err) else None) from None
+            refusal = SlotError(message or f"the kit server answered {e.code}", code=code,
+                                http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None,
+                                body=err if (e.code == 400 and err.get("error") == "invalid_entry") or (e.code == 409 and "used_by" in err) else None)
+            refusal.reply = err
+            raise refusal from None
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             raise SlotError(f"the kit server ({self.base}) is not reachable: {e}", code="unreachable") from None
 
@@ -211,6 +253,10 @@ class KitApi:
                 self._refuse()
                 raise SlotError(UNPAIRED, code="unpaired", http=401) from None
             err = err if isinstance(err, dict) else {}
+            if e.code == 503:
+                refused = _datastore_error(err)
+                if refused is not None:
+                    raise refused from None
             raise SlotError(err.get("message") or f"the kit server answered {e.code}",
                             code=err.get("error") if isinstance(err.get("error"), str) else None,
                             http=e.code, field=err.get("field") if isinstance(err.get("field"), str) else None) from None
@@ -218,14 +264,19 @@ class KitApi:
             raise SlotError(f"the kit server ({self.base}) is not reachable: {e}", code="unreachable") from None
         return r.status, r.headers.get_content_type(), r
 
-    def get(self, path: str, *, bearer: str | None = None):
-        return self._call("GET", path, bearer=bearer)
+    def get(self, path: str, *, bearer: str | None = None, timeout: float = 30):
+        limit = {} if timeout == 30 else {"timeout": timeout}     # `_call`'s own unless a caller has less time
+        return self._call("GET", path, bearer=bearer, **limit)
 
-    def post(self, path: str, body: dict):
-        return self._call("POST", path, body)
+    def post(self, path: str, body: dict, *, bearer: str | None = None, headers: dict | None = None):
+        return self._call("POST", path, body, headers, bearer=bearer)
 
-    def patch(self, path: str, body: dict):
-        return self._call("PATCH", path, body)
+    def post_file(self, path: str, data: bytes, timeout: float):
+        """POST a CSV file as it is. `timeout`: seconds to wait, for a file that takes the Hub minutes to add."""
+        return self._call("POST", path, data, {"Content-Type": "text/csv"}, timeout=timeout)
+
+    def patch(self, path: str, body: dict, *, bearer: str | None = None, headers: dict | None = None):
+        return self._call("PATCH", path, body, headers, bearer=bearer)
 
     def put(self, path: str, body: dict):
         return self._call("PUT", path, body)
@@ -351,13 +402,15 @@ def bridge_slots(kit, printer: str | None = None) -> dict:
         st = kit.get(printer_path(p["id"])).get("status") or {}
         slots = [{"slot": sl.get("label"), "unit": sl.get("unit"), "kind": sl.get("kind"), "type": sl.get("type"),
                   "color_hex": sl.get("color_hex"), "present": sl.get("present"),
+                  "sensor_empty": bool(sl.get("sensor_empty")),
                   "feeding_now": bool(sl.get("active")), "spool": sl.get("spool"),
                   "pending": (sl.get("pending") or {}).get("text")}
                  for sl in status_slots(st)]
         out.append({"id": p["id"], "name": p.get("name"), "model": p.get("model"), "state": p.get("state"),
                     "printer_state": st.get("gcode_state"), "job": st.get("job") or None, "slots": slots})
     return {"printers": out, "note": "spool = the Spoolman spool whose location is that slot; present = filament "
-                                     "in the slot (null: the printer does not say)"}
+                                     "in the slot (null: the printer does not say); sensor_empty = a spool is set "
+                                     "and the printer's filament sensor reads empty"}
 
 
 def bridge_set_slot(kit, spool_id: int, slot: str, dry_run: bool, printer: str | None = None, *,

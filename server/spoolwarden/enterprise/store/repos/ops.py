@@ -157,3 +157,8 @@ def cleanup_expired_flows(tx: Tx, *, limit: int = 1000) -> int:
     tx.cur.execute("SELECT api.cleanup_expired_flows(%s)", (int(limit),))
     row = tx.cur.fetchone()
     return int(row[0]) if row else 0
+
+
+def drop_follow_batch(tx: Tx) -> None:
+    """Remove the follow queue's applied batch (I19): the rows that carry a batch number."""
+    tx.cur.execute("DELETE FROM ops.follow_queue WHERE batch_id IS NOT NULL")

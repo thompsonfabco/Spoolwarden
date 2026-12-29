@@ -6,10 +6,10 @@ from __future__ import annotations
 import importlib.util
 import os
 import struct
-import subprocess
 from pathlib import Path
 
 import pytest
+from old_tags import old_file
 
 E2E_DIR = Path(__file__).resolve().parents[2] / "tools" / "e2e"
 _spec = importlib.util.spec_from_file_location("storage_e2e_under_test", E2E_DIR / "storage_e2e.py")
@@ -74,13 +74,7 @@ def _old_placement_module(tmp_path):
     root = E2E_DIR.parents[1]
     # SPOOLWARDEN_E2E_GIT_DIR: the repository's .git, for a worktree whose .git file names another OS's path (as run.sh)
     where = ["--git-dir", os.environ["SPOOLWARDEN_E2E_GIT_DIR"]] if os.environ.get("SPOOLWARDEN_E2E_GIT_DIR") else ["-C", str(root)]
-    try:
-        text = subprocess.run(["git", "-c", "safe.directory=*", *where, "show", "v0.6.2:server/spoolwarden/placement.py"],
-                              capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        text = ""
-    if "def place" not in text:
-        pytest.skip("the tag v0.6.2 is not in this clone")
+    text = old_file("v0.6.2", "placement.py", where).decode("utf-8")
     f = tmp_path / "old_placement.py"
     f.write_text(text, encoding="utf-8")
     spec = importlib.util.spec_from_file_location("old_placement", f)

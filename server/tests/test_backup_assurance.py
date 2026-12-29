@@ -1,12 +1,15 @@
 """Integrity checks and isolated data restores operate on retained test archives only."""
 import json
+import os
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import backup, config
+from spoolwarden import backup, config, datastore_mode
 from spoolwarden.backup import assurance
+from spoolwarden.enterprise.store.restore.models import ChainHeadRecord, DumpManifest
 from test_backup import _rewrite, kit  # noqa: F401
 
 
@@ -139,3 +142,35 @@ def test_isolated_webhook_restore_preserves_dormant_settings_and_revokes_pending
         assert assurance.inspect_retained(archived.name, drill=True)["drill"] == "isolated" and observed
         assert live.execute("SELECT enabled FROM rules").fetchone()[0] == 1
         assert {r[0] for r in live.execute("SELECT state FROM deliveries")} == {"ready", "sending"}
+
+
+@pytest.mark.parametrize("mode,tables,coverage", [
+    (datastore_mode.ENTERPRISE_PG, {"inventory.spool": 0}, "native"),
+    (datastore_mode.ENTERPRISE_PG, {"audit.event": 1}, "missing"),
+    (datastore_mode.LEGACY_SPLIT, {"inventory.spool": 0}, "missing"),
+    (None, {}, "missing"),
+], ids=["in-the-dump", "dump-without-it", "dump-of-a-split-hub", "no-dump"])
+def test_coverage_knows_an_inventory_kept_in_the_database(mode, tables, coverage):
+    """A Hub that keeps its data in PostgreSQL has no inventory file in its backups."""
+    held = SimpleNamespace(native_inventory=None, enterprise_db=None, enterprise_db_xml=b"")
+    if mode is not None:
+        dump = DumpManifest(sha256="0" * 64, pg_major=16, schema_version=1, compatible_from=1, row_counts=tables,
+                            chain_head=ChainHeadRecord(0, 0, bytes(32), 0, None), partition_ranges={}, mode=mode,
+                            table_digests={name: "4" * 64 for name in tables})
+        held.enterprise_db = object()
+        held.enterprise_db_xml = backup.bio.tostring(backup.bio.enterprise_dump_manifest_element(dump))
+    assert assurance._coverage(None, held, {"inventory_backend": "native"}) == coverage
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the folder's lock is flock")
+def test_a_check_removes_what_an_ended_check_left_and_not_one_that_runs(kit):
+    archived = backup.create()
+    parent = config.paths().backups
+    ended = parent / ".assurance-0123456789ab"
+    ended.mkdir(mode=0o700)
+    (ended / "candidate").write_bytes(b"decrypted copy")
+    ended.with_name(ended.name + ".lock").touch(mode=0o600)
+    with backup.bio.owned_scratch_dir(parent, ".assurance-") as running:
+        assurance.inspect_retained(archived.name)
+        assert not ended.exists() and running.is_dir()
+    assert not list(parent.glob(".assurance-*"))

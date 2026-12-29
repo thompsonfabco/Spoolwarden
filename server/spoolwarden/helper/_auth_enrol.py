@@ -33,6 +33,7 @@ from .tx import (
     _repos,
     _store,
     _utc_now,
+    _validate_helper_session,
 )
 
 _ENROL_PENDING_TTL_S = 600
@@ -88,73 +89,78 @@ def _verify_step_up_proof_in_tx(tx, user_id: str, step_up_proof: dict | None) ->
     return _repos().credentials.consume_recovery_code(tx, user_id, lambda s: _verify_recovery_hash(code, s)) is not None
 
 
+def _enrol_state(tx, req, caller, prov):
+    uid = caller.user_id
+    repos = _repos()
+    repos.users.lock_credentials(tx, uid)
+    row = _validate_helper_session(req.get("enterprise_session"))
+    if row is None or row.user_id != uid or row.session_id != caller.session_id:
+        raise Refused(401, "enterprise session required")
+    user = repos.users.get_by_id(tx, uid)
+    if user is None or not user.active or user.source != "local":
+        raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
+    if "enrol_phr" in (row.restrictions or ()) and not getattr(prov, "phishing_resistant", False):
+        raise Refused(403, "a phishing-resistant factor must be enrolled first", code="phr_enroll_required")
+    factors = frozenset(c.id for c in repos.credentials.list_meta(tx, uid, state="active")
+                        if c.type not in ("password", "recovery_codes"))
+    return row, user, factors, _pg_load_policy(tx)
+
+
+def _enrol_needs_code(tx, req, row, factors, challenge):
+    from spoolwarden.enterprise import mfa
+    if not factors:
+        return getattr(mfa, "FIRST_ENROL_NEEDS_CODE", True)
+    if challenge and "enrol_phr" in (row.restrictions or ()):
+        return not row.phishing_resistant and not _verify_step_up_proof_in_tx(tx, row.user_id, req.get("step_up_proof"))
+    if challenge and int(row.aal) >= 2 and _session_proof_fresh(row, _root_op_max_age_s()):
+        return False
+    if not _verify_step_up_proof_in_tx(tx, row.user_id, req.get("step_up_proof")):
+        raise Refused(403, "current MFA code is required to re-enroll", field="step_up_proof")
+    return False
+
+
 def _enterprise_factor_enrol_begin(req: dict) -> dict:
     from spoolwarden.enterprise import mfa
-    row = _CALLER.get("row")
-    if row is None:
+    caller = _CALLER.get("row")
+    if caller is None:
         raise Refused(401, "enterprise session required")
-    uid = _text(req, "user_id", 128, word=True) if req.get("user_id") else row.user_id
-    if uid != row.user_id:
+    uid = _text(req, "user_id", 128, word=True) if req.get("user_id") else caller.user_id
+    if uid != caller.user_id:
         raise Refused(403, "valid enterprise session required for factor enrolment")
     provider = (req.get("provider") or "").strip().lower()
     prov = _helper_provider(provider)
     roles = frozenset(getattr(prov, "roles", ()) or ())
     if getattr(prov, "credential_type", None) is None or "second" not in roles:
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
-    if "enrol_phr" in (getattr(row, "restrictions", ()) or ()) and not getattr(prov, "phishing_resistant", False):
+    if "enrol_phr" in (caller.restrictions or ()) and not getattr(prov, "phishing_resistant", False):
         raise Refused(403, "a phishing-resistant factor must be enrolled first", code="phr_enroll_required")
     name = str(req.get("name") or "").strip()[:64]
     with _store().read.helper() as rtx:
         user = _repos().users.get_by_id(rtx, uid)
         if user is None or not user.active or user.source != "local":
             raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
-        has_existing = any(
-            c.type not in ("password", "recovery_codes")
-            for c in _repos().credentials.list_meta(rtx, uid, state="active")
-        )
         pol = _pg_load_policy(rtx)
     demo.stop()
     attempt_id = _reserve_helper_attempt(uid, _session_check_limit(pol))
-    if hasattr(prov, "helper_enrol_begin"):
-        in_enrol_phr = "enrol_phr" in (getattr(row, "restrictions", ()) or ())
-        with _helper_write_tx() as tx:
-            if has_existing:
-                if in_enrol_phr:
-                    if not getattr(row, "phishing_resistant", False) and not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
-                        enrol_code = str(req.get("enrol_code") or "").strip()
-                        if not enrol_code:
-                            raise Refused(403, "an enrolment code from an administrator is required",
-                                          field="enrol_code", code="enrol_code_required")
-                        stored_hash = _repos().credentials.consume_enrol_code(tx, uid)
-                        if not stored_hash or not _verify_enrol_code_hash(enrol_code, stored_hash):
-                            raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
-                else:
-                    fresh_aal2 = int(row.aal) >= 2 and _session_proof_fresh(row, _root_op_max_age_s())
-                    if not fresh_aal2 and not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
-                        raise Refused(403, "current MFA code is required to re-enroll", field="step_up_proof")
-            elif getattr(mfa, "FIRST_ENROL_NEEDS_CODE", True):
-                enrol_code = str(req.get("enrol_code") or "").strip()
-                if not enrol_code:
-                    raise Refused(403, "an enrolment code from an administrator is required",
-                                  field="enrol_code", code="enrol_code_required")
-                stored_hash = _repos().credentials.consume_enrol_code(tx, uid)
-                if not stored_hash or not _verify_enrol_code_hash(enrol_code, stored_hash):
-                    raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
-            _refund_helper_attempt(tx, attempt_id)
+    challenge = hasattr(prov, "helper_enrol_begin")
+
+    def start(tx, user, pol):
+        _refund_helper_attempt(tx, attempt_id)
+        if challenge:
             ch = prov.helper_enrol_begin(tx, user, pol)
-        exp_ts = float(ch.expires_at.timestamp()) if hasattr(ch.expires_at, "timestamp") else ch.expires_at
-        return {
-            "provider": prov.id,
-            "credential_id": ch.credential_id,
-            "data": dict(ch.data or {}),
-            "expires_at": exp_ts,
-        }
-    secret = mfa.generate_totp_secret()
+            expiry = float(ch.expires_at.timestamp()) if hasattr(ch.expires_at, "timestamp") else ch.expires_at
+            return {"provider": prov.id, "credential_id": ch.credential_id, "data": dict(ch.data or {}), "expires_at": expiry}
+        secret = mfa.generate_totp_secret()
+        credential_id, expires_at = _repos().credentials.begin_pending_totp(
+            tx, uid, lambda cid: _seal_totp_seed(uid, secret, cid), name=name, ttl_s=_ENROL_PENDING_TTL_S,
+        )
+        return secret, credential_id, expires_at
+
+    # Commit a valid one-use code independently. Step-up proofs stay atomic with the factor write.
     with _helper_write_tx() as tx:
-        if has_existing:
-            if not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
-                raise Refused(403, "current MFA code is required to re-enroll", field="step_up_proof")
-        elif getattr(mfa, "FIRST_ENROL_NEEDS_CODE", True):
+        row, user, factors, pol = _enrol_state(tx, req, caller, prov)
+        needs_code = _enrol_needs_code(tx, req, row, factors, challenge)
+        if needs_code:
             enrol_code = str(req.get("enrol_code") or "").strip()
             if not enrol_code:
                 raise Refused(403, "an enrolment code from an administrator is required",
@@ -162,10 +168,18 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
             stored_hash = _repos().credentials.consume_enrol_code(tx, uid)
             if not stored_hash or not _verify_enrol_code_hash(enrol_code, stored_hash):
                 raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
-        _refund_helper_attempt(tx, attempt_id)
-        credential_id, expires_at = _repos().credentials.begin_pending_totp(
-            tx, uid, lambda cid: _seal_totp_seed(uid, secret, cid), name=name, ttl_s=_ENROL_PENDING_TTL_S,
-        )
+        else:
+            result = start(tx, user, pol)
+    if needs_code:
+        with _helper_write_tx() as tx:
+            current, user, active, policy = _enrol_state(tx, req, caller, prov)
+            if (active != factors or current.restrictions != row.restrictions or current.role_id != row.role_id
+                    or current.policy_version != row.policy_version or policy != pol):
+                raise Refused(403, "enrolment requirements changed, start again")
+            result = start(tx, user, policy)
+    if challenge:
+        return result
+    secret, credential_id, expires_at = result
     uri = mfa.provisioning_uri(secret, user.username)
     return {"credential_id": credential_id,
             "data": {"secret": secret, "uri": uri, "qr_svg": mfa.qr_svg(uri),

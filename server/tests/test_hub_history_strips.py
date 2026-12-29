@@ -372,7 +372,7 @@ def test_the_label_reader_tile_links_the_corrections_waiting_only_while_sharing_
 if (out.line) {
   $("[data-corr-line]").click();
   await until(() => location.hash === "#settings/label-reader" && $("#set-corrections") && !$("#set-corrections").hidden && $("#set-corrections").getClientRects().length, "the card");
-  await sleep(500);
+  await until(() => window.__swCorrArrived === false, "the page to bring the card into view");      // the click set it to true
   out.arrived = window.__swCorrArrived === false;
 }
 """

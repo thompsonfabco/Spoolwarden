@@ -3,12 +3,35 @@ from __future__ import annotations
 
 import anyio
 
-from .. import audit_read, config, demo, enterprise
+from .. import audit_read, config, datastore_mode, demo, enterprise
 from ..inventory import advice, observations, recalls, stock_views
 from ..inventory_backends import configured_client
-from ..inventory_identity import authority_id
+from ..inventory_identity import authority_id, observation
 from ..inventory_port import inventory_provider
 from .inventory_report_tab import public_row
+
+
+def _reserved(cfg, authority):
+    """The reservation totals of this inventory and what they are: "net" (read), "none" (this Hub keeps no
+    reservations) or "unread" (the database did not answer). The totals are None unless "net"."""
+    if demo.is_on() or not (datastore_mode.postgres_bound() or enterprise.is_enabled(cfg)):
+        return None, "none"
+    from ..enterprise.store.errors import StoreError
+    from ..enterprise.store.repos import production_reservations
+    try:
+        return production_reservations.commitments(authority), "net"
+    except (StoreError, datastore_mode.DatastoreRefused):
+        return None, "unread"
+
+
+def _by_spool(totals, stock):
+    """Reserved grams by spool number. The registration mark must match too: the total of an earlier spool that had
+    the same number is not this spool's."""
+    if totals is None:
+        return None
+    grams = {(sid, mark): float(held) for sid, mark, held, _uncertain in totals}
+    keys = {row["id"]: (str(row["id"]), observation(row).get("spool_registered")) for row in stock}
+    return {sid: grams[key] for sid, key in keys.items() if key in grams}
 
 
 def perform(action, body, cfg=None, decision=None, printer_source=None):
@@ -60,6 +83,8 @@ def perform(action, body, cfg=None, decision=None, printer_source=None):
             return observations.tare(initial, spool, body, add=action == "weigh_empty")
         except ValueError as exc:
             raise Refused(400, str(exc)) from None
+    # Reservations are read before the stock; the generation check below covers both reads.
+    totals, reserved = _reserved(cfg, initial) if action in ("rank", "coverage") else (None, "none")
     all_stock = provider.list_spools()
     stock = [s for s in all_stock if public_row(s) and (s.get("filament") or {}).get("id") in products]
     if authority_id(cfg) != initial:
@@ -79,7 +104,7 @@ def perform(action, body, cfg=None, decision=None, printer_source=None):
         if action == "palette":
             return {"palette": stock_views.palette(stock, body)}
         if action == "history":
-            if enterprise.is_enabled() and not audit_read.caller_of(decision):
+            if enterprise.auth_enabled() and not audit_read.caller_of(decision):
                 raise Refused(403, "Scoped usage history unavailable.")
             try:
                 uses, earliest = stock_views.recent_uses(stock, initial, decision=decision, demo=demo.is_on())
@@ -94,8 +119,14 @@ def perform(action, body, cfg=None, decision=None, printer_source=None):
             loaded, source = readiness_slots.read(printer_source, body.get("printer"), cfg, all_stock, stock)
             if authority_id(config.load() if live_config else cfg) != initial:
                 raise Refused(409, "Inventory changed during the printer observation.")
-            return {**advice.coverage(stock, products, policy["groups"], body, loaded=loaded), "slot_source": source}
-        return advice.recommend(stock, products, policy["groups"], body)
+            commitments = _by_spool(totals, stock)
+            report = advice.coverage(stock, products, policy["groups"], body, commitments=commitments, loaded=loaded)
+            if commitments is not None:
+                for spool in (spool for tool in report["tools"] for spool in tool["allocation"]):
+                    spool["committed_g"] = commitments.get(spool["id"], 0)
+            return {**report, "slot_source": source, "reserved": reserved}
+        return {**advice.recommend(stock, products, policy["groups"], body, commitments=_by_spool(totals, stock)),
+                "reserved": reserved}
     except ValueError as exc:
         raise Refused(400, str(exc)) from None
 
@@ -104,7 +135,7 @@ def routes(page, run):
     def endpoint(action):
         async def handler(request, body):
             decision = None
-            if action == "history" and enterprise.is_enabled():
+            if action == "history" and enterprise.auth_enabled():
                 from ..setup_page import Refused
                 user = getattr(request.state, "enterprise_user", None)
                 if user is not None and not await anyio.to_thread.run_sync(page._rbac_allowed, user, "GET", "/setup/api/activity"):

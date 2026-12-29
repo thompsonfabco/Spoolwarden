@@ -6,6 +6,8 @@ import math
 from urllib.parse import urlencode
 
 from . import alerts_api, analytics, events, inventory
+from .events.schema import PRUNE_FILE
+from .secret_text import secrets
 
 _LIFECYCLE = ("spool.added", "spool.opened", "spool.loaded", "spool.unloaded", "spool.moved",
               "spool.returned", "spool.weighed", "spool.emptied", "slot.cleared")  # Operational spool changes.
@@ -59,7 +61,11 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
-def project(spool, authority, changes, usages, *, actors=False) -> dict:
+def project(spool, authority, changes, usages, *, actors=False, removed_to=0, scoped=False) -> dict:
+    """The passport of `spool`. Its coverage is "complete" only when the journal still holds the event that added this
+    spool, no event after it was removed by age (`removed_to`: the highest removed event id), every older record can
+    be linked, and the reader was not limited to some events (`scoped`)."""
+    born = None  # id of the spool.added event of this very spool
     rows = {}
     ambiguous = False
     last_move = None
@@ -76,6 +82,8 @@ def project(spool, authority, changes, usages, *, actors=False) -> dict:
         if not _matches_record(data, authority, spool, at):
             ambiguous = ambiguous or not data.get("inventory_authority")
             continue
+        if kind == "spool.added" and spool.get("registered") and data.get("spool_registered") == spool["registered"]:
+            born = ev["id"]
         if kind == "usage.undone":
             if (data.get("entry") and data.get("printer") and spool.get("registered")
                     and data.get("spool_registered") == spool["registered"]):
@@ -98,11 +106,12 @@ def project(spool, authority, changes, usages, *, actors=False) -> dict:
             observed = _number(data.get("grams"))
             if layer != "moonraker" and observed is not None and not ev.get("undone"):
                 delta = -observed
-        title, text = alerts_api.words(ev)
+        title, text = map(secrets, alerts_api.words(ev))
+        actor = (ev.get("actor") or {}).get("name") if actors else None
         link = "/setup/api/activity?" + urlencode({"subject": f"{subject['type']}:{subject['id']}",
                                                     "kinds": kind, "since": ev["id"] - 1, "limit": 1})
         rows[key] = {"id": f"event-{ev['id']}", "link": link, "at": at, "kind": kind, "source": layer,
-                     "title": title, "text": text, "actor": (ev.get("actor") or {}).get("name") if actors else None,
+                     "title": title, "text": text, "actor": secrets(actor) if isinstance(actor, str) else actor,
                      "mass_delta_g": delta, "observed_g": observed, "undone": bool(ev.get("undone"))}
         if kind in _LIFECYCLE and isinstance(data.get("after_location"), str):
             rows[key]["after_location"] = data["after_location"]
@@ -135,7 +144,8 @@ def project(spool, authority, changes, usages, *, actors=False) -> dict:
     timeline = sorted(rows.values(), key=lambda row: (row["at"], row["id"]))
     return {"authority": authority, "spool_id": spool["id"], "archived": bool(spool.get("archived")),
             "events": timeline, "earliest": timeline[0]["at"] if timeline else None,
-            "coverage": "partial", "unbound_history": ambiguous, "locator": locator(spool, last_move)}
+            "coverage": "complete" if born is not None and born > removed_to and not ambiguous and not scoped else "partial",
+            "unbound_history": ambiguous, "locator": locator(spool, last_move)}
 
 
 def _pages(store, high, kinds, subject, audit, *, scoped=False):
@@ -162,4 +172,7 @@ def read(spool, authority, audit, *, enterprise: bool, demo_mode: bool = False):
                         _pages(store, high, ("usage.recorded", "usage.undone"), "printer", audit, scoped=enterprise))
         # Local usage files have no caller-level resource scoping. Enterprise reads its scoped event projection.
         usages = [] if enterprise or demo_mode else analytics._collect_entries(_USAGE_DAYS, None, source_ids=True)
-        return project(spool, authority, changes, usages, actors=audit.allowed)
+        note = None if enterprise else store.read_note(PRUNE_FILE)
+        removed_to = max((int(e.get("id")) for e in (note.findall("removal") if note is not None else ())
+                          if e.get("id", "").isdigit()), default=0)
+        return project(spool, authority, changes, usages, actors=audit.allowed, removed_to=removed_to, scoped=enterprise)

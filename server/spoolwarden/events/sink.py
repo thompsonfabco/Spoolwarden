@@ -9,6 +9,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import config, demo, event_kinds, safe_fs
 from ..core.constants import Timeouts
@@ -22,6 +23,7 @@ from .schema import (
     WAIT_MAX,
     ZERO_HASH,
     EventError,
+    EventStoreUnknown,
     _is_root,
     _same,
     _since_dt,
@@ -30,12 +32,17 @@ from .schema import (
 )
 from .sqlite_backend import EventStore
 
+if TYPE_CHECKING:
+    import xml.etree.ElementTree as ET
+
 # ---------------------------------------------------------------- PostgreSQL event store (Enterprise ON)
 
 _pg_cond = threading.Condition()
+_HANDOVER_LOCK = threading.Lock()  # one hand-over at a time: a resend racing its first try must find what it stored
 
 
 _USE_PG_LAST: list[bool] = []      # this process's last answer, kept for a settings read that fails
+_USE_PG_MODE: list[str] = []       # the database mode that answer was given in; in LEGACY_SPLIT no other mode's answer counts
 
 
 def _use_pg() -> bool:
@@ -43,16 +50,66 @@ def _use_pg() -> bool:
 
     A settings read that fails never sends an event to the file store by itself (a security event would leave the
     chain): the process keeps the store it last found; a process that never read them uses the file store only when no
-    Enterprise database is configured (the base install), and otherwise refuses the event."""
-    if demo.is_on():
+    Enterprise database is configured (the base install), and otherwise refuses the event.
+
+    The database mode is read first, outside that fallback: ENTERPRISE_PG always means PostgreSQL;
+    RECOVERY_REQUIRED or a MIGRATING record raises DatastoreRefused, forgets the remembered answer, and no event is
+    spooled for it (event_sink.write passes the refusal on)."""
+    return False if demo.is_on() else enterprise_log()
+
+
+def _no_database_yet() -> bool:
+    """True when the record says HOME and no Enterprise database is configured. A file that cannot be looked at counts
+    as configured, so the refusal stands."""
+    from .. import datastore_mode
+    if datastore_mode.read_mode().mode != datastore_mode.HOME:
         return False
-    from .. import modules
     try:
-        on = "enterprise" in modules.enabled(config.load())
+        return safe_fs.lstat(config.paths().etc / "enterprise" / "database.xml") is None
+    except OSError:
+        return False
+
+
+def handover_open() -> bool:
+    """True while the last apply's database drop-ins are there: with Enterprise off in the settings, the apply has not
+    yet handed the numbering and the chain to the files, so the events are still the database's."""
+    from ..apply.executor import enterprise_was_on
+    return enterprise_was_on()
+
+
+def enterprise_log() -> bool:
+    """`_use_pg` without the demo: True when this installation's events belong in the Enterprise log.
+
+    In LEGACY_SPLIT they do, unless readable settings turn Enterprise off and the apply has handed the events to the
+    files (`handover_open`). Lost settings (none, or none that name the
+    modules: the rule of datastore_mode.enterprise_auth_forced) turn nothing off: this process's last readable answer
+    stands, and without one it is the Enterprise log. Settings that cannot be read raise EventStoreUnknown there."""
+    from .. import datastore_mode, modules
+    state = datastore_mode.read_mode()
+    if state.mode in (datastore_mode.RECOVERY_REQUIRED, datastore_mode.MIGRATING):
+        _USE_PG_LAST.clear()                # a refusal is never followed by a remembered store
+        raise datastore_mode.DatastoreRefused(
+            state.reason or ("migrating" if state.mode == datastore_mode.MIGRATING else "recovery_required"),
+            "the event store", mode=state.mode, action=state.action or None)
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        _USE_PG_LAST[:] = [True]
+        return True
+    split = state.mode == datastore_mode.LEGACY_SPLIT
+    if _USE_PG_MODE != [state.mode]:
+        if split:
+            _USE_PG_LAST.clear()            # an answer given as HOME says nothing about this installation now
+        _USE_PG_MODE[:] = [state.mode]
+    try:
+        cfg = config.load_bootstrap()
+        if split and ("modules" not in cfg or datastore_mode.modules_damaged(cfg)):
+            return _USE_PG_LAST[-1] if _USE_PG_LAST else True
+        on = "enterprise" in modules.enabled(cfg) or (split and handover_open())
     except Exception as exc:  # noqa: BLE001 - any failure to read the settings
         if _USE_PG_LAST:
             log.warning("the settings could not be read (%s); events stay in the store this process used", exc)
             return _USE_PG_LAST[-1]
+        if split:
+            raise EventStoreUnknown(f"the settings could not be read ({exc}), and this installation is not HOME") from exc
         try:
             configured = safe_fs.lstat(config.paths().etc / "enterprise" / "database.xml") is not None
         except OSError:
@@ -68,7 +125,8 @@ def spool_unplaced(kind: str, subject, actor, data: dict | None = None, *, sever
                    key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> None:
     """Keep an event whose store cannot be chosen (`_use_pg` refused it: the settings cannot be read on a Hub with an
     Enterprise database) in this process's audit spool; the drain writes it to the database. An event that is not
-    valid, or a spool that cannot be written either, is logged as an error. Never raises."""
+    valid, or a spool that cannot be written either, is logged as an error. Never raises. Never called for a
+    database mode refusal (a DatastoreRefused is not an EventError): a refused action's event is not spooled."""
     from .. import iso_time
     from ..enterprise.store import audit_spool
 
@@ -205,7 +263,8 @@ class PgEventStore:
     def _open_read(st, *, auditor: bool, consistency: str = "lagging"):
         if _is_root():
             return st.read.helper()
-        return st.read.task("siem" if auditor else "status", consistency=consistency)
+        from .. import moved_store
+        return moved_store.task_read(st, "siem" if auditor else "status", consistency=consistency)
 
     @staticmethod
     def _open_feed(st, audit, *, consistency: str = "lagging"):
@@ -228,7 +287,10 @@ class PgEventStore:
     def _prepare(self, kind, subject, actor, data, severity, key, now, undo_of=None) -> dict:
         return EventStore._prepare(EventStore(), kind, subject, actor, data, severity, key, now, undo_of)
 
-    def _pg_commit(self, ev: dict) -> dict:
+    def _pg_commit(self, ev: dict, *, spool: bool = True, spool_id=None) -> dict:
+        """Store `ev`. When the database does not answer, a copy waits in the audit spool and the error is raised;
+        `spool=False` for a caller that keeps the event itself and sends it again (it would arrive twice). `spool_id`
+        names the event: stored again with the same one, it is not doubled."""
         from .. import iso_time
         from ..enterprise.store import audit_spool
         from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
@@ -239,8 +301,21 @@ class PgEventStore:
         act = ev["actor"]
         cond = ev.get("condition")
         cond_tuple = (cond["key"], cond["state"]) if cond else None
+        from .. import moved_store
+        joined = moved_store.event_tx()    # the open moved-store write whose change this event records, if any
+        if joined is not None:
+            return self._pg_join(joined, ev, at_dt, cond_tuple)
+        from .. import datastore_mode
         try:
-            st = self._store()
+            try:
+                st = self._store()
+            except datastore_mode.DatastoreRefused as exc:
+                if not (_no_database_yet() or datastore_mode.switching_on()):
+                    raise
+                # A first install before `enterprise_db`, or a switch-on that runs (an own server's database.xml is
+                # already there): the record still says HOME and no database can be written yet. The event waits in the spool, as in an outage; if it cannot,
+                # the refusal goes to the caller.
+                raise StoreUnavailable("the Enterprise database is not set up yet") from exc
             with contextlib.ExitStack() as stack:
                 who = _SPOOL_CALLER.get()
                 tx = None
@@ -266,8 +341,27 @@ class PgEventStore:
                     condition=cond_tuple,
                     undo_of=ev.get("undo_of"),
                     data=ev["data"],
+                    spool_id=spool_id,
                 )
-        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
+                if event_id is not None and event_kinds.is_security(ev["kind"]):
+                    # Reuse the existing fresh read before the first (throttled) note publication.
+                    def read_chain(committed_id: int) -> tuple[int, str] | None:
+                        with self._open_read(st, auditor=True, consistency="fresh") as rtx:
+                            rec = events_repo.get_by_id(rtx, committed_id)
+                        if rec is None or rec.id != committed_id or rec.hash is None:
+                            return None
+                        ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
+                        ev["entry_hash"] = rec.hash.hex()
+                        ev["chain_version"] = int(rec.chain_version)
+                        return rec.id, ev["entry_hash"]
+
+                    tx._read_committed_chain = read_chain
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError) as exc:
+            if getattr(exc, "reason", None) in datastore_mode.REASONS:
+                raise                           # a mode or identity refusal: no spool fallback
+            no_database = exc.__cause__ if isinstance(exc.__cause__, datastore_mode.DatastoreRefused) else None
+            if not spool:
+                raise no_database or exc
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],
@@ -282,22 +376,56 @@ class PgEventStore:
                 )
             except Exception as exc:  # noqa: BLE001 - best-effort spool fallback
                 log.error("event %s could not be spooled while DB unavailable: %s", ev["kind"], exc)
+                if no_database is not None:     # neither stored nor waiting: the caller is told, never dropped quietly
+                    raise no_database from exc
             raise
 
         ev["id"] = int(event_id) if event_id is not None else 0
-        if ev["id"] > 0 and event_kinds.is_security(ev["kind"]):
-            try:
-                with self._open_read(st, auditor=True, consistency="fresh") as rtx:
-                    rec = events_repo.get_by_id(rtx, ev["id"])
-                if rec is not None and rec.hash is not None:
-                    ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
-                    ev["entry_hash"] = rec.hash.hex()
-                    ev["chain_version"] = int(rec.chain_version)
-                    events_repo.write_db_high_note(ev["id"], chain_id=ev["id"], chain_hash_hex=ev["entry_hash"])
-            except Exception:  # noqa: BLE001 - event is already committed
-                pass
         with _pg_cond:
             _pg_cond.notify_all()
+        return ev
+
+    def _pg_join(self, tx, ev: dict, at_dt: datetime, cond_tuple) -> dict:
+        """Insert `ev` in the open write transaction `tx` of the change it records (T05-4, ENTERPRISE_PG): both commit
+        or roll back together. Nothing is spooled: a failed insert raises and the change rolls back with it. Readers
+        waiting for new events are woken only after the commit."""
+        from .. import moved_store
+        from ..enterprise.store.repos import events as events_repo
+
+        sub = ev["subject"]
+        act = ev["actor"]
+        event_id = events_repo.append_via_api(
+            tx,
+            at=at_dt,
+            kind=ev["kind"],
+            severity=ev["severity"],
+            subject=(sub["type"], sub["id"], sub["name"]),
+            actor=(act["type"], act["id"], act["name"]),
+            condition=cond_tuple,
+            undo_of=ev.get("undo_of"),
+            data=ev["data"],
+        )
+        ev["id"] = int(event_id) if event_id is not None else 0
+        if event_id is not None and event_kinds.is_security(ev["kind"]):
+            st = self._store()
+
+            def read_chain(committed_id: int) -> tuple[int, str] | None:
+                with self._open_read(st, auditor=True, consistency="fresh") as rtx:
+                    rec = events_repo.get_by_id(rtx, committed_id)
+                if rec is None or rec.id != committed_id or rec.hash is None:
+                    return None
+                ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
+                ev["entry_hash"] = rec.hash.hex()
+                ev["chain_version"] = int(rec.chain_version)
+                return rec.id, ev["entry_hash"]
+
+            tx._read_committed_chain = read_chain   # read after the commit (handles._publish_high_note)
+
+        def wake() -> None:
+            with _pg_cond:
+                _pg_cond.notify_all()
+
+        moved_store.after_commit(wake)
         return ev
 
     def write(self, kind: str, subject, actor, data: dict | None = None, *, severity: str | None = None,
@@ -305,7 +433,21 @@ class PgEventStore:
         ev = self._prepare(kind, subject, actor, data, severity, key, now, undo_of)
         return self._pg_commit(ev)
 
+    def keep(self, kind: str, subject, actor, data: dict | None, *, severity: str, event_id, at: datetime) -> bool:
+        """`write` for an event that is not spooled: True once it is stored, else it raises. `event_id` names it, so
+        that asking again stores nothing twice."""
+        self._pg_commit(self._prepare(kind, subject, actor, data, severity, None, at), spool=False, spool_id=event_id)
+        return True
+
     def write_many(self, items: list[dict]) -> list[int]:
+        """Store a hand-over. The web unit keeps it until it is confirmed, so nothing of it is spooled here. Each event
+        is committed before its id is answered; one hand-over runs at a time in this process and reads what is held
+        from the primary ("fresh"), so a resend (also one racing its first, timed-out try) finds what that try
+        committed and is answered with the stored ids, never written twice."""
+        with _HANDOVER_LOCK:
+            return self._write_many(items)
+
+    def _write_many(self, items: list[dict]) -> list[int]:
         evs = []
         for i, it in enumerate(items):
             try:
@@ -315,12 +457,12 @@ class PgEventStore:
                 raise EventError(f"event {i + 1} of {len(items)}: {e}") from None
         held: dict[tuple, int] = {}
         if evs:
-            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping()):
+            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping(), consistency="fresh"):
                 held.setdefault(_same(old), old["id"])
         ids = []
         for ev in evs:
             known = held.get(_same(ev))
-            ids.append(known if known is not None else self._pg_commit(ev)["id"])
+            ids.append(known if known is not None else self._pg_commit(ev, spool=False)["id"])
         return ids
 
     def chain_head(self) -> dict:
@@ -348,6 +490,13 @@ class PgEventStore:
                 return events_repo.oldest_id(tx)
         with self._open_feed(st, audit, consistency="fresh") as tx:
             return events_repo.oldest_id(tx)
+
+    def scope_holds_printer(self, pid: str, who) -> bool:
+        """Whether the production scope of `who` (an audit_read.Caller) holds the printer."""
+        from ..enterprise.store.repos import production_fleet
+
+        with _caller_read(self._store(), who, "fresh") as tx:
+            return production_fleet.scope_holds_printer(tx, pid)
 
     @contextlib.contextmanager
     def workshop_access(self, audit, *, inventory, actors=False):
@@ -389,13 +538,15 @@ class PgEventStore:
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: datetime | str | None = None, *,
                       audit=None, first: int | None = None, last: int | None = None, match=None,
-                      rows: int | None = None, stop: list[int] | None = None) -> list[dict]:
+                      rows: int | None = None, stop: list[int] | None = None,
+                      consistency: str = "lagging") -> list[dict]:
         """The events after `since` that `kinds`, `since_at` and `match` (a predicate on the event) let through, oldest
         first. `first=N` stops at the oldest N of them, `last=N` reads back from the newest and keeps the newest N:
         the database is asked for at most N rows a batch, never for the whole tail (a feed or the SIEM forwarder
         reading from 0 costs one page); a read the database cannot filter by itself asks for LIMIT_MAX rows a batch.
         Neither: every one of them. `rows=N` reads at most N rows in all; when it stops there before the end, the id it
-        stopped at is put in `stop`, so the caller pages on from it."""
+        stopped at is put in `stop`, so the caller pages on from it. `consistency="fresh"` for a reader that must see
+        its own process's last commits (the hand-over's dedup)."""
         from .. import audit_read, iso_time
         from ..enterprise.store.repos import events as events_repo
 
@@ -412,7 +563,7 @@ class PgEventStore:
         before: int | None = None
         read_n = 0
         st = self._store()
-        with self._open_feed(st, audit, consistency="lagging") as tx:
+        with self._open_feed(st, audit, consistency=consistency) as tx:
             while True:
                 n = batch_n if rows is None else min(batch_n, rows - read_n)
                 if n <= 0:
@@ -564,9 +715,12 @@ class PgEventStore:
         from ..enterprise.store.repos import events as events_repo
 
         st = self._store()
-        with self._open_read(st, auditor=True, consistency="lagging") as tx:
-            recs = events_repo.conditions(tx)
-        return [_condition_record_to_dict(r) for r in recs]
+        def ask() -> list[dict]:
+            with self._open_read(st, auditor=True, consistency="lagging") as tx:
+                return [_condition_record_to_dict(r) for r in events_repo.conditions(tx)]
+
+        from .. import config
+        return config.once("conditions", ask)
 
     def is_raised(self, key: str) -> bool:
         return key in {e["condition"]["key"] for e in self.conditions()}
@@ -587,8 +741,35 @@ class PgEventStore:
 # ---------------------------------------------------------------- the Hub's own store
 
 def store() -> EventStore | PgEventStore:
-    custom = get_providers().storage.open_event_store()
+    from .. import datastore_mode as dm
+
+    try:
+        return _select_store()
+    except dm.DatastoreRefused:
+        # Even opening the provider or reading its descriptor can refuse.
+        # A later deferral cannot reuse the choice made before that refusal.
+        _USE_PG_LAST.clear()
+        raise
+
+
+def _select_store() -> EventStore | PgEventStore:
+    provider = get_providers().storage
+    custom = provider.open_event_store()
     if custom is not None:
+        from .. import datastore_mode as dm
+
+        state = dm.read_mode()
+        backend = provider.backend_name
+        if state.mode in (dm.MIGRATING, dm.RECOVERY_REQUIRED):
+            raise dm.DatastoreRefused(state.reason or ("migrating" if state.mode == dm.MIGRATING
+                                                       else "recovery_required"),
+                                      "the event store", mode=state.mode, action=state.action or None)
+        if (not dm.storage_backend_allowed(state.mode, backend)
+                or (isinstance(custom, EventStore) and backend != "sqlite")
+                or (isinstance(custom, PgEventStore) and backend != "postgresql")
+                or not all(callable(getattr(custom, name, None))
+                           for name in ("read", "write", "write_many", "get", "last_id", "all_events"))):
+            raise dm.DatastoreRefused("recovery_required", "invalid event store selection", mode=state.mode)
         return custom
     return PgEventStore() if _use_pg() else EventStore()
 
@@ -598,13 +779,25 @@ def write(kind: str, subject, actor, data: dict | None = None, **kw) -> dict:
 
 
 def write_many(items: list[dict]) -> list[int]:
-    return store().write_many(items)
+    try:
+        st = store()
+    except EventStoreUnknown:
+        st = PgEventStore()     # refused as a bad event, the hand-over would be set aside for good by the web unit
+    return st.write_many(items)
 
 
 def read(since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *, since_at=None,
          activity: bool = False, subject: str | None = None, actor: str | None = None,
-         include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
-    return store().read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
+         include_undo: bool = False, newest: int | None = None, audit=None, only_events: bool = False) -> dict:
+    """`only_events`, with `newest`: just {"events"}, the newest of `kinds` (no `next`, no `oldest`). The head and the
+    oldest id are still asked, so the read fails where a full one does; both first, on the auditor's one checkout."""
+    st = store()
+    if only_events and isinstance(st, PgEventStore):
+        prefixes = tuple(p.strip() for p in (kinds or ()) if p and p.strip())
+        st.last_id()
+        st.oldest(audit=audit)
+        return {"events": st._events_after(0, prefixes, None, audit=audit, last=newest)}
+    return st.read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
                         actor=actor, include_undo=include_undo, newest=newest, audit=audit)
 
 

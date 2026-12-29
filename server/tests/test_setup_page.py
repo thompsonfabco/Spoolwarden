@@ -7,6 +7,7 @@ CLI's, one audit line per change without the value, the root helper's own checks
 closing line at a terminal and without one."""
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import logging
 import re
 import socket
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,8 @@ from spoolwarden import (api, apply, cli, config, modules, pairing, reader_token
                           helper as setup_helper, setup_page)
 import shutil
 from spoolwarden.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
+from spoolwarden import hostlayout
+from spoolwarden.api.commit_unknown import TellUnconfirmed
 from spoolwarden.bridge import registry
 from spoolwarden.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
 from spoolwarden.inventory_client import InventoryClient
@@ -145,6 +149,7 @@ WRITES = [
     ("settings", {"key": "station.url", "value": "http://station.example.com:5003"}), ("apply", {}),
     ("printers", {"ip": "192.0.2.40", "access_code": "12345678", "serial": SERIAL}),
     (f"printers/{SERIAL}/code", {"access_code": "87654321"}), (f"printers/{SERIAL}/forget", {}),
+    ("alerts/rules/discard", {"rule": "failure", "event_id": 1}),
 ]
 
 
@@ -696,7 +701,7 @@ def test_helper_unit_files_keep_it_closed():
     assert "SocketMode=0660" in sock and "SocketGroup=filament-kit" in sock and "Accept=yes" in sock
     svc = (systemd / "filament-kit-setup@.service").read_text(encoding="utf-8")
     assert "StandardInput=socket" in svc and "ProtectSystem=strict" in svc
-    assert ("ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit\n" in svc
+    assert ("ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/spoolwarden-authority\n" in svc
             and "-m spoolwarden.helper\n" in svc)
     run = (systemd / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
     assert "helper job-run %i" in run
@@ -809,7 +814,7 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     boot = f"import sys; sys.path.insert(0, {package_root!r}); "
     as_shipped = [sys.executable, "-I", "-c", boot +
                   "import runpy; runpy.run_module('spoolwarden.helper', run_name='__main__', alter_sys=True)"]
-    this_uid = [sys.executable, "-I", "-c", boot + "import os; from spoolwarden import helper as h; "
+    this_uid = [sys.executable, "-I", "-c", boot + f"sys.path.insert(0, {str(Path(__file__).resolve().parent / 'datastore_harness')!r}); import spoolwarden_record_hook; spoolwarden_record_hook.install(); import os; from spoolwarden import helper as h; "
                 "from spoolwarden.helper import protocol as p; "
                 "p._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
 
@@ -963,7 +968,7 @@ def test_r3_helper_unit_is_hardened():
                  "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "PrivateDevices=yes", "RestrictNamespaces=yes",
                  "RestrictSUIDSGID=yes", "LockPersonality=yes", "MemoryDenyWriteExecute=yes", "UMask=0077",
                  "IPAddressDeny=any", "NoNewPrivileges=yes", "ProtectSystem=strict",
-                 "ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit"):
+                 "ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/etc/spoolwarden-authority"):
         assert line + "\n" in svc, line
 
 
@@ -1391,7 +1396,7 @@ def test_a_public_name_is_refused_even_when_it_resolves_here(app, monkeypatch):
     """DNS rebinding: an attacker's public name answering with this server's address must not open the page."""
     _resolve(monkeypatch, {"rebind.example.com": "192.0.2.10", "other.lan": "192.0.2.99"})
     r = client(app, base="https://rebind.example.com:8710").get("/setup")
-    assert r.status_code == 403 and "Settings tab" in r.text and "192.0.2.10" not in r.text
+    assert r.status_code == 403 and "Settings &gt; Security" in r.text and "192.0.2.10" not in r.text
     assert "kit.local" not in r.text and "<p>Open the setup page" in r.text    # F2: no own names to a stranger
     assert client(app, base="https://other.lan:8710").get("/setup").status_code == 403      # local, but not here
     j = post(client(app, base="https://rebind.example.com:8710"), "key", {"key": KEY},
@@ -1464,3 +1469,40 @@ def test_job_name_of_reads_the_old_and_the_new_header():
         assert setup_helper.job_name_of("==> filament-kit " + " ".join(argv)) == name   # a log from before the rename
     assert setup_helper.header("update").startswith("==> spoolwarden ")
     assert setup_helper.job_name_of("==> something else") is None
+
+
+def test_the_helper_socket_takes_a_pages_requests_at_once():
+    sock = (SYSTEMD / hostlayout.SETUP_SOCKET_UNIT).read_text(encoding="utf-8")
+    assert int(re.search(r"^MaxConnections=(\d+)$", sock, re.M)[1]) >= 32
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets")
+def test_a_dropped_read_never_says_a_change_was_not_confirmed(tmp_path):
+    path = str(tmp_path / "s.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)
+        server.listen(1)
+
+        def drop():                 # what systemd does over MaxConnections: take the connection and close it
+            server.accept()[0].close()
+
+        thread = threading.Thread(target=drop)
+        thread.start()
+        replies = []
+
+        async def page(scope, receive, send):       # a read of the page: its code check is what the socket dropped
+            replies.append(setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"}))
+
+        asyncio.run(TellUnconfirmed(page)({"type": "http", "method": "GET"}, None, None))
+        thread.join()
+    reply = replies[0]
+    assert reply["status"] == 503 and "confirm" not in reply["error"] and "try again" in reply["error"]
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Unix sockets")
+def test_a_refused_call_names_the_start_command(tmp_path):
+    path = str(tmp_path / "s.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)       # the socket file a stopped unit leaves: nothing listens
+    reply = setup_page.HelperClient(path, timeout=5)({"op": "check", "code": "00000000"})
+    assert reply["status"] == 503 and f"enable --now {hostlayout.SETUP_SOCKET_UNIT}" in reply["error"]

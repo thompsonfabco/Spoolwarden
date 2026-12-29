@@ -210,11 +210,11 @@ class CPUHybridPipeline:
         # Crop-first OCR: run multi-angle OCR on high-confidence label detections first to avoid full-image passes
         ih, iw = img_bgr.shape[:2]
         label_crops = [
-            b for b in det_boxes[:3]
+            (idx, b) for idx, b in enumerate(det_boxes[:3])
             if b.label in ("box_label", "spool_label") and b.confidence >= 0.55 and (b.x2 - b.x1) * (b.y2 - b.y1) < 0.72
         ]
         cropped_indices: set[int] = set()
-        for c_idx, b in enumerate(label_crops[:2]):
+        for c_idx, b in label_crops[:2]:
             pad = 0.08
             px1 = max(0, int((b.x1 - pad) * iw))
             py1 = max(0, int((b.y1 - pad) * ih))

@@ -420,7 +420,9 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     assert dev_me.json()["device"] is not None
     assert c.get("/api/spools", headers=_auth(dev_tok)).status_code == 200
     dev_unpair = c.delete("/api/pair", headers=_auth(dev_tok))
-    assert dev_unpair.status_code == 403 and dev_unpair.json()["error"] == "forbidden"
+    assert dev_unpair.status_code == 200 and dev_unpair.json() == {"revoked": True}
+    assert c.get("/api/spools", headers=_auth(dev_tok)).status_code == 401
+    assert c.get("/api/auth/me", headers=_auth(ex_tok)).status_code == 200
 
 
 def test_setup_page_and_enterprise_tab_auth_routes():

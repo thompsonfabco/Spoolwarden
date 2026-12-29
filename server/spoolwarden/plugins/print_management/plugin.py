@@ -110,6 +110,11 @@ async def _automation(request):
     return await handle(request)
 
 
+async def _file_cleanup(request):
+    from .file_cleanup_api import handle
+    return await handle(request)
+
+
 async def _work_orders(request):
     from .work_orders_api import handle
     return await handle(request)
@@ -181,7 +186,38 @@ def _status(_args):
     except ModuleError as exc:
         print(str(exc))
         return 1
+    if result["state"] == "DRAINING":
+        result["end_drain"] = service.END_DRAIN_COMMAND
+    from . import file_cleanup
+
+    try:
+        result["print_files"] = file_cleanup.current()
+    except Exception:  # noqa: BLE001 - the status still prints when the database cannot say
+        result["print_files"] = None
     print(json.dumps(result))
+    return 0
+
+
+def _end_drain(_args):
+    from ... import modules, output
+    from ...cli import context
+    from . import service
+
+    if not context._require_root():
+        return 1
+    try:
+        ended = service.end_drain()
+    except modules.ModuleError as exc:
+        output.error(str(exc))
+        return 1
+    if not ended:
+        output.out("Print management is not draining.")
+        return 0
+    if not service.capability_configured("manual_execution"):
+        output.out("The drain is ended. This profile only observes, so job intake stays closed.")
+        return 0
+    output.out("The drain is ended. Job intake stays closed until you open it: "
+               "sudo spoolwarden print-management admission-anchor --open-intake")
     return 0
 
 
@@ -228,12 +264,17 @@ def _drain(_args):
     from ...enterprise.store import StoreError, admin_ops
     from . import admission_anchor
 
+    closed = True  # False when the database could not be reached, so the intake closure is unconfirmed
     try:
         with admin_ops.open_owner_connection() as conn, conn.cursor() as cur:
             admission_anchor.close_intake(cur)
     except StoreError:
-        pass  # Enterprise DB may be unreachable during offline or partial recovery drain.
+        closed = False  # Enterprise DB may be unreachable during offline or partial recovery drain.
     print("Print management is draining.")
+    print(f"To end the drain later: {service.END_DRAIN_COMMAND}")
+    if not closed:
+        print("The database could not be reached, so closing job intake is unconfirmed. "
+              "Disabling stays refused until closure is confirmed, no recovery hold is set and no open work remains.")
     return 0
 
 
@@ -264,7 +305,9 @@ def _admission_anchor(args):
         if not isinstance(evidence, str) or not evidence.strip():
             output.error("--clear-recovery-hold requires non-empty --evidence.")
             return 1
-        service.require_capability("manual_execution")
+        # Recovery, not running work: every profile may clear a hold, also while draining (a hold blocks ending the
+        # drain). It opens no intake.
+        service.require_capability("core", during_drain=True)
         try:
             with admin_ops.open_owner_connection() as conn, conn.cursor() as cur:
                 admission_anchor.clear_recovery_hold(cur, evidence=evidence)
@@ -283,6 +326,11 @@ def _admission_anchor(args):
 def _expire_uploads():
     from .artifact_store import sweep_expired
     sweep_expired()
+
+
+def _clean_files():
+    from .file_cleanup import run
+    run()
 
 
 def _retain_receipts():
@@ -358,6 +406,8 @@ PLUGIN = HubPlugin(
     commands=(CommandSpec(("print-management", "status"), "Show print management availability", _status),
               CommandSpec(("print-management", "drain"), "Stop new print management admissions", _drain,
                           requires_root=True),
+              CommandSpec(("print-management", "end-drain"), "End a print management drain; job intake stays closed",
+                          _end_drain, requires_root=True),
               CommandSpec(("print-management", "review-material"), "Record a reviewed physical material load plan", _review_material,
                           args=({"flags": "--file", "required": True, "help": "reviewed qualification, artifact, constraints and channel mapping JSON"},),
                           requires_root=True),
@@ -401,6 +451,7 @@ PLUGIN = HubPlugin(
         RouteSpec("POST", "/api/production/v1/plates/{id}/assign", _assignment),
         RouteSpec("POST", "/api/production/v1/plates/{id}/unassign", _assignment),
         RouteSpec("GET", "/api/production/v1/reservations", _assignment),
+        RouteSpec("POST", "/api/production/v1/reservations/{id}/reconcile", _dispatch),
         RouteSpec("GET", "/api/production/v1/rules", _rules),
         RouteSpec("POST", "/api/production/v1/rules", _rules),
         RouteSpec("POST", "/api/production/v1/rules/{id}/simulate", _rules),
@@ -458,6 +509,8 @@ PLUGIN = HubPlugin(
         RouteSpec("POST", "/api/production/v1/webhooks/{id}/replay", _webhooks, auth_policy="public"),
         *(RouteSpec("GET", "/api/production/v1/" + path, _private_read) for path in
           ("jobs", "artifacts/{id}", "artifacts/{id}/download", "events")),
+        RouteSpec("GET", "/api/production/v1/file-retention", _file_cleanup),
+        RouteSpec("POST", "/api/production/v1/file-retention", _file_cleanup),
         RouteSpec("GET", "/api/production/v1/gateway/endpoints", _endpoint),
         RouteSpec("POST", "/api/production/v1/gateway/endpoints", _endpoint),
         RouteSpec("PATCH", "/api/production/v1/gateway/endpoints/{id}", _endpoint),
@@ -472,10 +525,13 @@ PLUGIN = HubPlugin(
     ),
     event_specs=(Kind("extension.print_management.service_status", ("info",), ("state", "reason", "projection_id"),
                       choices=(("state", ("available", "degraded", "unavailable")),
-                               ("reason", ("ready", "draining", "storage_unavailable", "recovery_required")))),),
+                               ("reason", ("ready", "draining", "storage_unavailable", "recovery_required")))),
+                 Kind("extension.print_management.files_cleaned", ("info",), ("files", "bytes"))),
     maintenance_tasks=(MaintenanceTask("print_management.usage_reconciliation", 300, _usage_tick),
                        MaintenanceTask("print_management.upload_cleanup", 900, _expire_uploads),
                        MaintenanceTask("print_management.receipt_retention", 3600, _retain_receipts),
+                       # Looks hourly; the database lets one run a day through.
+                       MaintenanceTask("print_management.file_cleanup", 3600, _clean_files),
                        MaintenanceTask("print_management.dispatch_reconcile", 300, _reconcile_tick),
                        MaintenanceTask("print_management.reservation_reconciliation", 300, _assignment_reconcile_tick),
                        MaintenanceTask("print_management.service_schedules", 300, _service_schedules_tick),

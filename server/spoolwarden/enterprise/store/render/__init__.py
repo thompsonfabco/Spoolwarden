@@ -31,6 +31,7 @@ from .manifests import (
     backup_spec,
 )
 from .rls_policies import TableRlsSpec, _render_table_grants_and_rls, check_rls_gate
+from .privilege_matrix import privilege_mismatches
 from .roles import (
     _PROCESS_KEYS,
     _existing_base_tables,
@@ -54,7 +55,7 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
 
     manifest = _load_manifest()
     with conn.cursor() as cur:
-        roles = _resolve_roles(cur)
+        roles = _resolve_roles(cur, manifest)
         existing_roles = _existing_pg_roles(cur)
         existing_schemas = _existing_schemas(cur)
         base_tables = _existing_base_tables(cur)
@@ -105,6 +106,14 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
     ensure_partitions(conn)
 
     # The installer's first policy version, when the database has none yet
+    ensure_installer_policy(conn)
+
+
+def refresh_rows(conn: Any) -> None:
+    """The rows a render writes (manager scopes, the first policy version), without its grants and policies."""
+    manifest = _load_manifest()
+    with conn.cursor() as cur:
+        _render_manager_scopes(cur, manifest, additive=False)
     ensure_installer_policy(conn)
 
 
@@ -164,7 +173,7 @@ def build_template_db(
                         "INSERT INTO ops.schema_migration (version, name, kind, sha256, release) "
                         "VALUES (%s, %s, %s, %s, %s) "
                         "ON CONFLICT (version) DO NOTHING",
-                        (ver, path.name, kind, digest, release),
+                        (ver, path.stem.split("_", 1)[1], kind, digest, release),   # named as migrate.py does
                     )
 
             if max_ver > 0:
@@ -211,4 +220,5 @@ __all__ = [
     "check_rls_gate",
     "ensure_installer_policy",
     "ensure_partitions",
+    "privilege_mismatches",
 ]

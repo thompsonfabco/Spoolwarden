@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
 
+import hashlib
 import logging
 import math
 import re
@@ -26,7 +27,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import alerts, config, events, iso_time, output
+from . import alerts, config, events, iso_time, output, spool_reuse
+from .secret_text import secrets
 
 log = logging.getLogger("spoolwarden.alerts_api")
 
@@ -139,6 +141,7 @@ MESSAGES = {
     "event_text_device_paired": "{name} was paired.",
     "event_title_device_removed": "Device removed: {name}",
     "event_text_device_removed": "{name} was removed.",
+    "event_text_device_removed_idle": "{name} was removed: not used for {days} days.",
     "event_title_settings_changed": "Settings changed ({group})",
     "event_text_settings_changed_names": "Updated {names}.",
     "event_text_settings_changed": "{group} settings changed.",
@@ -154,6 +157,8 @@ MESSAGES = {
     "event_catalog_updated": "updated",
     "event_title_usage_undone": "Usage undone on {printer}",
     "event_text_usage_undone": "Undid {grams} g on {job}.",
+    "event_title_usage_reported": "Filament use reported by {printer}",
+    "event_text_usage_reported": "{grams} g from spool {spool}; a report without a usage entry of its own.",
     "event_title_record_changed": "Intake record changed",
     "event_text_record_changed": "Record {what}.",
     "event_record_changed": "changed",
@@ -183,6 +188,13 @@ MESSAGES = {
     "event_auth_passkey_cloned_anon": "Possible cloned passkey detected",
     "event_auth_recovery_under_phr": "Recovery code used under phishing-resistant policy for {username}",
     "event_auth_recovery_under_phr_anon": "Recovery code used under phishing-resistant policy",
+    "event_audit_hole": "Events {first} to {last} ({count} ids) are missing; the file store's record accounts for them",
+    "event_audit_hole_kept": "Events {first} to {last} ({count} ids) are missing; the file store's record accounts for them; ids {ids} are there without a chain hash",
+    "event_audit_hole_old": "Events {first} to {last} ({count} ids) are missing; an earlier version's switch off of Enterprise leaves such a gap, and a removal looks the same here",
+    "event_audit_hole_old_kept": "Events {first} to {last} ({count} ids) are missing; an earlier version's switch off of Enterprise leaves such a gap, and a removal looks the same here; ids {ids} are there without a chain hash",
+    "event_audit_lost": "Events {ids} are named by the event files and are not in the trail",
+    "event_audit_passed": "Events {ids} are in the event files and were not taken into the trail",
+    "event_audit_unexplained": "Events {first} to {last} are not explained; accepted by {by}",
     "event_audit_pruned": "Audit partition pruned: {partition}",
     "event_audit_pruned_anon": "Audit partition pruned",
     "event_audit_restored": "Enterprise database restored ({mode})",
@@ -192,6 +204,15 @@ MESSAGES = {
     "event_audit_chain_merge": "Audit hash chain merged",
     "event_enterprise_db_state": "Enterprise database state: {state}",
     "event_enterprise_db_state_anon": "Enterprise database state changed",
+    "event_enterprise_db_refused_password": "the database does not accept the Hub's password",
+    "event_enterprise_db_refused_rules": "the database's access rules do not let the Hub connect",
+    "event_enterprise_db_refused_login_off": "the Hub's database account is not allowed to sign in",
+    "event_enterprise_db_refused_no_role": "the Hub's database account does not exist",
+    "event_enterprise_db_refused_no_database": "the Hub's database is not on the server",
+    "event_enterprise_db_refused_no_permission": "the Hub's database account may not use the database",
+    "event_enterprise_db_refused_slots": "the database has no free connection for the Hub",
+    "event_enterprise_db_refused_closed": "the database is not accepting connections",
+    "event_enterprise_db_refused_other": "the database refuses the Hub's login",
     "event_enterprise_db_drill_ok": "Enterprise restore drill passed",
     "event_enterprise_db_drill_failed": "Enterprise restore drill failed",
     "event_enterprise_db_upgraded": "Enterprise database upgraded to PostgreSQL {major}",
@@ -199,7 +220,10 @@ MESSAGES = {
     "event_enterprise_break_glass": "Enterprise break-glass {action}",
     "event_enterprise_break_glass_anon": "Enterprise break-glass changed",
     "event_enterprise_context_key_rotated": "Enterprise context key rotated",
+    "event_enterprise_removed": "Enterprise removed",
+    "event_enterprise_removal_unreadable": "An unfinished Enterprise removal has a record that cannot be read",
     "check_siem_ok": "SIEM forwarding working ({waiting} events waiting)",
+    "check_siem_last_failed": "SIEM forwarding: the last delivery failed ({error}); {waiting} events waiting, they are kept and sent again",
     "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
     "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
     "check_siem_cursor": "SIEM forwarding cannot save how far it got ({error}); the position is kept in memory until the Hub restarts",
@@ -213,6 +237,8 @@ MESSAGES = {
     "check_siem_unknown": "SIEM forwarding state could not be read ({reason})",
     # undo (the history: what undoing says, and why it cannot)
     "undo_why_changed_since": "This changed again since, so it cannot be undone.",
+    "undo_why_tag_save_pending": "Another save is using this tag. Nothing was undone; try again in a minute.",
+    "undo_why_tag_taken": "Another spool has this tag now. Nothing was undone.",
     "undo_why_too_old": "This is older than 7 days, so it cannot be undone.",
     "undo_why_already_undone": "This was already undone.",
     "undo_why_not_undoable": "This cannot be undone.",
@@ -277,6 +303,10 @@ MESSAGES = {
     "alerts_type_humidity": "High humidity",
     "alerts_type_setup_code": "Setup code used in place of a sign-in",
     "alerts_type_admin_login_lost": "No administrator can sign in any more",
+    "alerts_type_rule": "Alerts from your rules",
+    "alert_text_rule": "Rule {rule}, set off by event {event}.",
+    "alert_text_rule_about": "Rule {rule}, set off by event {event}: {subject}.",
+    "alert_text_rule_held": "Further rule alerts are not sent for up to an hour.",
     # refusals of a change to the alert settings (the Hub page, the command line)
     "alerts_error_body": "Send the alert settings as named values.",
     "alerts_error_unknown": "{field} is not an alert setting.",
@@ -303,6 +333,7 @@ MESSAGES = {
     "status_alerts_unreadable_fix": "Fix or remove alerts.xml in the Hub's state folder; the defaults apply meanwhile.",
     "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
     "ent_db_check_unreachable_fix": "Check the database service: sudo {command} enterprise db status",
+    "ent_db_check_unreachable_local_fix": "Start the database: sudo {command} enterprise db start",
     # the command line
     "cli_alerts_heading": "Alerts · {count} of {total} on",
     "cli_alerts_columns": "Key|Alert|Events|State",
@@ -338,10 +369,54 @@ MESSAGES = {
     "cli_low_last": "Last one",
     "cli_low_none": "No spools are running low (at or under {grams} g).",
     "cli_low_change": "Change the limit: sudo {command} alerts set running-low <grams>",
+    # why a planned rule action was denied or did not finish (rule_journal.REASONS)
+    "settings_rule_reason_rule_changed": "The rule was changed, switched off or removed.",
+    "settings_rule_reason_event_gone": "The event behind it was changed or is no longer kept.",
+    "settings_rule_reason_too_old": "The event was too old to act on.",
+    "settings_rule_reason_not_allowed": "The action was not allowed.",
+    "settings_rule_reason_owner_missing": "The rule's action or trigger is no longer there.",
+    "settings_rule_reason_restored": "It was still waiting when a backup was restored.",
+    "settings_rule_reason_failed": "Not finished. The action may have run and is not run again.",
+    "settings_rule_reason_too_many": "The limit of rule alerts for one hour was reached. Further alerts are not sent.",
+    "settings_rule_reason_uncertain": "No clear answer: the alert may have been sent. It is not sent again.",
+    # removing a claimed or denied rule action by hand (rule_execution.discard)
+    "settings_rule_discard_ask_claimed": "Event {event}, rule {rule}: the action may already have run. Discarding removes the entry only; it does not undo the action and does not run it again.",
+    "settings_rule_discard_ask_denied": "Event {event}, rule {rule}: the action was denied and did not run. Discarding removes the entry; the action is not run.",
+    "settings_rule_discard_waiting": "This entry is still waiting to run and cannot be discarded.",
+    "settings_rule_discard_running": "The action may still be running, try again later.",
+    "settings_rule_discard_busy": "The rule queue is in use, try again later.",
+    "settings_rule_discard_unrecorded": "The entry stays: discarding it could not be recorded.",
+    "cli_rule_discard_missing": "There is no such entry in the rule queue.",
+    "cli_rule_discard_file": "On this Hub only the setup page can discard an entry: Settings > Alerts > Inspect rule queue.",
+    "cli_rule_discarded": "Discarded the entry for event {event}, rule {rule}.",
 }
 
 
 PRODUCT, COMMAND = "Spoolwarden", "spoolwarden"     # the catalogue holds {product} and {command} (app_name, command_name)
+
+
+# the reason code of a refused login (database_ask.refusal_code) -> the key of its sentence
+_DB_REFUSED = {
+    "password": "event_enterprise_db_refused_password",
+    "rules": "event_enterprise_db_refused_rules",
+    "login_off": "event_enterprise_db_refused_login_off",
+    "no_role": "event_enterprise_db_refused_no_role",
+    "no_database": "event_enterprise_db_refused_no_database",
+    "no_permission": "event_enterprise_db_refused_no_permission",
+    "slots": "event_enterprise_db_refused_slots",
+    "closed": "event_enterprise_db_refused_closed",
+    "other": "event_enterprise_db_refused_other",
+}
+
+# the status of a rule queue entry -> the question before it is discarded
+DISCARD_QUESTIONS = {"claimed": "settings_rule_discard_ask_claimed", "denied": "settings_rule_discard_ask_denied"}
+# the outcome of a discard -> why the entry is still there
+DISCARD_REFUSALS = {
+    "waiting": "settings_rule_discard_waiting",
+    "running": "settings_rule_discard_running",
+    "busy": "settings_rule_discard_busy",
+    "unrecorded": "settings_rule_discard_unrecorded",
+}
 
 
 def say(key: str, /, **fill) -> str:
@@ -443,6 +518,11 @@ def words(ev: dict) -> tuple[str, str]:
             if kind in spec.kinds and spec.message is not None:
                 return spec.message(ev)
     sub = ev.get("subject") or {}
+    if kind == "rule.alert":  # the title is what root wrote in the rule
+        about = sub.get("type") != "hub" and (sub.get("name") or sub.get("id"))
+        text = say("alert_text_rule_about" if about else "alert_text_rule", rule=_d(ev, "rule"),
+                   event=_d(ev, "event"), **({"subject": about} if about else {}))
+        return _d(ev, "message"), _more(text, say("alert_text_rule_held") if _d(ev, "held") else "")
     if kind == "print.runout":
         return say("alert_title_runout", printer=_printer(ev)), _with_percent(ev, "alert_text_runout")
     if kind == "print.paused":
@@ -557,7 +637,9 @@ def words(ev: dict) -> tuple[str, str]:
     if kind in ("device.paired", "device.removed"):
         name = sub.get("name") or sub.get("id") or say("alert_device_unknown")
         what = kind.split(".", 1)[1]
-        return say(f"event_title_device_{what}", name=name), say(f"event_text_device_{what}", name=name)
+        text = (say("event_text_device_removed_idle", name=name, days=_d(ev, "days")) if _d(ev, "reason") == "idle"
+                else say(f"event_text_device_{what}", name=name))
+        return say(f"event_title_device_{what}", name=name), text
     if kind == "settings.changed":
         grp = _d(ev, "group") or _d(ev, "feature") or say("event_settings_group_hub")
         names = _d(ev, "names")
@@ -575,6 +657,9 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "usage.undone":
         return (say("event_title_usage_undone", printer=_printer(ev)),
                 say("event_text_usage_undone", grams=number(_d(ev, "grams")), job=_job(ev)))
+    if kind == "usage.reported":     # a printer report: an audit fact only, never counted (its job's entry counts)
+        return (say("event_title_usage_reported", printer=_d(ev, "printer") or say("alert_printer_unknown")),
+                say("event_text_usage_reported", grams=number(_d(ev, "grams")), spool=_d(ev, "spool")))
     if kind == "record.changed":
         what = _d(ev, "what") or say("event_record_changed")
         return say("event_title_record_changed"), say("event_text_record_changed", what=what)
@@ -696,6 +781,19 @@ def words(ev: dict) -> tuple[str, str]:
         )
     if kind == "audit.pruned":
         part = _d(ev, "partition")
+        if part in ("events-hole", "events-head", "events-old"):
+            kept = _d(ev, "unchained")
+            if part == "events-old":
+                name = "event_audit_hole_old_kept" if kept else "event_audit_hole_old"
+            else:
+                name = "event_audit_hole_kept" if kept else "event_audit_hole"
+            title = say(name, first=_d(ev, "first_id"),
+                        last=_d(ev, "below_id"), count=_d(ev, "removed"), ids=kept)
+            return title, ""       # the title names the ids and the count
+        if part == "events-unexplained":
+            return say("event_audit_unexplained", first=_d(ev, "first_id"), last=_d(ev, "below_id"), by=_d(ev, "by")), ""
+        if part in ("events-passed", "events-lost"):
+            return say("event_audit_passed" if part == "events-passed" else "event_audit_lost", ids=_d(ev, "ids")), ""
         title = say("event_audit_pruned", partition=part) if part else say("event_audit_pruned_anon")
         return title, ", ".join(p for p in (part, _d(ev, "below_id"), _d(ev, "removed")) if p)
     if kind == "audit.restored":
@@ -713,7 +811,10 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "enterprise.db_state":
         state = _d(ev, "state")
         title = say("event_enterprise_db_state", state=state) if state else say("event_enterprise_db_state_anon")
-        return title, ", ".join(p for p in (state, _d(ev, "check"), _d(ev, "reason"), _d(ev, "detail")) if p)
+        reason = _d(ev, "reason")
+        if state == "refused":     # the watcher stores a code: the sentence is in the reader's language
+            reason = say(_DB_REFUSED.get(reason, "event_enterprise_db_refused_other"))
+        return title, ", ".join(p for p in (state, _d(ev, "check"), reason, _d(ev, "detail")) if p)
     if kind == "enterprise.db_drill":
         ok = _d(ev, "ok")
         title = say("event_enterprise_db_drill_ok") if ok in ("true", "1", "yes") else say("event_enterprise_db_drill_failed")
@@ -726,6 +827,11 @@ def words(ev: dict) -> tuple[str, str]:
         action = _d(ev, "action") or _d(ev, "state")
         title = say("event_enterprise_break_glass", action=action) if action else say("event_enterprise_break_glass_anon")
         return title, ", ".join(p for p in (action, _d(ev, "reason"), _d(ev, "actor")) if p)
+    if kind == "enterprise.removed":
+        if str(_d(ev, "moved_database_xml")).startswith("unreadable-record-"):    # no removal known to be complete
+            return say("event_enterprise_removal_unreadable"), str(_d(ev, "backup"))
+        return say("event_enterprise_removed"), ", ".join(
+            p for p in (_d(ev, "backup"), _d(ev, "moved_database_xml")) if p)
     if kind == "enterprise.context_key_rotated":
         return say("event_enterprise_context_key_rotated"), ", ".join(
             p for p in (_d(ev, "actor"), _d(ev, "reason")) if p
@@ -749,18 +855,51 @@ def action_of(ev: dict) -> dict | None:
     if ev.get("kind") == "humidity.high":
         place = "printer" if sub.get("type") == "printer" else "devices"
         return {"place": place, "id": sub.get("id") or ""}
+    if ev.get("kind") == "rule.alert":
+        place = {"printer": "printer", "device": "devices"}.get(sub.get("type"))
+        return {"place": place, "id": sub.get("id") or ""} if place else None
     place = _ACTION.get(ev.get("kind", "")) or _ACTIVITY_ACTION.get(ev.get("kind", ""))
     if place is None:
         return None
     return {"place": place, "id": "" if place == "storage-use" else (sub.get("id") or "")}
 
 
+MASKED_TEXTS = 4096       # how many texts keep their masked form
+MASKED_LENGTH = 2000      # a longer text is masked every time, which bounds the memory the kept ones take
+
+
+_masked_by_digest: dict[bytes, str] = {}    # digest of a text -> its masked form; the text itself is not kept
+
+
+def _masked(text: str) -> str:
+    """`secrets(text)`, a pure function: an event's texts are the same at every poll. The key is a digest of the text
+    as it was stored, so what stays in this process holds no secret."""
+    if len(text) > MASKED_LENGTH:
+        return secrets(text)
+    key = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
+    masked = _masked_by_digest.get(key)
+    if masked is None:
+        masked = secrets(text)
+        if len(_masked_by_digest) >= MASKED_TEXTS:
+            _masked_by_digest.clear()
+        _masked_by_digest[key] = masked
+    return masked
+
+
+def _without_secrets(fields: dict, *names: str) -> dict:
+    """A copy of `fields` with the secrets taken out of its texts, of all or of those in `names`."""
+    return {k: _masked(v) if isinstance(v, str) and (not names or k in names) else v for k, v in fields.items()}
+
+
 def event_view(ev: dict, settings: dict | None = None, *, predicates=None, hub=False) -> dict:
     """An event as the API gives it: what is stored, whether an alert type that is on covers it, and
-    its title, sentence and action in the Hub's language."""
-    title, text = words(ev)
+    its title, sentence and action in the Hub's language. Any value can quote an error (`text`, `reason`, `detail`, `changes`
+    and so on), and a name is typed by a person, so secrets are taken out of all of them here and not in `words`: the audit
+    export and the SIEM rows are compared with what was stored."""
+    title, text = map(_masked, words(ev))
     out = {"id": ev["id"], "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
-           "subject": dict(ev["subject"]), "actor": dict(ev["actor"]), "data": dict(ev["data"]),
+           "subject": _without_secrets(ev["subject"], "name"), "actor": _without_secrets(ev["actor"], "name"),
+           "data": _without_secrets(ev["data"]),
            "condition": dict(ev["condition"]) if ev.get("condition") else None,
            "alert": alerts.is_alert(ev, settings, predicates=predicates, hub=hub), "title": title, "text": text, "action": action_of(ev)}
     for k in ("undo", "undone", "undo_of"):
@@ -782,6 +921,19 @@ def parse_time(text: str) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _spool_of(subject):
+    """The spool a `spool:<id>` subject names now; None for another subject or a spool that cannot be read."""
+    from . import inventory_backends, inventory_client
+    kind, _, number = (subject or "").partition(":")
+    if kind != "spool" or not number.isdecimal():
+        return None
+    try:
+        return inventory_backends.configured_client(config.load(), timeout=3).get(f"spool/{number}")
+    except (inventory_client.InventoryError, ValueError) as e:
+        log.info("events of spool %s: its history is not cut at its start (%s)", number, type(e).__name__)
+        return None
+
+
 def events_answer(*, since: int | None = None, since_at: str | None = None, wait: float = 0, kinds=None,
                   limit: int = events.LIMIT_DEFAULT, alert: bool = False, callers=(),
                   activity: bool = False, subject: str | None = None, actor: str | None = None,
@@ -796,6 +948,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
         raise ValueError("give since or since_at, not both")
     store, settings = events.store(), alerts.load()
     predicates = alerts.configured_predicates()
+    spool = _spool_of(subject)      # a number's older events may be of the spool that had it before
     deadline = time.monotonic() + min(max(float(wait or 0), 0.0), WAIT_MAX)
     cur, shown, res = max(int(since or 0), 0), [], {"events": [], "next": 0}
     while True:
@@ -803,7 +956,9 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
                          since_at=since_at, activity=activity, subject=subject, actor=actor,
                          newest=events.LIMIT_MAX if newest and alert else newest, audit=audit)
         found = res["events"]
-        shown = [e for e in found if alerts.is_alert(e, settings, predicates=predicates, hub=hub)] if alert else found
+        if spool:
+            res["events"] = [e for e in found if not spool_reuse.added_after(spool, e["at"])]
+        shown = [e for e in res["events"] if alerts.is_alert(e, settings, predicates=predicates, hub=hub)] if alert else res["events"]
         if newest:
             shown = shown[-int(newest):]
         cur = res["next"]

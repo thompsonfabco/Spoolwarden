@@ -30,6 +30,34 @@ def _sample(binding, **extra):
             "sample_age_s": 4, "firmware": "1.2", **extra}
 
 
+def test_hub_uses_enrolled_version_instead_of_client_header_and_ignores_unchanged_save(binding, monkeypatch):
+    from spoolwarden.plugins.environment_monitoring import hub
+
+    monkeypatch.setattr(hub.pairing, "devices", lambda: [
+        {"type": "station", "id": "station1", "name": "Bench", "version": "9.9"},
+        {"type": "station", "id": "other", "name": "Spare", "version": "2.0"},
+    ])
+    audits = []
+    page = SimpleNamespace(guard=lambda fn, **kw: fn, audit=lambda request, text: audits.append(text))
+    request = SimpleNamespace(state=SimpleNamespace(), query_params={})
+    handlers = {method: fn for path, fn, method in hub.routes(page) if path == "/environment/sensors"}
+    data = asyncio.run(handlers["GET"](request, {}))
+    assert [row["version"] for row in data["stations"]] == ["1.2", "2.0"]
+
+    form = {**binding, **binding["calibration"], "calibrated_at": binding["calibration"]["calibrated_at"][:10]}
+    result = asyncio.run(handlers["POST"](request, form))
+    assert len(result["bindings"]) == 1
+    assert obs.bindings("workshop") == [binding]
+    assert not audits
+    with pytest.raises(hub.Refused) as refused:
+        asyncio.run(handlers["POST"](request, {**form, "firmware": "9.9"}))
+    assert refused.value.status == 409
+    assert obs.bindings("workshop") == [binding]
+    result = asyncio.run(handlers["POST"](request, {**form, "location": "Second cabinet"}))
+    assert result["bindings"][-1]["revision"] == 2
+    assert len(audits) == 1
+
+
 def test_x0045_a_changed_firmware_is_a_typed_refusal(binding):
     with pytest.raises(telemetry_ingress.IngressConflict) as err:
         obs.normalize(binding, _sample(binding, firmware="1.3"), received=datetime.now(timezone.utc).timestamp())

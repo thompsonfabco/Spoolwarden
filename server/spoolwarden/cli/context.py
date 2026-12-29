@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
 
+import contextlib
 import copy
 import http.client
 import json
@@ -16,11 +17,13 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import apply, config, demo, envnames, hostlayout, modules, output, pairing, secret_input, steps
+from .. import acl, apply, config, datastore_mode, demo, envnames, hostlayout, inventory_api_clients, modules, moved_store, output, pairing, secret_input, steps
 from .. import status as status_rows
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman
@@ -69,6 +72,29 @@ def _sudo_command(fallback: str = "sudo spoolwarden <command>") -> str:
     return "sudo spoolwarden " + shlex.join(_invoked) if _invoked else fallback
 
 
+def _reads_files_only(cmd: str) -> bool:
+    """The alert list works for an ordinary user while the Hub's data is in files, never once it is in the database."""
+    from .. import datastore_mode
+    return cmd == "alerts" and datastore_mode.read_mode().mode in (datastore_mode.HOME, datastore_mode.LEGACY_SPLIT)
+
+
+def _hub_unreadable() -> bool:
+    """Is this a Hub whose settings this user may not read (an ordinary user, without sudo)?"""
+    if _no_systemd() or not hasattr(os, "geteuid") or os.geteuid() == 0:
+        return False
+    for name in ("config.xml", "config.json"):
+        path = config.paths().etc / name
+        try:
+            path.stat()
+        except PermissionError:
+            return True
+        except OSError:
+            continue
+        if not os.access(path, os.R_OK):
+            return True
+    return False
+
+
 def _require_root() -> bool:
     """False (with error and Fix line) when not root; checked before anything is saved."""
     if not _no_systemd() and hasattr(os, "geteuid") and os.geteuid() != 0:
@@ -81,7 +107,11 @@ def _restart_service() -> bool:
     if _no_systemd():
         return True
     try:
-        res = subprocess.run(["systemctl", "restart", "filament-kit"], check=False, timeout=Timeouts.SYSTEM_OP)
+        res = subprocess.run(["systemctl", "restart", "filament-kit"], check=False,
+                             timeout=hostlayout.UNIT_START_TIMEOUT_S)
+    except subprocess.TimeoutExpired:       # the setting is saved and systemd goes on with the restart
+        output.error(hostlayout.still_starting(hostlayout.HUB_UNIT))
+        return False
     except (OSError, subprocess.SubprocessError) as e:
         output.error(f"could not restart Spoolwarden: {e}")
         return False
@@ -135,14 +165,36 @@ def _reads_today() -> int:
     return reads_today(config.paths().state / "reads.json")
 
 
+class _BusyAnswer(tuple):
+    """`_api_answers`' (False, url) of a Hub that said its database is busy: equal to the plain pair."""
+
+    busy = True     # what `status` asks; the other caller takes it for no answer, as before
+
+
+def _says_busy(answer: urllib.error.HTTPError) -> bool:
+    """A 503 that is the Hub's own "busy, try again shortly"."""
+    from ..enterprise.store.errors import BUSY_REASONS
+
+    if answer.code != 503:
+        return False
+    try:
+        said = json.loads(answer.read(4096))
+        return said["error"] == "ent_db_unavailable" and said["reason"] in BUSY_REASONS
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return False
+
+
 def _api_answers(port: int) -> tuple[bool, str]:
     url = f"https://127.0.0.1:{port}/api/info"
-    ctx = ssl.create_default_context()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)     # loads no CA store: nothing is checked against one
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # local self-check of our own self-signed cert
     try:
         with urllib.request.urlopen(url, timeout=Timeouts.HTTP_SHORT, context=ctx) as r:
             return r.status == 200, url
+    except urllib.error.HTTPError as e:
+        with e:
+            return _BusyAnswer((False, url)) if _says_busy(e) else (False, url)
     except (OSError, ValueError, http.client.HTTPException):
         return False, url
 
@@ -167,7 +219,7 @@ def _web_health(port: int) -> tuple[bool, str]:
 def _server_api():
     """The running kit server's API, when it answers, else None."""
     try:
-        port = int(config.load().get("port", 8710))
+        port = int(config.load_bootstrap().get("port", 8710))
     except (OSError, ValueError, TypeError):
         return None
     if not _api_answers(port)[0]:
@@ -232,6 +284,16 @@ class _Hub:
         except (AttributeError, SlotError, KeyError, TypeError):
             return None
 
+    def reused(self, serial: str) -> list:
+        """The slots whose spool number another spool had before, as the Hub asks about them."""
+        if self.api is None:
+            return []
+        from ..web.slots import SlotError
+        try:
+            return self.api.get(f"/api/printers/{serial}")["status"].get("reused") or []
+        except (AttributeError, SlotError, KeyError, TypeError):
+            return []
+
     def rows(self) -> list[dict]:
         from ..setup_page import SetupPage
         return SetupPage._printer_rows(SimpleNamespace(families=_families(), printers=self, mapper=None))
@@ -292,8 +354,9 @@ def _page_call():
                 try:
                     return asyncio.run(fn(req, body or {}))
                 except Refused as e:
-                    raise SlotError(e.status, e.message, body={"error": e.code or "refused", "message": e.message}) from e
-        raise SlotError(404, f"unknown route: {method} {path}")
+                    code = e.extra.get("code") or "refused"
+                    raise SlotError(e.message, http=e.status, code=code, body={"error": code, "message": e.message}) from e
+        raise SlotError(f"unknown route: {method} {path}", http=404, code="not_found")
 
     return call
 
@@ -337,17 +400,49 @@ def _hub_audit(what: str) -> None:
     SetupPage.audit(SetupPage, SimpleNamespace(client=None), what)
 
 
+def _key_in_database() -> bool:
+    """True when the Anthropic key is in the database; else the file's guard, as before."""
+    if moved_store.in_database("S08"):
+        return True
+    datastore_mode.guard_store("S08", config.paths().etc / KEY_FILE)
+    return False
+
+
+def _key_db():
+    from ..enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
+def read_key() -> str:
+    """The stored Anthropic key, "" when there is none. In the database, `Unreachable` (an OSError) when it does not
+    answer."""
+    if _key_in_database():
+        with moved_store.reading() as tx:
+            return (_key_db().secret(tx, "S08") or "").strip()
+    try:
+        return (config.paths().etc / KEY_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def key_stored() -> bool:
+    """ENTERPRISE_PG: a key is stored. It is not opened. `Unreachable` when the database does not answer."""
+    with moved_store.reading() as tx:
+        return _key_db().has_secret(tx, "S08")
+
+
 def check_key(client_factory=None) -> tuple[bool, str]:
     """(ok, text) for the stored Anthropic key; never includes the key."""
     if demo.is_on():
         return False, demo.NOT_IN_DEMO
-    keyfile = config.paths().etc / KEY_FILE
     try:
-        key = keyfile.read_text(encoding="utf-8").strip()
+        key = read_key()
     except OSError:
-        key = ""
+        return False, "Anthropic key not read: the database does not answer"
+    except ValueError:      # stored, but it does not open (a wrong or missing master key)
+        return False, "Anthropic key not read: the stored key cannot be opened"
     if not key:
-        return False, f"Anthropic key missing ({keyfile})"
+        return False, f"Anthropic key missing ({config.paths().etc / KEY_FILE})"
     try:
         (client_factory or _default_client)(key).models.list()
         return True, "Anthropic key accepted"
@@ -359,6 +454,9 @@ def check_key(client_factory=None) -> tuple[bool, str]:
 def remove_key() -> bool:
     """Remove the stored Anthropic key (root); False when there was none."""
     dest = config.paths().etc / KEY_FILE
+    if _key_in_database():
+        with moved_store.write() as tx:
+            return _key_db().delete_secret(tx, "S08")
     try:
         dest.unlink()
         return True
@@ -368,6 +466,10 @@ def remove_key() -> bool:
 
 def write_key(key: str) -> Path:
     dest = config.paths().etc / KEY_FILE
+    if _key_in_database():
+        with moved_store.write() as tx:
+            _key_db().set_secret(tx, "S08", key.strip())
+        return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
     data = (key.strip() + "\n").encode("utf-8")
@@ -388,6 +490,7 @@ def write_key(key: str) -> Path:
                 except (LookupError, OSError):
                     pass
         config.grant_web_read(tmp)
+        datastore_mode.guard_store("S08", dest)
         os.replace(tmp, dest)
     except BaseException:
         if tmp.exists():
@@ -425,7 +528,7 @@ def write_passphrase(text: str) -> Path:
 
 
 def _remember_network_lkg() -> None:
-    if "enterprise" not in modules.enabled(config.load()):
+    if not datastore_mode.enterprise_auth_forced() and "enterprise" not in modules.enabled(config.load()):
         return
     from ..enterprise import policy
     try:
@@ -439,17 +542,75 @@ def _remember_network_lkg() -> None:
     policy.remember_network_policy(pol)
 
 
+def _plan_after_migration() -> tuple[dict, list]:
+    """The saved settings and `apply.plan` of them. In ENTERPRISE_PG both read the database, and a program newer than the
+    schema is refused until the update's migration ran: the mode alone says to run it first, whatever the settings in
+    the files say. A database that stays away raises."""
+    try:
+        cfg = config.load()
+        return cfg, apply.plan(cfg)
+    except moved_store.Unreachable:
+        if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+            raise
+    print("The database could not be read: it is started and brought up to this version first.")
+    with datastore_mode.keeping_handed_lock():    # the whole apply that follows takes the updater's lock again
+        apply.execute([apply.Action("datastore_record"), apply.Action("enterprise_db_prep"),
+                       apply.Action("enterprise_db", "on")])
+    cfg = config.load()
+    return cfg, apply.plan(cfg)
+
+
+@acl.persons_apply()
 def _run_apply(*, pairing: bool = True) -> int:
     """Plan, execute and finish for the saved config."""
+    from .. import datastore_mode
+    mine = datastore_mode.claim_switch_on()    # the page's mark: held by this run and ended however it ends
+    rc = 1
+    try:
+        rc = _apply_saved(pairing=pairing)
+    finally:
+        if mine:
+            datastore_mode.end_switch_on(rc == 0)
+    return rc
+
+
+def _apply_saved(*, pairing: bool) -> int:
     if not _require_root():
         return output.NEEDS_SUDO
-    cfg = config.load()
+    from .. import datastore_mode, enterprise_removal
+    unsettled = enterprise_removal.settle()    # first: nothing is planned over an unfinished Enterprise removal
+    if unsettled:
+        _err_line(unsettled)
+        return 1
+    from ..apply import packages
+    if packages.left_open(packages.mark_path()):    # before anything is read through a package that was cut in two
+        try:
+            packages.repair()
+        except apply.ApplyError as e:
+            _err_line(str(e))
+            return 1
+    from ..enterprise.store import trail_word
+    if trail_word.switch_on_asked():    # the word for a switch on that stopped, from the page or the command line
+        modules.save_enterprise(True)
     try:
-        actions = apply.plan(cfg)
-    except modules.ModuleError as e:
+        cfg, actions = _plan_after_migration()
+    except (modules.ModuleError, apply.ApplyError) as e:
         _err_line(str(e))
         return 1
+    except (moved_store.Unreachable, inventory_api_clients.ClientsError) as e:
+        _err_line(f"The setup could not be read from the database: {e}")
+        return 1
     on = modules.enabled(cfg)
+    if "enterprise" not in on:
+        state = datastore_mode.read_mode()
+        if modules.enterprise_disable_blocked(state):
+            if state.mode == datastore_mode.ENTERPRISE_PG:
+                output.note("Warning: Enterprise is off in the saved settings. PostgreSQL remains the active database. "
+                            "Use the uninstall flow to turn Enterprise off after the move to PostgreSQL.")
+            else:
+                output.note("Warning: Enterprise is off in the saved settings. Skipping database shutdown "
+                            f"({state.reason}). {state.action}")
+            actions = [a for a in actions if not (a.kind == "enterprise_db" and a.arg == "off")]
     print(f"Setup: {_SETUP_WORDS[modules.mode_of(on)]} ({_titles(n for n in modules.MODULES if n in on)}).")
     for a in actions:
         if a.kind == "install_file" and a.arg[0] == apply.DROPIN:
@@ -484,25 +645,54 @@ def _run_apply(*, pairing: bool = True) -> int:
             updates._write_state(previous=None, failed=None, **{updates.MIGRATED: update_migration.FROM_VERSION})
     except (OSError, ValueError, ImportError):
         pass
+    with contextlib.suppress(OSError, ValueError, ImportError):
+        from .. import updates
+
+        # the run that mended a half-written program, or an install by hand (get.sh) of the version whose update failed,
+        # ends what that one left recorded: `status` is clean. An updater's own install keeps its record (D-B1)
+        if "1" in (envnames.env_for_old("FK_REPAIR"), envnames.env_for_old("FK_HAND_INSTALL")) and updates.cut_short():
+            updates._write_state(failed=None, last_ok_at=time.time())
     return 0
 
 
-def _plan_error(cfg: dict) -> str | None:
+def _plan_error(cfg: dict, saved: dict | None = None) -> str | None:
     try:
+        modules.check_enterprise_disable(cfg, saved)
         apply.plan(cfg)
     except modules.ModuleError as e:
+        return str(e)
+    except (moved_store.Unreachable, inventory_api_clients.ClientsError) as e:
+        return (f"The setup could not be read from the database: {e}. After an update, run "
+                "`sudo spoolwarden modules apply` first.")
+    return None
+
+
+def _key_error(cfg: dict, before: dict) -> str | None:
+    """Why switching Enterprise on is refused for want of the master key, asked before the switch is saved."""
+    if "enterprise" not in modules.enabled(cfg) - modules.enabled(before):
+        return None
+    try:
+        apply.require_key_before_change()
+    except apply.ApplyError as e:
         return str(e)
     return None
 
 
-def _save_and_apply(cfg: dict, notes=()) -> int:
-    err = _plan_error(cfg)
+def _save_and_apply(cfg: dict, notes=(), *, before: dict) -> int:
+    """`before` is `cfg` as it was read: only what differs is saved, over the settings as they are now."""
+    err = _key_error(cfg, before)
     if err:
         _err_line(f"{err}\nNothing was changed.")
         return 1
-    for note in notes:
-        print(note)
-    config.save(cfg)
+    with config.editing():
+        cfg = config.with_changes(config.load(), before, cfg)
+        err = _plan_error(cfg)
+        if err:
+            _err_line(f"{err}\nNothing was changed.")
+            return 1
+        for note in notes:
+            print(note)
+        config.save(cfg)
     return _run_apply(pairing=False)
 
 

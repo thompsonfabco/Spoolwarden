@@ -280,6 +280,10 @@ class _InMemoryHarness:
         # the real cap-refusal type and translation: pending.create maps a database cap refusal through them
         errors_mod.ConstraintViolation = real_store_errors.ConstraintViolation  # type: ignore[attr-defined]
         errors_mod.translate_db_error = real_store_errors.translate_db_error  # type: ignore[attr-defined]
+        # the real lost-transaction type and busy reading: a sign-in step catches the one and answers with the other
+        errors_mod.TransactionConflict = real_store_errors.TransactionConflict  # type: ignore[attr-defined]
+        errors_mod.busy_reason = real_store_errors.busy_reason  # type: ignore[attr-defined]
+        errors_mod.rights_refused = real_store_errors.rights_refused  # type: ignore[attr-defined]
 
         users_repo = pytypes.ModuleType("spoolwarden.enterprise.store.repos.users")
         users_repo.get_by_id = lambda _tx, uid: harness.users.get(uid)  # type: ignore[attr-defined]
@@ -442,6 +446,7 @@ class _InMemoryHarness:
         lockout_repo.attempt_refund = _attempt_refund  # type: ignore[attr-defined]
         lockout_repo.marker_set = lambda _tx, k, until: harness.markers.__setitem__(k, until)  # type: ignore[attr-defined]
         lockout_repo.marker_live = lambda _tx, k: harness.markers.get(k)  # type: ignore[attr-defined]
+        lockout_repo.db_now = lambda _tx: datetime.now(timezone.utc)  # type: ignore[attr-defined]
         lockout_repo.marker_delete_prefix = _marker_delete_prefix  # type: ignore[attr-defined]
         lockout_repo.signin_admin_delay_clear = (  # type: ignore[attr-defined]
             lambda _tx, uid, address: _marker_delete_prefix(_tx, f"adm_delay:{uid}:{address}|"))
@@ -644,6 +649,19 @@ def test_registry_lifecycle(isolated_registry):
     isolated_registry.unregister("dummy_first")
     with pytest.raises(KeyError):
         isolated_registry.get("dummy_first")
+
+
+def test_a_second_provider_under_a_registered_id_is_refused_and_the_first_stays(isolated_registry):
+    first, second = (_DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}),
+                                    credential_type="dummy_first_cred") for _ in range(2))
+    isolated_registry.register(first)
+    isolated_registry.register(first)          # the same provider again changes nothing
+    with pytest.raises(ValueError, match="dummy_first"):
+        isolated_registry.register(second)
+    assert isolated_registry.all_providers() == (first,) and isolated_registry.get("dummy_first") is first
+    isolated_registry.unregister("dummy_first")
+    isolated_registry.register(second)         # the id is free again
+    assert isolated_registry.get("dummy_first") is second
 
 
 def test_helper_client_transport_events_and_refusal_mapping(monkeypatch: pytest.MonkeyPatch):

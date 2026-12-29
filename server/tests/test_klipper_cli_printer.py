@@ -185,12 +185,16 @@ def test_a_slot_label_with_a_slash_cannot_reach_another_route():
 
 # ---------- usage ----------
 
-ENTRIES = {"entries": [
+ENTRIES = {"entries": [  # the usage entries the fake Hub returns for the printer, newest first
     {"id": "u1", "at": "2026-11-17T14:05:09+01:00", "job": "Benchy", "grams": 12.4, "spool_id": 12, "slot": "A1",
      "observe": False, "undone": False,
      "spool": {"id": 12, "vendor": "Acme", "name": "PLA Red", "material": "PLA", "color_hex": "cc0000", "state": "opened"}},
     {"id": "u2", "at": "2026-11-16T09:00:00+01:00", "job": "Clip", "grams": 3, "spool_id": None, "slot": "A2",
-     "observe": True, "undone": True, "spool": None}]}
+     "observe": True, "undone": True, "spool": None},
+    {"id": "u3", "at": "2026-11-15T09:00:00+01:00", "job": "Clip", "grams": None, "spool_id": None, "slot": None,
+     "observe": False, "undone": False, "error": "printer_unreachable", "why": "print_repeated", "spool": None},
+    {"id": "u4", "at": "2026-11-14T09:00:00+01:00", "job": "Clip", "grams": 3, "spool_id": 12, "slot": "A2",
+     "observe": False, "undone": False, "error": "deduction_uncertain", "why": "print_repeated", "attempt": 0, "spool": None}]}
 
 
 def test_usage_table(capsys):
@@ -199,6 +203,15 @@ def test_usage_table(capsys):
     out = capsys.readouterr().out
     assert "2026-11-17 14:05" in out and "Benchy" in out and "12.4 g" in out and "12 Acme PLA Red" in out
     assert "no spool" in out and "undone, seen only" in out
+    assert "printer_unreachable, in no total" in out
+    assert out.count("in no total") == 1   # the entry of 2026-11-14 waits for the owner's answer
+
+
+def test_usage_says_a_reused_number_in_the_pages_words(capsys):
+    entry = {**ENTRIES["entries"][0], "error": "number_reused"}
+    assert klipper_cli.cmd_printer_usage(FakeApi({"GET /api/printers/S1/usage": {"entries": [entry]}}), P) == 0
+    out = " ".join(capsys.readouterr().out.split())      # a narrow table wraps the note
+    assert "number_reused" not in out and "not taken off a spool: another spool had" in out
 
 
 def test_usage_days_and_json(capsys):
@@ -312,3 +325,22 @@ def test_texts_already_in_the_catalogue_have_not_drifted():
 def test_every_cli_text_is_in_the_catalogue():
     catalogue = json.loads(EN.read_text(encoding="utf-8"))
     assert [k for k in spools_cli.catalogue_texts() if k not in catalogue] == []
+
+
+# ---------- detect: the Hub's own address ----------
+
+def test_detect_knows_the_hubs_own_address(monkeypatch):
+    # the built-in inventory: the Hub writes to one port, Moonraker reports to the printer listener on another
+    from types import SimpleNamespace
+
+    from spoolwarden.inventory_backends import NATIVE_URL
+
+    cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL,
+           "native_moonraker": {"bind": "192.168.1.180", "printers": ["192.168.1.182"]}}
+    monkeypatch.setattr(klipper_cli.config, "load", lambda: cfg)
+    monkeypatch.setattr(klipper_cli.moonraker_takeover, "for_config", lambda c: object())
+    monkeypatch.setattr(klipper_cli.kusage.pairing, "_candidate_ips", lambda: ["192.168.1.180"])
+    client = SimpleNamespace(server_config=lambda: {"spoolman": {"server": "http://192.168.1.180:7912"}})
+    monkeypatch.setattr(klipper_cli.kusage, "spoolman_connected", lambda c: True)
+    got = klipper_cli._spoolman(client, None, "192.168.1.182")
+    assert (got["match"], got["warning"]) == ("same", None)

@@ -488,7 +488,7 @@ def test_login_without_passphrase_file(store, tmp_path):
         r, _ = _sign_in(c, cid, _pkce()[1])
         assert r.status_code == 503
         command = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text("utf-8"))["command_name"]
-        assert f"Settings &gt; Web passphrase, or run `sudo {command} web passphrase` on the Hub." in r.text
+        assert f"Settings &gt; Security, Web passphrase, or run `sudo {command} web passphrase` on the Hub." in r.text
     assert lock.fails == []  # a server problem is not a wrong guess
 
 
@@ -556,7 +556,8 @@ def test_store_creates_parent_and_writes_0600_atomically(store, monkeypatch):
     real_open = os.open
 
     def spy(path, flags, mode=0o777, *a, **kw):
-        opened.append((str(path), mode))
+        if flags & os.O_CREAT:
+            opened.append((str(path), mode))
         return real_open(path, flags, mode, *a, **kw)
 
     monkeypatch.setattr(os, "open", spy)
@@ -634,6 +635,7 @@ def test_store_moves_an_old_json_file_once_as_0600_and_leaves_it(tmp_path):
     shutil.copy(DATA / "ops_oauth.json", path)
     before = path.read_bytes()
     st = auth.Store(path)
+    _ = st.d  # The first access migrates the old JSON file into the XML store.
     xp = statexml.xml_path(path)
     assert xp.exists() and path.read_bytes() == before
     if os.name != "nt":

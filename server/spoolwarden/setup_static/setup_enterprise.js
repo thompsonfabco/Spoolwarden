@@ -2,7 +2,8 @@
 import { h, api, S, say, working, needCode, theCode, lockNote, boxFor } from "./setup_core.js";
 import { later, readRegion } from "./setup_regions.js";
 import { asking, entryField } from "./setup_form_kit.js";
-import { entFmtTime, entStepUpDialog, enterpriseSignInCard, buildPasskeysSection } from "./setup_enterprise_auth.js";
+import { loadTrust } from "./setup_trust.js";
+import { entAuthErrorText, entFmtTime, entStepUpDialog, enterpriseSignInCard, buildPasskeysSection } from "./setup_enterprise_auth.js";
 import { entUsersPanel } from "./setup_enterprise_users.js";
 import { entSsoPanel, entCertsPanel, entActivityPanel } from "./setup_enterprise_sso.js";
 
@@ -49,6 +50,7 @@ function entDatabaseCard(db) {
   if (!db.connected) banners.push(h("div", { class: "banner banner--bad banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_unavailable_banner") })));
   if (db.break_glass) banners.push(h("div", { class: "banner banner--warn banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_check_break_glass") })));
   if (db.restore_incomplete) banners.push(h("div", { class: "banner banner--bad banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_check_restore_incomplete", { step: String(db.restore_incomplete) }) })));
+  if (Array.isArray(db.roles_missing) && db.roles_missing.length) banners.push(h("div", { class: "banner banner--info banner--inline", role: "status" }, h("p", { class: "banner__text", textContent: SW.t("ent_db_check_roles_missing") })));
   return h("section", { class: "card" },
     h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_db_panel_title")), SW.status(db.connected ? "ok" : "bad", { small: true, text: modeLabel })),
     ...banners, h("p", { class: "muted", textContent: statusLine }),
@@ -56,7 +58,7 @@ function entDatabaseCard(db) {
       kvRow("ent_db_panel_last_drill", drillVal), kvRow("ent_db_panel_spool", String(db.spool_backlog ?? 0))));
 }
 
-function buildMfaSection(mfaBox) {
+function buildMfaSection(mfaBox, enrolled = null) {     // `enrolled`: set on the set-up-first card, told of the confirm
   const mfaPreview = h("div", { class: "ent__form" });
   let qrBlobUrl = null;
   const clearQrUrl = () => { if (qrBlobUrl) { URL.revokeObjectURL(qrBlobUrl); qrBlobUrl = null; } };
@@ -95,11 +97,12 @@ function buildMfaSection(mfaBox) {
           const confCodes = Array.isArray(conf && conf.recovery_codes) && conf.recovery_codes.length ? conf.recovery_codes : codes;     // the confirm reply has none by design: keep the ones the enrol step gave, shown once
           mfaPreview.replaceChildren(...(confCodes.length ? [h("div", {}, h("p", { class: "muted", textContent: SW.t("ent_mfa_recovery_label") }), h("ul", { class: "ent__recovery-list" }, confCodes.map((c) => h("li", { class: "ent__recovery-item", textContent: c }))))] : []));
           say(mfaBox, SW.t("ent_mfa_confirmed"), true);
-        } catch (err) { say(mfaBox, err.message, false); } finally { SW.idle(confirmBtn); }
+          if (enrolled) enrolled();
+        } catch (err) { say(mfaBox, entAuthErrorText(err), false); } finally { SW.idle(confirmBtn); }
       } });
       mfaPreview.replaceChildren(h("div", { class: "ent__qr-wrap" }, ...qrKids, secretBox), codesEl, totpCode, h("div", { class: "ent__actions" }, confirmBtn));
       say(mfaBox, SW.t("ent_mfa_enrolled_hint"), true);
-    } catch (err) { say(mfaBox, err.message, false); } finally { SW.idle(enrollBtn); }
+    } catch (err) { say(mfaBox, entAuthErrorText(err), false); } finally { SW.idle(enrollBtn); }
   } });
   const disableMfaBtn = SW.btn(SW.t("ent_mfa_disable_btn"), { cls: "danger", run: async () => {
     const codeField = SW.field({ label: SW.t("ent_mfa_confirm_code"), name: "mfa_disable_code", mono: true, optional: true });
@@ -114,10 +117,10 @@ function buildMfaSection(mfaBox) {
     if (outRes) { clearQrUrl(); mfaPreview.replaceChildren(); say(mfaBox, SW.t("ent_mfa_disabled"), true); }
   } });
   return h("section", { class: "card" }, h("h2", {}, SW.t("ent_my_mfa_title")),
-    ssoAccount ? h("p", { class: "muted", textContent: SW.t("ent_mfa_idp_handled") }) : h("div", { class: "ent__actions" }, enrollBtn, disableMfaBtn), mfaPreview, mfaBox);
+    ssoAccount ? h("p", { class: "muted", textContent: SW.t("ent_mfa_idp_handled") }) : h("div", { class: "ent__actions" }, enrollBtn, enrolled ? null : disableMfaBtn), mfaPreview, mfaBox);
 }
 
-function buildPwSection(pwBox) {
+function buildPwSection(pwBox, changed = null) {     // `changed`: set on the change-first card, told of the change
   const curPw = SW.field({ label: SW.t("ent_pw_current"), name: "current_password", type: "secret" });
   const newPw = SW.field({ label: SW.t("ent_pw_new"), name: "new_password", type: "secret" });
   const confPw = SW.field({ label: SW.t("ent_pw_confirm"), name: "confirm_password", type: "secret" });
@@ -129,6 +132,7 @@ function buildPwSection(pwBox) {
       await api("auth/change-password", { current_password: curPw._control.value, new_password: newPw._control.value });
       curPw._control.value = newPw._control.value = confPw._control.value = "";
       say(pwBox, SW.t("ent_pw_changed"), true);
+      if (changed) changed();
     } catch (err) { say(pwBox, err.message, false); } finally { SW.idle(changePwBtn); }
   } });
   return h("section", { class: "card" }, h("h2", {}, SW.t("ent_my_pw_title")), h("div", { class: "ent__form" }, curPw, newPw, confPw), h("div", { class: "ent__actions" }, changePwBtn), pwBox);
@@ -220,6 +224,7 @@ function entOverviewPanel(data, out) {
     const body = { toggles: collectToggles(), policy: collectPolicy(), code: theCode() };
     try {
       const r = await api("enterprise/toggles", versioned(body));
+      loadTrust();                    // sign-in decides the trusted-computers switch, which the Devices card shows
       if (!(await saved(r, targetBox))) say(targetBox, SW.t(okKey), true);
     } catch (e) {
       if (e && e.locked) { SW.result(targetBox, null); throw e; }
@@ -255,11 +260,46 @@ function entOverviewPanel(data, out) {
   out.replaceChildren(
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_overview_title")), h("p", { class: "muted" }, SW.t("ent_overview_desc")), data.counts_locked ? lockNote("lock_hidden_note") : null),
     entDatabaseCard(data.database),
-    h("section", { class: "card" }, h("h2", {}, SW.t("ent_toggles_title")), h("div", { class: "ent__toggles" }, ...toggleEls), h("div", { class: "ent__actions" }, saveBtn), box),
+    h("section", { class: "card" }, h("h2", {}, SW.t("ent_toggles_title")), h("div", { class: "ent__toggles" }, ...toggleEls), h("p", {}, h("a", { href: "#settings/security", textContent: SW.t("ent_security_open") })), h("div", { class: "ent__actions" }, saveBtn), box),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_policy_title")), h("div", { class: "ent__form" }, clientAbsS, maxSessions, historyCount, checkCommon, maxAgeDays, ipRateMax, ipRateWin, legacyRole), h("div", { class: "ent__actions" }, savePolBtn, revokeAllBtn), polBox),
     h("section", { class: "card" }, h("h2", {}, SW.t("ent_passkey_pol_title")), h("div", { class: "ent__form" }, waRpId, waRpName, waOrigins, waUv, waAttachment, waAllowSynced, waAllowPasswordless, waDeviceBoundRoles), h("div", { class: "ent__actions" }, saveWaBtn), waBox),
     h("div", { class: "ent__grid" }, buildMfaSection(mfaBox), buildPwSection(pwBox)),
     buildPasskeysSection(passkeyBox));
+}
+
+// The account whose password change is due: the server refuses it every other read, so the page shows this alone.
+export const mustChangePassword = () => !!(S && S.enterprise_user && S.enterprise_user.must_change_password);
+let passwordCard = null;  // the card of one sign-in, kept: a redraw must not empty what was typed
+
+export function enterprisePasswordCard() {
+  const key = S.enterprise_user.session_id;
+  if (passwordCard && passwordCard.key === key) return passwordCard.el;
+  const next = h("div", { class: "ent__actions" });
+  const changed = () => next.replaceChildren(SW.btn(SW.t("auto_continue"), { cls: "btn--primary", run: () => location.reload() }));
+  const el = h("div", { class: "ent" }, h("p", { class: "muted" }, SW.t("ent_password_first")),
+    buildPwSection(h("div"), changed), next);
+  passwordCard = { key, el };
+  return el;
+}
+
+// The account that has to set up a factor first: the server refuses it every other read, so the page shows this alone.
+export const mustEnrol = () => {
+  const me = S && S.enterprise_user;
+  return !!(me && !me.must_change_password && (me.mfa_enroll_required
+    || (me.restrictions || []).some((r) => r === "enrol_factor" || r === "enrol_phr")));
+};
+let enrolCard = null;     // the card of one sign-in, kept: a redraw must not take away its QR code and recovery codes
+
+export function enterpriseEnrolCard() {
+  const me = S.enterprise_user, key = [me.session_id, ...(me.restrictions || [])].join();
+  if (enrolCard && enrolCard.key === key) return enrolCard.el;
+  const phr = (me.restrictions || []).includes("enrol_phr");     // then only a passkey will do
+  const next = h("div", { class: "ent__actions" });
+  const enrolled = () => next.replaceChildren(SW.btn(SW.t("auto_continue"), { cls: "btn--primary", run: () => location.reload() }));
+  const el = h("div", { class: "ent" }, h("p", { class: "muted" }, SW.t(phr ? "ent_passkey_phr_enroll_required" : "ent_enrol_first")),
+    phr ? null : buildMfaSection(h("div"), enrolled), buildPasskeysSection(h("div"), enrolled), next);
+  enrolCard = { key, el };
+  return el;
 }
 
 export function enterpriseTab() {
@@ -301,7 +341,7 @@ export function enterpriseTab() {
     return runRead(async () => {
       const act = await api(path);
       const siem = await api("enterprise/siem").catch((e) => { if (e && (e.locked || e.status === 503)) throw e; return {}; });
-      return { ...act, siem: act.siem || siem.siem || siem };
+      return { ...act, siem: act.siem || siem.siem || siem, siem_version: siem.policy_version };
     }, (d) => entActivityPanel(d, body, loadSubTab, entActFilters));
   };
   const onLock = () => {

@@ -1,12 +1,15 @@
 """PostgreSQL event store repository (`audit.event`, `audit.chain_head`, `audit.condition`, `audit.kind`)."""
 from __future__ import annotations
 
+import atexit
 import logging
 import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -26,9 +29,8 @@ _BAD_CHARS = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U0001000
 
 _HIGH_LOCK = threading.Lock()
 _HIGH_LAST_WRITE_MONO: float = 0.0
-_HIGH_LAST_ID: int = 0
-_HIGH_LAST_CHAIN_ID: int = 0
-_HIGH_LAST_HASH_HEX: str = _ZERO_HASH_HEX
+_HIGH_PENDING: tuple | None = None              # the newest note the throttle held back, as `_write_high_note` takes it
+_HIGH_TIMER: threading.Timer | None = None      # writes the held back note when the interval ends
 
 
 def _require_utc(dt: datetime, name: str = "at") -> datetime:
@@ -62,12 +64,29 @@ def _to_utc_dt(value: Any) -> datetime:
 
 def reset_high_note_throttle() -> None:
     """Reset the in-process db-high.xml throttle state (used by tests)."""
-    global _HIGH_LAST_WRITE_MONO, _HIGH_LAST_ID, _HIGH_LAST_CHAIN_ID, _HIGH_LAST_HASH_HEX
+    global _HIGH_LAST_WRITE_MONO, _HIGH_PENDING, _HIGH_TIMER
     with _HIGH_LOCK:
         _HIGH_LAST_WRITE_MONO = 0.0
-        _HIGH_LAST_ID = 0
-        _HIGH_LAST_CHAIN_ID = 0
-        _HIGH_LAST_HASH_HEX = _ZERO_HASH_HEX
+        if _HIGH_TIMER is not None:
+            _HIGH_TIMER.cancel()
+        _HIGH_PENDING = _HIGH_TIMER = None
+
+
+def flush_db_high_note() -> None:
+    """Write the note the throttle held back, if any: when the interval ends and when the process does."""
+    global _HIGH_PENDING, _HIGH_TIMER
+    with _HIGH_LOCK:
+        pending, _HIGH_PENDING = _HIGH_PENDING, None
+        if _HIGH_TIMER is not None:
+            _HIGH_TIMER.cancel()
+            _HIGH_TIMER = None
+    if pending is not None and pending[0].is_dir():
+        folder, last_id, chain_id, chain_hash_hex, read_chain = pending
+        write_db_high_note(last_id, chain_id=chain_id, chain_hash_hex=chain_hash_hex, force=True,
+                           read_chain=read_chain, folder=folder)
+
+
+atexit.register(flush_db_high_note)
 
 
 def write_db_high_note(
@@ -76,13 +95,16 @@ def write_db_high_note(
     chain_id: int | None = None,
     chain_hash_hex: str | None = None,
     force: bool = False,
+    read_chain: Callable[[], tuple[int, str] | None] | None = None,
+    folder: Path | None = None,
 ) -> bool:
-    """Write `events/db-high.xml` atomically at most once every 10 s (unless `force=True`).
+    """Write `events/db-high.xml` atomically at most once every 10 s (unless `force=True`). A note held back is written
+    when the interval ends (`flush_db_high_note`), so that an unreachable switch off finds it as far as it is known.
 
     Never raises: a confined process (such as the root setup helper under ProtectSystem=strict)
     may not write to `/var/lib/filament-kit/events/`.
     """
-    global _HIGH_LAST_WRITE_MONO, _HIGH_LAST_ID, _HIGH_LAST_CHAIN_ID, _HIGH_LAST_HASH_HEX
+    global _HIGH_LAST_WRITE_MONO, _HIGH_PENDING, _HIGH_TIMER
     now = time.monotonic()
     with _HIGH_LOCK:
         if (
@@ -90,38 +112,40 @@ def write_db_high_note(
             and _HIGH_LAST_WRITE_MONO > 0.0
             and (now - _HIGH_LAST_WRITE_MONO) < _HIGH_NOTE_INTERVAL_S
         ):
+            try:
+                from .... import events as events_mod
+
+                _HIGH_PENDING = (events_mod.EventStore().root, last_id, chain_id, chain_hash_hex, read_chain)
+                if _HIGH_TIMER is None:
+                    _HIGH_TIMER = threading.Timer(_HIGH_LAST_WRITE_MONO + _HIGH_NOTE_INTERVAL_S - now,
+                                                  flush_db_high_note)
+                    _HIGH_TIMER.daemon = True
+                    _HIGH_TIMER.start()
+            except Exception:  # noqa: BLE001 - best-effort, like the note itself
+                log.debug("events/%s not held back", DB_HIGH_NOTE, exc_info=True)
             return False
-        new_id = max(int(last_id), _HIGH_LAST_ID)
-        new_chain_id = _HIGH_LAST_CHAIN_ID
-        new_hash = _HIGH_LAST_HASH_HEX
-        if chain_id is not None and int(chain_id) >= new_chain_id and chain_hash_hex:
-            new_chain_id = int(chain_id)
-            new_hash = str(chain_hash_hex)
         _HIGH_LAST_WRITE_MONO = now
-        _HIGH_LAST_ID = new_id
-        _HIGH_LAST_CHAIN_ID = new_chain_id
-        _HIGH_LAST_HASH_HEX = new_hash
+        _HIGH_PENDING = None
+
+    # Resolve the optional anchor only for a publication, outside the throttle lock.
+    if read_chain is not None:
+        try:
+            anchor = read_chain()
+            if anchor is not None:
+                chain_id, chain_hash_hex = anchor
+        except Exception:
+            log.debug("Committed chain unavailable for the high-water note", exc_info=True)
 
     try:
         from .... import events as events_mod
 
-        file_store = events_mod.EventStore()
-        existing = file_store.read_note(DB_HIGH_NOTE)
-        if existing is not None:
-            try:
-                ex_id = int(existing.get("id", "0"))
-                if ex_id > new_id:
-                    new_id = ex_id
-            except ValueError:
-                pass
-            if new_hash == _ZERO_HASH_HEX:
-                ex_hash = existing.get("hash", "")
-                if len(ex_hash) == 64:
-                    new_hash = ex_hash
-                    try:
-                        new_chain_id = int(existing.get("chain-id", existing.get("id", "0")))
-                    except ValueError:
-                        pass
+        file_store = events_mod.EventStore(folder)
+        # Only the store can compare with the latest on-disk note under its writer lock.
+        new_id = int(last_id)
+        new_chain_id, new_hash = 0, _ZERO_HASH_HEX
+        if (chain_id is not None and 0 < chain_id <= new_id and chain_hash_hex
+                and chain_hash_hex != _ZERO_HASH_HEX and re.fullmatch(r"[0-9a-f]{64}", chain_hash_hex)):
+            new_chain_id, new_hash = chain_id, chain_hash_hex
         el = ET.Element(
             "db-high",
             {
@@ -332,15 +356,7 @@ def append_via_api(
         return None
     event_id = int(row[0])
 
-    chain_id: int | None = None
-    chain_hash_hex: str | None = None
-    if _has_direct_select(tx, "audit.chain_head"):
-        tx.cur.execute("SELECT chain_id, chain_hash FROM audit.chain_head LIMIT 1")
-        hrow = tx.cur.fetchone()
-        if hrow is not None:
-            chain_id = int(hrow[0])
-            chain_hash_hex = bytes(hrow[1]).hex()
-    write_db_high_note(event_id, chain_id=chain_id, chain_hash_hex=chain_hash_hex)
+    tx._high_note = event_id
     return event_id
 
 
@@ -445,6 +461,25 @@ def oldest_id(tx: Tx) -> int:
     tx.cur.execute(stmt)
     row = tx.cur.fetchone()
     return int(row[0]) if row and row[0] is not None else 0
+
+
+def ids_between(tx: Tx, first: int, last: int) -> set[int]:
+    """The ids of the events in the table from `first` to `last`."""
+    tx.cur.execute("SELECT id FROM audit.event WHERE id BETWEEN %s AND %s", (first, last))
+    return {row[0] for row in tx.cur.fetchall()}
+
+
+def waiting_payloads(tx: Tx, run_id: Any) -> list[str]:
+    """The payloads of an import run's events that wait to enter the event table."""
+    tx.cur.execute("SELECT payload FROM sw_meta.import_pending WHERE run_id = %s AND target_table = 'audit.event'",
+                   (run_id,))
+    return [payload for (payload,) in tx.cur.fetchall()]
+
+
+def chain_named_by_head(connection: Any) -> tuple[int, str] | None:
+    """(chain id, last hash as hex) of the event chain, on an import's own connection; None with no chain head."""
+    row = connection.execute("SELECT chain_id, chain_hash FROM audit.chain_head").fetchone()
+    return None if row is None else (int(row[0]), bytes(row[1]).hex())
 
 
 def chain_head(tx: Tx) -> ChainHeadRecord:

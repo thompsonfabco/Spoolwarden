@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 
-from .. import tags
+from .. import spool_reuse, tags
 from ..spoolman import Spoolman, SpoolmanError
 from .provider import InventoryProvider, inventory_provider
 from .spoolman_client import (
@@ -142,14 +143,18 @@ class ViewContext:
 
 
 def view_context() -> ViewContext:
-    from .. import alerts
+    from .. import alerts, moved_store
     from ..bridge import registry, status
     rows = []
-    for pid, p in registry.load().items():
-        name = registry.display_name(p)
-        rows.append((f"{name} {status.DASH} " + ("" if p.family == "klipper" else "AMS "), pid, name, p.family))
+    # The web unit never has the printer registry: the files are root and Hub only, and `sw_web_r` has no right on
+    # the schema (a row holds the printer's address, its id is the serial). Its spools name no printer.
+    with moved_store.shared():
+        low = alerts.load()["running_low_g"]    # first: it reads under its own lock, before anything is held here
+        for pid, p in ({} if moved_store.web_unit() else registry.load()).items():
+            name = registry.display_name(p)
+            rows.append((f"{name} {status.DASH} " + ("" if p.family == "klipper" else "AMS "), pid, name, p.family))
     rows.sort(key=lambda r: -len(r[0]))
-    return ViewContext(alerts.load()["running_low_g"], rows)
+    return ViewContext(low, rows)
 
 
 def spool_view(s: dict, ctx: ViewContext | None = None) -> dict:
@@ -180,27 +185,43 @@ def spool_view(s: dict, ctx: ViewContext | None = None) -> dict:
 def with_spools(entries: list[dict], sm: Spoolman | InventoryProvider) -> list[dict]:
     """Each usage entry with `spool`: the spool it was taken from (id, brand, name, material, colour, state), or None
     when it names none or Spoolman no longer has it (a spool id can be reused: `spool_id` stays the entry's own record).
-    A Spoolman that cannot be read leaves `spool` None, so the log still lists."""
+    An inventory that cannot be read leaves `spool` None, so the log still lists. So does an entry taken off an earlier
+    spool of the same number. Give it entries read with their evidence (`spool_registered` tells the spool); the answer
+    has none of it."""
+    from ..bridge.usage import EVIDENCE
     found: dict = {}
+    spools: dict = {}       # id -> the spool as read, to tell an entry of an earlier spool
     down = False
     ctx = view_context()
     for sid in {e.get("spool_id") for e in entries if _is_int(e.get("spool_id"))}:
         try:
-            found[sid] = None if down else spool_view(inventory_provider(sm).get_spool(sid), ctx)
+            spools[sid] = None if down else inventory_provider(sm).get_spool(sid)
+            found[sid] = None if down else spool_view(spools[sid], ctx)
         except SpoolmanError as e:
             if e.status != 404:
                 log.warning("usage: cannot name spool %s: %s", sid, e)
                 down = True
             found[sid] = None
     keys = ("id", "vendor", "name", "material", "color_hex", "state")
-    return [{**e, "spool": {k: found[e["spool_id"]][k] for k in keys} if found.get(e.get("spool_id")) else None}
+    return [{**{k: v for k, v in e.items() if k not in EVIDENCE}, "spool": {k: found[e["spool_id"]][k] for k in keys}
+             if found.get(e.get("spool_id")) and not spool_reuse.other_spool(e, spools[e["spool_id"]]) else None}
             for e in entries]
+
+
+def spool_number(q: str) -> int | None:
+    """The spool number a search is, when all of it is one ("10" or "#10"), else None. Such a search also finds that
+    spool when it is emptied; no list and no other search shows an emptied spool."""
+    m = re.fullmatch(r"#?([0-9]{1,18})", q.strip())
+    return int(m[1]) if m else None
 
 
 def find(sm: Spoolman | InventoryProvider, q: str, sealed_only: bool) -> list[dict]:
     words = q.lower().split()
+    named = spool_number(q)  # the one archived spool this search may show
     out = []
-    for s in inventory_provider(sm).list_spools():
+    for s in inventory_provider(sm).list_spools(archived=named is not None):
+        if s.get("archived") and s.get("id") != named:
+            continue
         if sealed_only and SEALED_COMMENT not in (s.get("comment") or ""):
             continue
         f = s.get("filament") or {}

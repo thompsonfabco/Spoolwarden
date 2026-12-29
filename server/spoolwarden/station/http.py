@@ -62,7 +62,7 @@ def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, s
 
     Every request is guarded by the caller's address and cookie (guard.py): an address on `allow` (the Hub) asks
     everything, as before, and `POST /ticket` with its proof; another home address gets the page's own files and `POST
-    /session` and, with the station's session (page.py), `/state`, `/settings` and `/photo`; the rest is 403
+    /session` and, with the station's session (page.py), `/state`, `/settings`, `/photo`, `/flow` and the fixed speaker test; the rest is 403
     `{error, message}`. `access` is the page.Access (proofs, tickets, sessions), `store` the settings.Store (with none the
     settings routes are not there) and `wrong_tickets` the guard.WrongTickets table of `POST /session`."""
     from .. import __version__
@@ -129,6 +129,9 @@ def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, s
             if path == "/ota/status":
                 return self._send(200, ota.status())
             if path == "/state":
+                if query == "voice=1":
+                    from . import speech
+                    return self._send(200, speech.voice_status())
                 sc = s["scale"]
                 air = s["air"] if s["air"] and time.time() - s["air_at"] < 60 else None  # panel gone: no stale reading
                 last = ({"grams": s["held"], "age_seconds": age(s["held_at"]), "held": True} if held else
@@ -267,17 +270,26 @@ def make_handler(state_view: Callable[[], dict], allow: set[str], access=None, s
                     return
                 code, reply_body = ota.trigger_update(data.get("version")) if path == "/ota/update" else ota.trigger_restart()
                 return self._send(code, reply_body)
-            if path in ("/voice", "/voice/test"):    # the Hub's call (with proof)
-                if not (caller == guard.LISTED and proof is not None and access.proof_ok("voice", proof, raw)):
+            if path in ("/voice", "/voice/test"):
+                hub = caller == guard.LISTED and proof is not None and access.proof_ok("voice", proof, raw)
+                # The station page can play only the fixed phrase with the current settings.
+                browser = (path == "/voice/test" and proof is None and raw and self._session()
+                           and self.headers.get("Origin") and self._same_origin()
+                           and (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/json")
+                if not (hub or browser):
                     return self._error(403, "forbidden")
                 data = self._json(raw)
                 if data is None:
                     return
+                if browser and data:
+                    return self._error(403, "forbidden")
                 from . import speech
                 try:
                     speech.set_voice(data) if path == "/voice" else speech.test_voice(data)
                 except speech.VoiceRefused as e:
                     return self._error(e.status, e.code, e.message)
+                if path == "/voice" and ("tts" in data or "voice" in data):
+                    return self._send(200, speech.voice_status())
                 return self._send(200, {})
             if path == "/flow":
                 hub = caller == guard.LISTED and proof is not None and access.proof_ok("flow", proof, raw)

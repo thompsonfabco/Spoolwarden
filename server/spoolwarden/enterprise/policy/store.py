@@ -140,10 +140,11 @@ def load_policy(*, tx: Any = None, apply_break_glass: bool = True, allow_empty: 
             with store.get("helper").read.helper() as rtx:
                 rec = policy_repo.current(rtx)
         else:
-            with store.get("service").read.task("status") as rtx:
+            from ... import moved_store
+            with moved_store.task_read(store.get("service"), "status") as rtx:
                 rec = policy_repo.current(rtx)
 
-    if rec is None or not rec.document:
+    if rec is None or not rec.document.strip():
         if not allow_empty:
             raise StoreUnavailable("policy document missing", reason="policy_missing")
         pol = copy.deepcopy(DEFAULTS)
@@ -243,8 +244,9 @@ def save_policy(
     return saved
 
 
-def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
-    """Return the current boolean feature toggles (uses `ctx.public_policy()` when `tx is None`)."""
+def get_toggles(*, tx: Any = None, read: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
+    """Return the current boolean feature toggles (uses `ctx.public_policy()` when `tx is None`, through `read` when a
+    process gives its own read handle)."""
     from ..store import break_glass
     from ..store.errors import StoreUnavailable
 
@@ -257,7 +259,7 @@ def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, 
                 return _break_glass._outage_toggles()
             raise
     try:
-        pub = public_policy(apply_break_glass=apply_break_glass)
+        pub = public_policy(read=read, apply_break_glass=apply_break_glass)
     except StoreUnavailable:
         if apply_break_glass and break_glass.is_active():
             return _break_glass._outage_toggles()

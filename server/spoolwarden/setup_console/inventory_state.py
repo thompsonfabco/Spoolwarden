@@ -12,7 +12,7 @@ import stat
 import logging
 from pathlib import Path
 
-from .. import config, demo, inventory_backends, inventory_migration, moonraker_takeover, safe_fs
+from .. import config, demo, inventory_backends, inventory_migration, moonraker_takeover, moved_store, safe_fs
 
 log = logging.getLogger("spoolwarden.inventory_state")   # this module's log: a part that cannot be read is logged, never raised
 
@@ -56,6 +56,8 @@ def report_dict() -> dict | None:
         data = _plain(r.to_dict())
         data["printers_pending"] = printers_pending(r)      # the listener as it is now, not as the cutover recorded it
         return data
+    except moved_store.Unreachable:
+        raise                   # not "there is no report"
     except Exception as e:      # noqa: BLE001 - a report that cannot be shown is no report
         log.warning("import report not shown: %s", e)
         return None
@@ -148,12 +150,33 @@ def listener(cfg: dict) -> dict | None:
         s = moonraker_takeover.state(cfg)
         if s is None:
             return None
+        policy = moonraker_takeover.for_config(cfg)
         return {"on": bool(s.on), "armed": bool(s.armed), "port_holder": str(s.port_holder),
+                "nfc_readers": list(policy.nfc_readers) if policy is not None else [],
+                "reader_only": moonraker_takeover.reader_only(cfg),
+                "port_reason": str(s.port_reason),
                 "printer_edits": bool(moonraker_takeover.printer_edits(cfg)),      # the one reading of the key
-                "clients": list(s.clients), "api_clients": int(s.api_clients)}
+                "clients": list(s.clients), "api_clients": int(s.api_clients),
+                "api_unread": bool(getattr(s, "api_unread", False)), **_readers(cfg)}
     except Exception as e:      # noqa: BLE001 - one row less, not an error
         log.warning("listener state not read: %s", e)
         return None
+
+
+def _readers(cfg: dict) -> dict:
+    """`readers` for `listener`: what the tag readers admitted by address may do; no key without one or when unreadable."""
+    try:
+        got = moonraker_takeover.reader_rights(cfg)
+    except Exception as e:      # noqa: BLE001 - fewer rows, the listener's own state stays
+        log.warning("tag reader rights not read: %s", e)
+        return {}
+    return {} if got is None else {"readers": got}
+
+
+def _usage_unread(what: str, error: Exception) -> None:
+    """An inventory that does not answer yet (a move has just started the Hub) has a row of its own and is no warning."""
+    level = logging.DEBUG if str(error).endswith("_unreachable") else logging.WARNING
+    log.log(level, "%s not read: %s", what, error)
 
 
 def failed_usage(limit: int = 20) -> list[dict]:
@@ -161,7 +184,16 @@ def failed_usage(limit: int = 20) -> list[dict]:
     try:
         return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(inventory_migration.failed_usage())[:limit]]
     except Exception as e:      # noqa: BLE001 - a list beside the rows
-        log.warning("failed usage not read: %s", e)
+        _usage_unread("failed usage", e)
+        return []
+
+
+def open_usage(limit: int = 20) -> list[dict]:
+    """Usage entries whose deduction is not confirmed yet, newest first: `{job, printer, grams, at}`."""
+    try:
+        return [{"job": f.job, "printer": f.printer, "grams": f.grams, "at": f.at} for f in list(inventory_migration.open_usage())[:limit]]
+    except Exception as e:      # noqa: BLE001 - a list beside the rows
+        _usage_unread("open usage", e)
         return []
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import functools
 import math
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -16,12 +16,19 @@ from .middleware import (
     BadRequest,
     _err,
     _feed_caller,
+    _is_cli_device,
     _is_intake_device,
     _json,
     _security_alerts_denied,
 )
 from .router import route
 from .routes_core import _number
+
+
+def _ent_auth(on) -> bool:
+    """Enterprise audit scope applies: the startup module set, or the database mode per request."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in on)
 
 
 async def events_get(request: Request):
@@ -52,7 +59,7 @@ async def events_get(request: Request):
     actor = (q.get("actor") or "").strip() or None
     decision = audit_read.decide(
         getattr(request.state, "user", None),
-        module_on="enterprise" in ctx.on,
+        module_on=_ent_auth(ctx.on),   # the mode can force it
         caller=await run_in_threadpool(_feed_caller, request),
     )
     out = await run_in_threadpool(
@@ -77,6 +84,9 @@ async def events_get(request: Request):
     return JSONResponse(out)
 
 
+EVENT_FUTURE_SLACK = timedelta(minutes=5)    # how far ahead of the Hub's clock a handed-over event may be dated (D432)
+
+
 async def events_web(request: Request):
     body = await _json(request)
     items = body.get("events")
@@ -85,12 +95,16 @@ async def events_web(request: Request):
     device = request.state.device
     fallback = "device" if await run_in_threadpool(_is_intake_device, device) else "connector"
     batch = []
-    for it in items:
+    for index, it in enumerate(items):
         kind_of = str(it.get("kind", "")) if isinstance(it, dict) else ""
         if not (kind_of.startswith("spool.") or kind_of in event_kinds.WEB_HANDOVER_SECURITY_KINDS):
             raise BadRequest("the web unit may hand over spool.* events and its own denials only", "events")
         at = it.get("at")
         when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
+        if when is not None and when > datetime.now(timezone.utc) + EVENT_FUTURE_SLACK:
+            # "event N of M" is how the web unit's sender finds the one item to set aside
+            raise BadRequest(f"event {index + 1} of {len(items)}: its time is more than 5 minutes ahead of the Hub's "
+                             "clock", "events")
         actor = it.get("actor") if isinstance(it.get("actor"), dict) else {}
         if kind_of in event_kinds.WEB_HANDOVER_SECURITY_KINDS:
             data = {k: v for k, v in (it.get("data") or {}).items() if k != "user"} if isinstance(it.get("data"), dict) else {}
@@ -110,6 +124,36 @@ async def events_web(request: Request):
         events.write_many,
         [{"kind": k, "subject": sub, "actor": act, "data": data, "now": at} for k, sub, act, data, at in batch],
     )
+    return JSONResponse({"ok": True, "ids": written})
+
+
+_CLI_ACTOR_NAMES = {"cli": "command line", "page": "command line (Hub page job)", "hub": "command line (scheduled)"}    # what the log shows as the origin
+
+
+async def events_cli(request: Request):
+    """The command line, run as the service user, hands over the events of its changes; the Hub records them under its
+    own paired device and names the command line as the origin. Only the command line's own pairing may call it, and only
+    the kinds of `event_kinds.CLI_HANDOVER_KINDS` pass (all or none, like the web unit's hand-over)."""
+    body = await _json(request)
+    items = body.get("events")
+    if not isinstance(items, list) or len(items) > 500:
+        raise BadRequest("events must be a list of at most 500 events", "events")
+    device = request.state.device
+    if not await run_in_threadpool(_is_cli_device, device):
+        return _err(403, "forbidden", "this route is for the command line only")
+    batch = []
+    for it in items:
+        if not isinstance(it, dict) or str(it.get("kind", "")) not in event_kinds.CLI_HANDOVER_KINDS:
+            raise BadRequest("the command line may hand over printer, device, record and catalog events only", "events")
+        at = it.get("at")
+        when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
+        if when is not None and when > datetime.now(timezone.utc) + EVENT_FUTURE_SLACK:
+            raise BadRequest("an event may not be dated more than 5 minutes ahead", "at")
+        origin = it.get("actor") if isinstance(it.get("actor"), dict) else {}
+        batch.append({"kind": it["kind"], "subject": it.get("subject") or {"type": "hub"},
+                      "actor": {"type": "device", "id": str(device), "name": _CLI_ACTOR_NAMES.get(origin.get("type"), "command line")},
+                      "data": it.get("data") or {}, "now": when})
+    written = await run_in_threadpool(events.write_many, batch)
     return JSONResponse({"ok": True, "ids": written})
 
 
@@ -158,6 +202,7 @@ async def spools_low(request: Request):
 ROUTES = (
     route("GET", "/api/events", events_get),
     route("POST", "/api/events/web", events_web),
+    route("POST", "/api/events/cli", events_cli),
     route("POST", "/api/events/{id}/undo", event_undo),
     route("GET", "/api/alerts", alerts_get),
     route("PATCH", "/api/alerts", alerts_patch),

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -13,12 +15,13 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from ... import config, modules
+from . import server_ca
 from .errors import RoleCheckError, StoreUnavailable
 from .types import ProcessName
 
 log = logging.getLogger("spoolwarden.enterprise.store.conninfo")
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name where database.xml names none
     "service_r": "sw_service_r",
     "service_w": "sw_service_w",
     "web_r": "sw_web_r",
@@ -26,13 +29,15 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_w": "sw_helper_w",
     "owner": "sw_owner",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
     "views": "sw_views",
     "ctx": "sw_ctx",
     "mint": "sw_mint",
     "api": "sw_api",
 }
 
-LOGIN_ROLE_KEYS: tuple[str, ...] = (
+LOGIN_ROLE_KEYS: tuple[str, ...] = (    # roles a process logs in as
     "service_r",
     "service_w",
     "web_r",
@@ -40,20 +45,26 @@ LOGIN_ROLE_KEYS: tuple[str, ...] = (
     "helper_w",
     "owner",
     "backup",
+    "inventory_r",
+    "inventory_w",
 )
 
+# Absent on a remote database until its administrator runs the role script of this version; nothing is rendered for them.
+OPTIONAL_ROLE_KEYS: tuple[str, ...] = ("inventory_r", "inventory_w")
+READ_ONLY_LOGIN_KEYS: tuple[str, ...] = ("service_r", "web_r", "helper_r", "backup", "inventory_r")  # read-only sessions
 DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
 ALL_ROLE_KEYS: tuple[str, ...] = LOGIN_ROLE_KEYS + DEFINER_ROLE_KEYS
 
-PROCESS_ROLE_MAP: dict[ProcessName, tuple[str, str | None]] = {
+PROCESS_ROLE_MAP: dict[ProcessName, tuple[str, str | None]] = {    # process -> (read role key, write role key)
     "service": ("service_r", "service_w"),
     "web": ("web_r", None),
     "helper": ("helper_r", "helper_w"),
     "owner": ("owner", "owner"),
     "backup": ("backup", None),
+    "inventory": ("inventory_r", "inventory_w"),
 }
 
-_SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {
+_SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {    # role key -> names its unit credentials may have
     "service_r": ("db_r", "service_r"),
     "service_w": ("db_w", "service_w"),
     "web_r": ("web_r", "db_r"),
@@ -61,7 +72,14 @@ _SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {
     "helper_w": ("helper_w",),
     "owner": ("owner",),
     "backup": ("backup",),
+    "inventory_r": ("inventory_r",),
+    "inventory_w": ("inventory_w",),
 }
+
+DATABASE_XML_CREDENTIAL = "database.xml"    # the unit credential that carries database.xml to the inventory account
+# The SetCredential= default of every inventory credential: systemd passes it when the source file is gone, so the
+# unit still starts. A credential with this content counts as missing.
+MISSING_CREDENTIAL = "spoolwarden-missing"
 
 DEFAULT_PREPARE_THRESHOLD: int = 5
 _UNSET = object()
@@ -340,11 +358,49 @@ def parse_database_xml(xml_text: str) -> DatabaseConfig:
     )
 
 
+def _database_xml_credential() -> Path | None:
+    """The unit credential that carries database.xml (the inventory units, whose account cannot read the file)."""
+    folder = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    credential = Path(folder) / DATABASE_XML_CREDENTIAL if folder else None
+    return credential if credential is not None and credential.is_file() else None
+
+
+def inventory_credential_lines(name: str, source: str, source_exists: Callable[[str], bool]) -> list[str]:
+    """The unit lines that load one inventory credential with its "missing" default; none without a source file."""
+    if not source_exists(source):
+        return []
+    return [f"LoadCredential={name}:{source}", f"SetCredential={name}:{MISSING_CREDENTIAL}"]
+
+
+def _is_missing_credential(path: Path) -> bool:
+    """The credential is absent, or systemd passed the default because its source file is gone."""
+    try:
+        with path.open("rb") as fh:
+            return fh.read(len(MISSING_CREDENTIAL) + 2).strip() == MISSING_CREDENTIAL.encode("ascii")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False    # there, but unreadable: the connection reports it
+
+
+def server_is_remote() -> bool:
+    """Whether database.xml names another machine's server, which no command here starts or restarts. False when it
+    cannot be read."""
+    try:
+        return load_config().mode == "remote"
+    except Exception:  # noqa: BLE001 - the words for the Hub's own cluster then
+        return False
+
+
 def load_config(path: Path | None = None) -> DatabaseConfig:
-    """Read and parse /etc/filament-kit/enterprise/database.xml."""
+    """Read and parse /etc/filament-kit/enterprise/database.xml, or the unit credential that carries it."""
     target = path if path is not None else database_xml_path()
+    if target == database_xml_path():
+        target = _database_xml_credential() or target
     try:
         xml_text = target.read_text(encoding="utf-8")
+        if xml_text.strip() == MISSING_CREDENTIAL:
+            raise FileNotFoundError(target)
     except FileNotFoundError as exc:
         raise StoreUnavailable(
             f"Enterprise database configuration not found: {target}",
@@ -361,13 +417,17 @@ def load_config(path: Path | None = None) -> DatabaseConfig:
 # The database.xml paths whose absence this process has already reported (one event per path until it is back).
 _MISSING_REPORTED: set[str] = set()
 _MISSING_LOCK = threading.Lock()
+_PASSFILES: dict[tuple[str, int, int, int], int] = {}    # a credential as first seen -> the memory copy's descriptor
+_PASSFILES_LOCK = threading.Lock()                        # guards _PASSFILES
 
 
 def _enterprise_on() -> bool:
     """The module is enabled. Only then is the refusal also spooled; with it off (or its state unknown) nothing is
     written, no event, no spool file and no folder, as the base install without Enterprise."""
+    from ... import datastore_mode
+
     try:
-        return "enterprise" in modules.enabled(config.load())
+        return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load_bootstrap())
     except Exception:  # noqa: BLE001 - not shown to be on: the refusal stands, nothing is spooled
         return False
 
@@ -378,6 +438,9 @@ def _report_config_missing(target: Path, process: str) -> None:
     never raises."""
     if not _enterprise_on():
         return
+    from ... import datastore_mode
+    if datastore_mode.read_mode().mode == datastore_mode.HOME:
+        return          # no database was ever set up here (a first install, before `enterprise_db`): nothing is missing
     key = str(target)
     with _MISSING_LOCK:
         if key in _MISSING_REPORTED:
@@ -429,10 +492,42 @@ def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) ->
         cred_base = Path(cred_dir_env)
         for prefix in _SYSTEMD_CRED_PREFIX.get(role_key, (role_key,)):
             candidate = cred_base / f"{prefix}.{suffix}"
-            if candidate.exists():
-                return str(candidate)
+            if not _is_missing_credential(candidate):
+                return _private_passfile(candidate) if suffix == "pass" else str(candidate)
     base_dir = Path(cfg.credentials_dir) if cfg.credentials_dir else credentials_dir_path()
-    return str(base_dir / f"{role_key}.{suffix}")
+    path = base_dir / f"{role_key}.{suffix}"
+    try:
+        os.stat(path)
+    except PermissionError as exc:      # root's folder, and no credential: libpq would only say that the login failed
+        raise StoreUnavailable(f"This process was not given the database file {path}",
+                               reason="credential_unreadable") from exc
+    except OSError:
+        pass                            # not there: the connection reports it
+    return str(path)
+
+
+def _private_passfile(path: Path) -> str:
+    """The password file of a unit's credential in a form libpq takes. systemd hands a service that is not root's a
+    root file with an ACL for the service, so the mode shows a group read bit, and libpq refuses such a password file.
+    Its content is then handed to libpq in a memory file (any process of the same account can open it). Only a file of
+    root's or the service's with no group write or run bit and no bit for others is taken so (a group read bit is not
+    told apart from the ACL's, whatever the group); any other is left to libpq."""
+    try:
+        info = os.stat(path)
+        mode = stat.S_IMODE(info.st_mode)
+        if not mode & 0o077 or mode & 0o037 or info.st_uid not in (0, os.geteuid()):
+            return str(path)
+        seen = (str(path), info.st_dev, info.st_ino, info.st_mtime_ns)
+        with _PASSFILES_LOCK:
+            if seen not in _PASSFILES:
+                content = path.read_bytes()
+                fd = os.memfd_create("passfile", os.MFD_CLOEXEC)    # never on a disk; gone with the process
+                os.write(fd, content)
+                os.fchmod(fd, 0o400)
+                _PASSFILES[seen] = fd
+            return f"/proc/self/fd/{_PASSFILES[seen]}"
+    except (OSError, AttributeError):    # not Linux, or unreadable: libpq says what it finds
+        return str(path)
 
 
 def resolve_prepare_threshold(
@@ -460,8 +555,9 @@ def _local_host(cfg: DatabaseConfig) -> str:
     return cfg.socket_dir
 
 
-def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
-    """Build libpq keyword parameters for the given login role key."""
+def build_conninfo_params(cfg: DatabaseConfig, role_key: str, *, ca_file: str = "") -> dict[str, str]:
+    """Build libpq keyword parameters for the given login role key. `ca_file`: the CA file to trust a remote server
+    with where the program has no copy yet."""
     if role_key not in LOGIN_ROLE_KEYS:
         raise RoleCheckError(f"unknown login role key: {role_key!r}", check="role_key")
     user = cfg.roles[role_key]
@@ -484,10 +580,11 @@ def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
         "dbname": cfg.dbname,
         "user": user,
         "sslmode": cfg.sslmode,
-        "sslrootcert": cfg.sslrootcert,
+        "sslrootcert": ca_file or server_ca.require(),    # the program's copy of the named file (D676)
         "ssl_min_protocol_version": cfg.min_tls or "TLSv1.2",
         "gssencmode": "disable",
-        "target_session_attrs": "read-write",
+        # A read-only login fails libpq's read-write check even on the primary.
+        "target_session_attrs": "primary" if role_key in READ_ONLY_LOGIN_KEYS else "read-write",
         "application_name": f"spoolwarden-{role_key}",
         "connect_timeout": "5",
     }

@@ -215,3 +215,68 @@ def test_orders_import_duplicate_rows_and_order_number_line_items():
     assert res4["total"] == 3
     ids = [o["id"] for o in res4["orders"]]
     assert len(set(ids)) == 3
+
+
+def test_the_import_answer_and_audit_line_name_the_kept_copy(env, caplog):
+    from spoolwarden import modules, setup_code
+    from test_setup_page import CODE, Helper, client, make, post
+
+    cfg = config.load()
+    cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
+    cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
+    config.save(cfg)
+    setup_code.write(CODE)
+    orders_import.orders_path().write_bytes(b"damaged")
+    caplog.set_level("INFO")
+
+    r = post(client(make(env, Helper())), "orders/import", {"data": "seller,material,price\nA,PLA,20\n", "replace": True})
+    kept = r.json()["kept_as"]
+    assert r.status_code == 200 and ".damaged-" in kept
+    assert f"the damaged history is kept as {kept}" in caplog.text
+
+
+def test_the_import_route_never_replaces_a_history_that_is_not_damaged(env):
+    from spoolwarden import modules, setup_code
+    from test_setup_page import CODE, Helper, client, make, post
+
+    cfg = config.load()
+    cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
+    cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
+    config.save(cfg)
+    setup_code.write(CODE)
+    orders_import.orders_path().write_bytes(b'[{"id": "old"}]')
+
+    r = post(client(make(env, Helper())), "orders/import", {"data": "seller,material,price\nA,PLA,20\n", "replace": True})
+    assert r.status_code == 409 and r.json()["reason"] == "orders_readable"
+    assert orders_import.orders_path().read_bytes() == b'[{"id": "old"}]'
+
+
+@pytest.mark.parametrize("route", ["orders", "analytics"])
+def test_orders_and_damaged_flag_come_from_one_read_while_the_file_is_replaced(env, monkeypatch, route):
+    from pathlib import Path
+
+    from spoolwarden import modules
+    from test_setup_page import Helper, client, make
+
+    cfg = config.load()
+    cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
+    cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
+    config.save(cfg)
+    path = orders_import.orders_path()
+    path.write_bytes(b"damaged")
+    real = Path.read_text
+    turns = [b'[{"id": "old"}]', b"damaged"]  # what takes the file's place after each read of it
+
+    def read_then_replace(self, *args, **kwargs):
+        out = real(self, *args, **kwargs)
+        if self == path:
+            path.write_bytes(turns[0])
+            turns.reverse()
+        return out
+
+    monkeypatch.setattr(Path, "read_text", read_then_replace)
+    web = client(make(env, Helper()))
+    for _ in range(6):
+        body = web.get("/setup/api/" + route).json()
+        summary = body["summary"] if route == "orders" else body["orders"]
+        assert (summary["count"] == 0) is bool(summary.get("damaged")), summary

@@ -19,12 +19,13 @@ from typing import Annotated, Callable
 import anyio
 from pydantic import BaseModel, Field
 
-from .. import config, demo, inventory, modules, placement, storage, storage_api, tags, tagsources
-from ..inventory import AddFailed, TagConflict
+from .. import config, demo, event_sink, inventory, modules, placement, storage, storage_api, tags, tagsources
+from ..inventory import AddFailed, TagConflict, save_request
 from ..profiles.errors import ProfileError
 from ..spoolman import Spoolman, SpoolmanError
+from ..station.page import say
 from . import presets, slots
-from .errors import Problem, TapChanged
+from .errors import HubRefusal, Problem, TapChanged
 
 log = logging.getLogger(__name__)
 
@@ -79,11 +80,12 @@ def item_dict(it: SpoolItem) -> dict:
 
 class Tools:
     def __init__(self, sm: Spoolman, *, kit_api=None, load_config: Callable[[], dict] = config.load,
-                 kit_writes: bool = False):
+                 kit_writes: bool = False, hub_saves: bool = False):
         self.sm = sm
         self._kit = kit_api
         # the web unit (build_app): preset/line writes go to the kit API, which owns profiles/ (the web unit's user may not write it)
         self.kit_writes = kit_writes
+        self._hub_saves = hub_saves  # the web unit: the Hub adds and opens spools for it (`asks_hub`)
         self._load = load_config
 
     def cfg(self) -> dict:
@@ -109,16 +111,19 @@ class Tools:
 
     def find_spools(self, query: str = "", sealed_only: bool = False, location: str | None = None,
                     offset: int = 0, limit: int = MAX_FILAMENTS) -> dict:
-        """Filaments matching every word of `query` (vendor, name, material), with their spools; `offset` and
+        """Filaments matching every word of `query` (vendor, name, material), with their spools; a `query` that is one
+        spool number also finds that spool, emptied or not (`inventory.spool_number`). `offset` and
         `limit` page through them (`total`, `offset` and `has_more` in the reply say what is left)."""
         words = (query or "").lower().split()
         out: dict[int, dict] = {}
-        for s in self.sm.get("spool"):
+        named = inventory.spool_number(query or "")  # the one spool found by number, the only archived one shown
+        for s in self.sm.get("spool" if named is None else "spool?allow_archived=true"):
             f = s.get("filament") or {}
             vendor = (f.get("vendor") or {}).get("name") or ""
             hay = f"{vendor} {f.get('name') or ''} {f.get('material') or ''}".lower()
             sealed = inventory.SEALED_COMMENT in (s.get("comment") or "")
-            if any(w not in hay for w in words) or (sealed_only and not sealed):
+            unmatched = s["id"] != named and (s.get("archived") or any(w not in hay for w in words))
+            if unmatched or (sealed_only and not sealed):
                 continue
             if location and location.lower() not in (s.get("location") or "").lower():
                 continue
@@ -128,7 +133,7 @@ class Tools:
                                              "spools": []})
             e["spools"].append({"spool_id": s["id"], "location": s.get("location"),
                                 "remaining_g": s.get("remaining_weight"), "sealed": sealed, "lot": s.get("lot_nr"),
-                                "tagged": bool(tags.stored(s))})
+                                "tagged": bool(tags.stored(s)), "emptied": bool(s.get("archived"))})
         res = sorted(out.values(), key=lambda e: (str(e["vendor"]).lower(), str(e["name"] or "").lower()))
         for e in res:
             e["spools"].sort(key=lambda s: s["spool_id"])
@@ -136,48 +141,125 @@ class Tools:
         return {"matches": len(res), "filaments": rows, "truncated": paging["has_more"], **paging}
 
     def add_spools(self, items: list[dict], dry_run: bool = True, link_tag: str | None = None, *,
-                   new_filaments_only_lines: bool = False, with_saved: bool = False, ai_note: bool = False,
-                   via_hub: bool = False) -> dict:
+                   new_filaments_only_lines: bool = False, ai_note: bool = False, via_hub: bool = False,
+                   save=None) -> dict:
         """Add spools (vendor + name reuse an existing filament). `link_tag` (the web app): the tag a label read
-        saw; it is linked to the one opened spool only while it is still the readers' last tap.
+        saw; nothing is added when it is no longer the readers' last tap (checked while the inventory is locked).
         `new_filaments_only_lines` (the MCP path, ): `line` / `bambu_parent` are dropped from items that
         match an existing filament, so a routine add never moves that filament to another preset line (the web
         app sends the label read's own line, which is the filament's, and keeps them).
         `ai_note` (the MCP path): a dry run ends with the instruction to call again with dry_run=false, which is
         text for an AI client, so the web app's preview leaves it out.
         `via_hub` (the connector, with `kit_writes` and the Enterprise module on): the add is the Hub's `POST /api/intake/add` with this unit's
-        token, so the Hub's role check for the web unit decides it, not this process writing Spoolman."""
+        token, so the Hub's role check for the web unit decides it, not this process writing Spoolman.
+        `save` (the Hub's own page): writes a real add in the place of `inventory.add_and_link`, with the save's record."""
         notes: list[str] = []
         if new_filaments_only_lines and isinstance(items, list):
             items = self._drop_lines_of_existing(items)
+        if self.asks_hub():
+            return self.add_by_hub({"items": items, "dry_run": bool(dry_run), "link_tag": link_tag}, ai_note=ai_note)
         if via_hub and self._through_hub():
             res = self.kit().post("/api/intake/add", {"items": items, "dry_run": bool(dry_run)})
             if res.get("dry") and ai_note:
                 notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
             return {"output": "\n".join([*(res.get("lines") or []), *notes]), "exit_code": 0,
                     "spool_ids": res.get("spool_ids") or [], "dry": bool(res.get("dry")), "items": res.get("items") or []}
-        uid = None
-        if link_tag:
-            uid = tags.normalize_uid(str(link_tag))
-            last = tagsources.latest(self.cfg())
-            now = _uid(last.get("nfc_id")) if last else None
-            if now != uid:
-                notes.append(f"Tag {uid} not linked: the reader's last tag is now {now or 'none'}. "
-                             "Tap it again and link it on Open spool.")
-                uid = None
-        r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid)
+        uid = tags.normalize_uid(str(link_tag)) if link_tag else None
+        tag_check = self._still_on_reader(uid) if uid else None
+        if save is not None and not dry_run:
+            r = save(self.sm, items, self._rules(), uid, tag_check)
+        else:
+            r = inventory.add_and_link(self.sm, items, self._rules(), bool(dry_run), uid, tag_check=tag_check)
+            if r.dry and uid and r.lines and r.lines[-1] == f"would link tag {uid}":    # the readers are asked without the lock
+                if (found := tagsources.still_there(self.cfg(), uid)) != "same":
+                    r.tag_refused = say(f"save_tag_{found}")
+                    r.lines[-1] = f"tag not linked: {r.tag_refused}"
         if r.dry and ai_note:
             notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
-        out = {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
-               "items": r.items}
-        if with_saved:                  # the kit's own page records the save in the intake history
-            out.update(saved=r.saved, tag=uid)
-        return out
+        return {"output": "\n".join(r.lines + notes), "exit_code": 0, "spool_ids": r.spool_ids, "dry": r.dry,
+                "items": r.items, **({"tag_text": r.tag_refused} if r.dry and r.tag_refused else {})}
+
+    def add_once(self, items, dry_run: bool, link_tag: str | None, *, body: dict, scope: str, history: dict) -> dict:
+        """The Hub's own Add for a page: with the save's record, the history and what the page may do with its id. `body`:
+        the request as `save_identity.unpack` gives it; `scope`: its sender; `history`: who is named in the history."""
+        if dry_run:
+            return {**self.add_spools(items, True, link_tag), **save_request.offer(self.sm, scope)}
+        asked, told = save_request.asked(body, scope), {}
+
+        def save(sm, items, rules, uid, tag_check):
+            r = save_request.save(sm, items, rules, uid, save=asked, tag_check=tag_check, history={**history, "tag": uid})
+            told.update(save_request.notes(r), **({"history_id": r.history_id} if r.history_id else {}))
+            return r
+        return {**self.add_spools(items, False, link_tag, save=save), **told}
+
+    def asks_hub(self) -> bool:
+        """Adding and opening spools is the Hub's work: for the web unit on a Hub without a sign-in, which is where the Hub
+        takes the two from it (`api.middleware._web_save_may`). Then this unit never writes them itself."""
+        from .. import datastore_mode, enterprise
+        return (self._hub_saves and datastore_mode.read_mode().mode == datastore_mode.HOME
+                and not enterprise.auth_enabled(self.cfg()))
+
+    def asks_hub_to_add(self) -> bool:
+        """The page's Add is the Hub's: as `asks_hub`, and in ENTERPRISE_PG with and without a sign-in, because only the
+        Hub writes the records of saves there."""
+        from .. import datastore_mode
+        return self.asks_hub() or (self._hub_saves and datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG)
+
+    def add_by_hub(self, fields: dict, *, save: dict | None = None, ai_note: bool = False,
+                   person: tuple[str, str] | None = None) -> dict:
+        """The Hub's answer to an add. `save`: the page's `save_id` and `save_sender`. `person`: (session token,
+        browser address) of a signed-in visitor, so that the Hub judges and records the add as theirs."""
+        body = {**fields, "by": self._who()}
+        out = self._ask_hub("/api/web/add", {"save_replay_v1": {**body, **save}} if save else body, keyed=save is not None,
+                            person=person)
+        return self._with_note(out, ai_note, "dry run: nothing written. Show the user, then call again with dry_run=false.")
+
+    @staticmethod
+    def _who() -> str:
+        from . import event_outbox
+        return "page" if event_sink.current_actor().get("id") == event_outbox.ACTOR_PHONE["id"] else "connector"
+
+    @staticmethod
+    def _with_note(out: dict, ai_note: bool, note: str) -> dict:
+        return {**out, "output": f"{out.get('output') or ''}\n{note}".strip()} if ai_note and out.get("dry") else out
+
+    def _ask_hub(self, path: str, body: dict, *, keyed: bool = False, person: tuple[str, str] | None = None) -> dict:
+        """HubRefusal when the Hub refuses, is older, or does not answer in time. A save with an id then says `save_state`:
+        what the Hub said, else "open", so that the page keeps it."""
+        try:
+            kit = self.kit()
+            if person is None:
+                return kit.post(path, body)
+            token, client = person      # this unit's own token vouches for the browser's address
+            return kit.post(path, body, bearer=token, headers={"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": kit._token()})
+        except slots.SlotError as e:
+            dry = body.get("dry_run", False) is True
+            fields = {k: v for k, v in e.reply.items() if k != "by_hub"} or (dict(e.body) if isinstance(e.body, dict) else {})
+            if keyed:
+                fields.setdefault("save_state", save_request.OPEN)
+            if e.http is None and e.code == "unreachable":
+                say_ = "save_hub_silent" if keyed or dry else "save_hub_silent_plain"
+                raise HubRefusal(say(say_), 503, {"error": "hub_unreachable", **fields}) from e
+            if e.http in ((404, 405) if person else (403, 404, 405)) and not e.reply.get("by_hub"):
+                raise HubRefusal(say("save_hub_old"), 503, {**fields, "error": "hub_too_old"}) from e
+            raise HubRefusal(str(e), e.http if e.http and (e.http != 401 or person) else 502, {"error": e.code or "refused", **fields}) from e
+
+    def _still_on_reader(self, uid: str):
+        """The check that a spool's tag is still the readers' last tap: TapChanged with what the person sees."""
+        def check() -> None:
+            found = tagsources.still_there(self.cfg(), uid)
+            if found != "same":
+                raise TapChanged(say(f"save_tag_{found}"), "tap_changed" if found != "silent" else "tag_reader_silent")
+        return check
 
     def _through_hub(self) -> bool:
         """The connector's spool writes go through the Hub (api.ENTERPRISE_WEB_ROUTES) when this unit writes through
         the kit API and the Enterprise module is on; otherwise it writes Spoolman itself, as before."""
-        return self.kit_writes and "enterprise" in modules.enabled(self.cfg())
+        if not self.kit_writes:
+            return False
+        from .. import datastore_mode
+        # Read the mode first so damaged settings cannot divert a write away from the Hub's RBAC.
+        return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(self.cfg())
 
     def _drop_lines_of_existing(self, items: list) -> list:
         have = {(str((f.get("vendor") or {}).get("name") or "").lower(), str(f.get("name") or "").lower())
@@ -222,6 +304,12 @@ class Tools:
         two are compared even when they are None (the caller saw no tag: a tap that has appeared since is refused)."""
         if (spool is None) == (filament is None):
             raise Problem("give exactly one of spool or filament")
+        if self.asks_hub():
+            out = self._ask_hub("/api/web/open", {
+                "spool": spool, "filament": filament, "location": location or None, "gross": _num(gross), "remaining": _num(remaining),
+                "humidity": _num(humidity), "force": bool(force), "dry_run": bool(dry_run), "nfc_id": nfc_id, "read_at": read_at,
+                "check_tap": bool(check_tap), "by": self._who()})
+            return self._with_note(out, ai_note, "dry run: nothing changed. Show the user, then call again with dry_run=false.")
         t = tagsources.latest(self.cfg())
         if not t:
             raise Problem("No tag read on any reader yet: tap the tag on a reader first.")
@@ -251,7 +339,8 @@ class Tools:
         else:
             out = inventory.open_spool(self.sm, int(spool), uid, self._rules(), gross=_num(gross),
                                        location=location or None, force=bool(force), dry=bool(dry_run),
-                                       humidity=_num(humidity), remaining=_num(remaining))
+                                       humidity=_num(humidity), remaining=_num(remaining),
+                                       tag_check=self._still_on_reader(uid))
         head = (f"{'would link' if dry_run else 'linked'} tag {uid} ({ago(t['age_seconds'])} on the {t['reader']} "
                 f"reader) to {inventory.describe(out)}")
         if dry_run and ai_note:
@@ -355,12 +444,20 @@ def _spool_view(s: dict) -> dict:
 
 def error_text(e: BaseException) -> str | None:
     """The text a caller may see for a deliberate refusal; None for a crash (logged, not shown)."""
+    from .. import datastore_mode
+    if isinstance(e, slots.SlotError) and e.http == 503 and e.code == datastore_mode.REFUSAL_CODE:
+        return str(e)  # The Hub client already rendered the safe reason, action and any spools added by the Hub.
+    refused = datastore_mode.refusal_from(e)    # a database mode refusal: its sentence and the action (NV13)
+    if refused is not None:
+        text = f"{datastore_mode.REASONS.get(refused.reason, refused.reason)} {refused.action}".strip()
+        partial = getattr(e, "partial", None)   # an add that stopped part-way: the spools it already made
+        return f"{text} (spools already added: {partial.spool_ids})" if partial is not None else text
     if isinstance(e, TagConflict):
         return f"{e} (force moves it; ask the user first)" if e.reason == "tag_on_other_spool" else str(e)
     if isinstance(e, AddFailed):
-        return f"{e} (spools already added: {e.partial.spool_ids})"
+        return f"{e.shown} (spools already added: {e.partial.spool_ids})"
     if isinstance(e, SpoolmanError):
-        return "The inventory is not reachable" if e.status is None else str(e)
+        return "The inventory is not reachable" if e.status is None else e.shown
     if isinstance(e, ProfileError):
         return e.message
     if isinstance(e, demo.DemoError):    # a stop of the demo ("Not in the demo.")
@@ -454,9 +551,10 @@ def register(mcp, tools: Tools) -> None:
         return json.dumps(res, indent=1, ensure_ascii=False)
 
     @mcp.tool(annotations=read)
-    async def find_spools(query: Annotated[str, Field(description="words that must all appear in vendor/name/material")] = "",
+    async def find_spools(query: Annotated[str, Field(description="words that must all appear in vendor/name/material, "
+                                                      "or one spool number (10 or #10), emptied or not")] = "",
                           sealed_only: bool = False, location: str | None = None) -> str:
-        """Search Spoolman: matching filaments with their spools (id, location, remaining g, sealed, lot, tagged)."""
+        """Search Spoolman: matching filaments with their spools (id, location, remaining g, sealed, lot, tagged, emptied)."""
         return await call(tools.find_spools, query, sealed_only, location)
 
     @mcp.tool(annotations=write)

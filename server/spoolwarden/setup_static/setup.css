@@ -5,8 +5,10 @@
 /* the navigation rail's background runs the full page height: the rail itself is sticky and as tall as the window, so on a taller page the
    shell paints the same surface and edge line behind it (the rail's own border is the last hairline of the column) */
 @media (min-width: 601px) {
-  .shell { background: linear-gradient(to right, var(--surface) calc(var(--rail) - var(--hairline)), var(--border) calc(var(--rail) - var(--hairline)) var(--rail), transparent var(--rail)); }
+  .shell { background: linear-gradient(to left, var(--border) var(--hairline), var(--surface) 0) 0 / clamp(var(--rail), var(--rail) + 4.75rem - 76px, 25vw) 100% no-repeat; }
 }
+/* the looks without a rail (--rail is 0) paint no strip, whatever the text size */
+:root:is([data-look="palette"], [data-look="panes"]) .shell { background: none; }
 /* the top bar on phones: the product name above the Hub name, without the slash */
 .topbar__hub .skeleton__line { width: calc(var(--s7) * 2); height: var(--s3); }
 @media (max-width: 600px) {
@@ -19,6 +21,9 @@
    aria-label, and the state shows in its colour and border) */
 .topbar__name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) { .topbar .chip--lock { padding: 0 var(--s2); min-width: var(--ctl); justify-content: center; } .topbar .chip--lock .chip__word { display: none; } }
+/* tablet: the product and Hub name take only the room that is left, so they give way first; where the tools do not fit beside
+   the version (large text), they take a row of their own and wrap in it */
+@media (min-width: 601px) and (max-width: 1024px) { .topbar { flex-wrap: wrap; } .topbar__brand { flex: 1 1 0; max-width: max-content; } }
 :where(.page) h2 { font-size: var(--fs-l); line-height: var(--lh-title); margin: 0 0 var(--s2); display: flex; gap: var(--s2); align-items: center; }
 :where(.page) p { margin: var(--s1) 0; }
 .muted { font-size: var(--fs-m); }
@@ -111,8 +116,8 @@ img.qr { display: block; width: var(--qr); height: var(--qr); max-width: 100%; p
 .row > .result { flex-basis: 100%; }
 /* Slicer presets, Product lines: the column template of the collection. The expand column is for narrow
    screens, where the parents are in the expansion; a Hub without Orca Slicer presets has no Orca parent column. */
-.coll--lines { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) max-content minmax(0, 1.5fr) minmax(0, 1.5fr) max-content; }
-.coll--lines-one { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) max-content minmax(0, 1.5fr) max-content; }
+.coll--lines { grid-template-columns: minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, 1.5fr) minmax(min-content, 1.5fr) minmax(min-content, max-content); }
+.coll--lines-one { grid-template-columns: minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, 1.5fr) minmax(min-content, max-content); }
 .coll--lines .coll__cell[data-col="expand"] { display: none; }
 :root[data-look]:not([data-look="console"]) .coll--lines .coll__cell[data-col="expand"] { display: flex; }
 .panes-only { display: none; }
@@ -126,10 +131,15 @@ img.qr { display: block; width: var(--qr); height: var(--qr); max-width: 100%; p
 /* a line led by a status mark carries a Hub text (a problem names a file): it wraps inside its card */
 .card .status { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1024px) {
-  .coll--lines, .coll--lines-one { grid-template-columns: auto minmax(0, 2fr) minmax(0, 1fr) max-content max-content; }
+  .coll--lines, .coll--lines-one { grid-template-columns: auto minmax(min-content, 2fr) minmax(min-content, 1fr) minmax(min-content, max-content) minmax(min-content, max-content); }
   .coll--lines .coll__cell[data-col="expand"] { display: flex; }
 }
 
 /* the icon sprite is inline at the top of <body>; taken out of the flow here too, in case components.css loads late */
 svg.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 
+/* Production's tabs: a row that wraps, the links as Settings shows its groups on a tablet */
+.subnav.subnav--row { position: static; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); width: auto; margin-bottom: var(--s3); }
+.subnav--row .subnav__link { border: var(--hairline) solid var(--border); }
+.subnav--row .subnav__link[aria-current="page"] { background: var(--surface); color: var(--text); font-weight: var(--fw-title);
+                                                   box-shadow: inset 0 calc(var(--hairline) * -2) 0 var(--accent-text); }

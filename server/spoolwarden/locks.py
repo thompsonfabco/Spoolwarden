@@ -7,6 +7,7 @@ Where fcntl is missing (Windows dev PCs) only the in-process part works, as `pro
 """
 from __future__ import annotations
 
+import os
 import time
 import threading
 from pathlib import Path
@@ -21,6 +22,17 @@ from . import safe_fs
 from .pairing import make_state_dir, open_lock
 
 _POLL = 0.05
+
+
+def _still_at(fh, path: Path) -> bool:
+    """False when the locked file is no longer the one at `path` (its folder was swapped meanwhile): a lock on it keeps
+    nobody out."""
+    try:
+        now = os.stat(path)
+    except FileNotFoundError:
+        return False
+    held = os.fstat(fh.fileno())
+    return (now.st_dev, now.st_ino) == (held.st_dev, held.st_ino)
 
 
 class ProcessLock:
@@ -53,27 +65,31 @@ class ProcessLock:
 
     def _lock_file(self, blocking: bool, deadline: float | None) -> bool:
         path = self.path()
-        if self._opener is not None:
-            fh = self._opener(path)
-        else:
-            make_state_dir(path.parent)
-            fh = open_lock(path)
-        try:
-            if blocking and deadline is None:
-                safe_fs.flock(fh.fileno(), fcntl.LOCK_EX, path)     # root: bounded, then it fails (F-077, E9)
+        while True:
+            if self._opener is not None:
+                fh = self._opener(path)
             else:
-                while True:
-                    try:
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if not blocking or time.monotonic() >= deadline:
-                            fh.close()
-                            return False
-                        time.sleep(_POLL)
-        except BaseException:
-            fh.close()
-            raise
+                make_state_dir(path.parent)
+                fh = open_lock(path)
+            try:
+                if blocking and deadline is None:
+                    safe_fs.flock(fh.fileno(), fcntl.LOCK_EX, path)     # root: bounded, then it fails (F-077, E9)
+                else:
+                    while True:
+                        try:
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if not blocking or time.monotonic() >= deadline:
+                                fh.close()
+                                return False
+                            time.sleep(_POLL)
+            except BaseException:
+                fh.close()
+                raise
+            if _still_at(fh, path):
+                break
+            fh.close()      # the folder was swapped while this one waited: lock the file that is there now
         self._fh = fh
         return True
 

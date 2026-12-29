@@ -11,7 +11,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from spoolwarden import apply, cli, config, modules, release, update_preflight, updates
+from spoolwarden import apply, cli, config, hostlayout, modules, release, update_preflight, updates
 from spoolwarden.profiles import statexml
 from step_lines import sentences
 from test_release import FakeRelease, make_tarball
@@ -714,6 +714,30 @@ def _updated_to_1_1_0(env, srv, monkeypatch):
     return cfg
 
 
+def test_going_back_closes_the_hub_before_the_older_install_starts(env, srv, key, systemd, unit_dir, monkeypatch):
+    """`security.private_only` off: 0.8.2 does not know the drop-in, so it goes before that version does."""
+    cfg = _updated_to_1_1_0(env, srv, monkeypatch)
+    folder = unit_dir / f"{hostlayout.HUB_UNIT}.d"
+    folder.mkdir()
+    (folder / "15-any-address.conf").write_text("[Service]\nIPAddressAllow=any\n")
+    (folder / "override.conf").write_text("[Service]\n")
+    cfg["security"] = {"private_only": False}
+    config.save(cfg)
+    seen = []
+    run = Runner({"spoolwarden-1.0.0": lambda: seen.append(sorted(p.name for p in folder.iterdir())) or 0})
+    assert updates.rollback(cfg, run=run) == 0
+    assert seen == [["override.conf"]]
+    assert config.load()["security"]["private_only"] is False      # the owner's choice stays
+
+
+def test_going_back_installs_nothing_when_the_hub_cannot_be_closed(env, srv, key, systemd, unit_dir, monkeypatch, capsys):
+    cfg = _updated_to_1_1_0(env, srv, monkeypatch)
+    (unit_dir / f"{hostlayout.HUB_UNIT}.d" / "15-any-address.conf").mkdir(parents=True)      # cannot be unlinked
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 1
+    assert run.installed == [] and "15-any-address.conf" in capsys.readouterr().err
+
+
 def test_rollback_removes_the_units_only_the_newer_version_ships(env, srv, key, systemd, unit_dir, monkeypatch, capsys):
     cfg = _updated_to_1_1_0(env, srv, monkeypatch)
     (unit_dir / "someone-elses.service").write_text("[Unit]\n")
@@ -862,3 +886,62 @@ def test_real_update_dispatches_stored_event_to_configured_webhook(env, srv, key
     persisted = events.get(deliveries[0]["event_id"])
     assert persisted["data"] == {"from": "1.0.0", "to": "1.1.0", "rollback": "false"}
     assert not webhooks.pump_one()
+
+
+# ---------------------------------------------------------------- a saved rule whose action the older release lacks
+
+def _rules(env):
+    cfg = _cfg(env)
+    cfg["operational_rules"] = [{"key": key, "trigger": "print.failed", "action": "hub.send_alert", "enabled": True,
+                                 "arguments": {"message": "Look", "severity": "bad"}} for key in ("night", "day")]
+    config.save(cfg)
+    return config.load()
+
+
+def test_a_rule_alert_is_known_from_0_8_90(env):
+    _rules(env)
+    assert updates._rules_unfit("0.8.90") is None
+    assert "night, day" in updates._rules_unfit("0.8.2")
+
+
+def test_rollback_and_its_pre_check_refuse_over_a_rule_the_target_lacks(env, srv, key, monkeypatch, capsys):
+    srv.add("1.0.0")
+    srv.add("1.1.0")
+    assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=Runner()) == 0
+    monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
+    monkeypatch.setattr(updates, "RULE_ALERT_SINCE", "1.1.0")
+    cfg = _rules(env)
+    before = config.load()
+    refused = updates.job_refusal("rollback", verified="1.0.0")
+    assert "night, day" in refused and "config set operational_rules" in refused
+    run = Runner()
+    capsys.readouterr()
+    assert updates.rollback(cfg, run=run) == 1
+    assert run.cmds == [] and "night, day" in capsys.readouterr().err and config.load() == before
+    cfg["operational_rules"] = []
+    config.save(cfg)
+    assert updates.job_refusal("rollback", verified="1.0.0") is None
+    assert updates.rollback(config.load(), run=run) == 0 and run.installed == ["spoolwarden-1.0.0"]
+
+
+def test_a_nightly_does_not_go_back_over_a_rule_the_release_lacks(env, srv, monkeypatch, capsys):
+    srv.add("1.0.0")
+    monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
+    monkeypatch.setattr(updates, "version_text", lambda: "1.1.0-nightly.20261110")
+    monkeypatch.setattr(updates, "RULE_ALERT_SINCE", "1.1.0")
+    run = Runner()
+    assert updates.update(_rules(env), fetcher=srv.fetcher(), run=run) == 1
+    assert run.installed == [] and "night, day" in capsys.readouterr().err
+
+
+def test_the_pre_check_does_not_offer_a_nightly_a_way_back_over_a_rule(env, srv, monkeypatch):
+    srv.add("1.0.0")
+    monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
+    monkeypatch.setattr(updates, "version_text", lambda: "1.1.0-nightly.20261110")
+    monkeypatch.setattr(updates, "RULE_ALERT_SINCE", "1.1.0")
+    cfg = _rules(env)
+    updates.check_info(cfg, fetcher=srv.fetcher())
+    assert "night, day" in updates.job_refusal("update")
+    cfg["operational_rules"] = []
+    config.save(cfg)
+    assert updates.job_refusal("update") is None

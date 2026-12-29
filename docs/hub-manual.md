@@ -183,8 +183,8 @@ The **Settings** page organizes Hub configuration into **11 groups** listed in t
 5. **Alerts**: Configures low-spool weight thresholds and **Web Push** notification preferences.
 6. **Label Reader**: Controls **Cloud vs. Local** recognition priority, your **Anthropic API key** (`sk-ant-...`), spool **tare hints**, and optional sharing of label corrections. Review queued corrections and photos before sending.
 7. **Backups and restore**: Configures the nightly backup schedule and lets you download or upload backup archives (encrypted when configured or required by Enterprise).
-8. **Network and addresses**: Configures the Hub listening port (443 by default when available), allowed **LAN CIDRs**, and your **public HTTPS URL** when Remote Access is enabled.
-9. **Security**: Manages the **Setup Code**, **Web passphrase** (used by web clients and connectors), and **Trusted Devices** session policies.
+8. **Network and addresses**: Sets the Hub listening port (443 by default when available), your **public HTTPS URL** and the **Weigh Station** address, and shows the state of Remote Access.
+9. **Security**: Turns **Trusted computers** on or off, and sets the **home network ranges** that may open the Hub page and web app, the other **names for this page**, and the **Web passphrase** (used by web clients and connectors). It also shows backup encryption and automatic updates. With Enterprise sign-in on, Trusted computers is set by Enterprise policy. [Security settings](security-settings.md) lists everything else on this page, such as the setup code, private addresses only and push.
 10. **Filament Catalog**: Manages GitHub catalog updates, catalog rollback to an earlier snapshot, and custom filament catalog entries.
 11. **Weigh Station voice**: Selects the text-to-speech engine (**Piper** neural voice vs. **espeak-ng**) for spoken Weigh Station feedback.
 
@@ -228,7 +228,22 @@ The **Logs** page provides both workshop activity and Hub service diagnostics.
 - Activity tab:
   - Filters by **Who** (`Anyone`, specific paired devices, or `The Hub itself`) and **What kind** (`Everything` or specific event categories).
   - Displays a chronological table with `WHEN`, `WHO`, `WHAT`, and `WHERE` columns (for example, `Loaded into A1.`, `AMS_Bracket_v4.3mf: 42.5 g from spool 2.`, `Spool 3 was added.`, or `Saved spoolwarden-2026-12-02.tar.zst.`).
-- Service logs tab: Switches to raw Hub service log output for troubleshooting daemon, printer, or network errors.
+- Service logs tab: Switches to Hub service log output for troubleshooting daemon, printer, or network errors. The background jobs (backup, update and others) are in the same list, for the people who may start that job.
+- What is taken out of a log when it is shown (the log files themselves are not changed):
+
+  | Where | Secrets | Addresses, host names, serial numbers, e-mail addresses | Names of printers, devices and locations |
+  | --- | --- | --- | --- |
+  | Service logs, and `sudo spoolwarden logs` | Removed | Shown | Shown |
+  | Service logs of a background job | Removed | Removed | Shown |
+  | The log of a running or finished job, page locked | Removed | Removed | Shown |
+  | The whole log of a job, with the setup code | Removed | Shown | Shown |
+  | Hub report | Removed | Removed | Replaced (`printer-1`, `device-2`) |
+
+  - **Secrets** are passwords, passphrases, tokens, API keys, setup, pairing and access codes, sign-in headers, cookies, private keys, and the user and password inside an address. `<hidden>` stands in their place. They are recognized by the name before them (`password=`, `"token": "..."`, `DB_PASSWORD=`, `--api-key ...`) or by their own form. In an address without an `@`, such as one that was cut (`http://hub:pass...`), what stands in the place of a password goes too, unless it is a port.
+  - A secret that stands in a sentence without such a name and sign (`the password is ...`), or under a name of its own, is **not** recognized, nor is the second line of a password without quotes. A file name or a job name is not changed either. Read a log before you give it to somebody else.
+  - More than the secret can go. After a name such as `password:`, the rest of the line and the lines below it that are indented more are hidden, because a password can have several words and lines. Of those lines only a whole line of the Hub's own advice, word for word as the Hub prints it (`Fix: sudo spoolwarden catalog update`), stays, so the rest of a long error message can be missing. In a terminal at the Hub, `journalctl` shows it.
+  - Alerts, notifications, the activity list and its export lose their secrets in the same way. The Enterprise audit export and the events sent to a SIEM do not: they hold each event exactly as it was stored, because the hash chain is checked against it. Give them only to people who may read the audit trail.
+  - In a terminal at the Hub, `journalctl` shows the log as it was written, with nothing taken out.
 - **Collect a Hub report**: Click **Collect a Hub report** to generate a redacted diagnostic file containing versions, system checks, settings, and recent logs (with addresses, serial numbers, and names stripped) and download it via **Download the latest report**.
 
 ---
@@ -246,6 +261,11 @@ The Enterprise console is organized into five sub-tabs:
 - **SSO**: Configure external identity providers—**LDAP / LDAPS**, **SAML 2.0**, and **OIDC**—plus **SCIM 2.0** provisioning and group-to-role mapping rules.
 - **Certificates**: Manage Hub TLS certificates via **ACME** or a **custom CA**, as well as optional mutual TLS (mTLS) client certificate settings.
 - **User Activity**: Browse the PostgreSQL-backed, hash-chained audit trail and configure **SIEM** log forwarding targets.
+
+Before using **Renew Now**, [set up HTTP-01 forwarding](enterprise.md#http-01-forwarding-for-hub-certificates)
+for each domain. Forward public HTTP requests on port 80 for `/.well-known/acme-challenge/` to the Hub's
+configured HTTPS port, preserving the full token path. Saving ACME settings does not check reachability.
+Enterprise renews the Hub certificate only. Manage any certificate presented by a proxy separately.
 
 For PostgreSQL cluster administration, break-glass recovery procedures, and security hardening details, see the [Enterprise Guide](enterprise.md).
 

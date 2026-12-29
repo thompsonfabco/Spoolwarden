@@ -175,6 +175,32 @@ const SCENARIOS = {
     await A.poll();
     return { quiet, active, repeated, escalated, muted, restored, summary, final: toasts().filter((text) => text.includes("quiet hours")) };
   },
+  async deferred_conditions() {
+    await window.__ready;
+    const schedule = { enabled: true, start: "22:00", end: "07:00", zone: "UTC", urgent: false, digest: false };
+    const counts = {};
+    for (const scenario of ["warn", "bad", "escalation"]) {
+      hub.now = Date.parse("2026-12-01T21:00:00Z");
+      await fresh();
+      A.stop();
+      const ingest = (events) => A.ingest({ delivery_scope: scenario, delivery_schedule: schedule, events, conditions: events });
+      ingest([]);
+      const send = (stamp, severity) => {
+        hub.now = Date.parse(stamp);
+        ingest([ev({ kind: "storage.low", severity, condition: { key: "storage-low", state: "raised" } })]);
+        return toasts().length;
+      };
+      const severity = scenario === "warn" ? "warn" : "bad";
+      counts[scenario] = [
+        scenario === "escalation" ? send("2026-12-01T21:00:00Z", "warn") : 0,
+        send("2026-12-01T23:00:00Z", severity),
+        send("2026-12-02T06:59:00Z", severity),
+        send("2026-12-02T07:00:00Z", severity),
+        send("2026-12-02T07:01:00Z", severity),
+      ];
+    }
+    return counts;
+  },
   async delivery_accounts() {
     await window.__ready;
     hub.now = Date.parse("2026-11-01T05:30:00Z");

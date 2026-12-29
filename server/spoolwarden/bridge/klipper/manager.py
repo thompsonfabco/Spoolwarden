@@ -27,20 +27,21 @@ from uuid import uuid4
 import urllib.parse
 from pathlib import Path
 
-from ... import config, demo, hostaddr, moonraker_takeover
+from ... import config, datastore_mode, demo, elapsed, hostaddr, moonraker_takeover, moved_store, reused_usage
+from ...inventory_backends import NATIVE_URL
+from ...inventory_client import InventoryClient
 from .. import registry
 from ..connection import PrinterOffline, UnknownPrinter
 from . import adapters, detect, discovery, lanes
 from . import manual as kmanual
 from . import usage as kusage
 from . import hardware as kh
-from .adapters.base import UnitState
+from .adapters.base import SENSORS, UnitState, sensor_values
 from .loads import LoadsMixin
 from .moonraker import Moonraker, MoonrakerError, Offline, Subscriber, Unauthorized
 
 log = logging.getLogger(__name__)
 COMMON = ("print_stats", "toolhead", "virtual_sdcard", "heater_bed", "webhooks", "display_status")
-SENSORS = ("filament_switch_sensor ", "filament_motion_sensor ")    # Klipper's runout sensors: `filament_detected`
 GCODE_STATE = {"printing": "RUNNING", "paused": "PAUSE", "complete": "FINISH", "cancelled": "FAILED",
                "error": "FAILED", "standby": "IDLE"}
 SPOOL_CACHE = 30.0
@@ -73,6 +74,13 @@ def printer_dir(pid: str) -> Path:
     return config.paths().state / "printers" / pid
 
 
+def _detected_path(pid: str) -> Path:
+    path = printer_dir(pid) / "detected.xml"      # in the database only the folder's name is used
+    if not moved_store.in_database("M26"):
+        datastore_mode.guard_store("M26", path)
+    return path
+
+
 class _Conn:
     def __init__(self, fam: "KlipperFamily", p: registry.Printer):
         self.fam, self.p = fam, p
@@ -88,19 +96,23 @@ class _Conn:
         self.detected: detect.Detected | None = None
         self.webcams: list[dict] = []
         self.spoolman_warning: str | None = None
+        self.warning_from: tuple = (None, None)    # (Moonraker's config, the Hub's address) the warning is worked out from
         self.spoolman_connected: bool | None = None    # Moonraker's own word; kept current by its notification
         self.nozzle: float | None = None         # [extruder] nozzle_diameter from Klipper's config
         self.lane_last: dict = {}                # lane_data values the kit last wrote (only changes are sent)
         self.job_state: str | None = None        # print_stats.state as last seen (job-end detection)
         self.updated: float | None = None
+        self.heard_at: float | None = None     # `updated` on the clock that no setting moves; ages are taken from it
         self.pm_session = uuid4().hex  # Opaque source identity across status updates in a subscription.
         self.pm_epoch: int | None = None  # Current subscription generation for auxiliary observations.
         self.pm_fields: dict[str, set[str]] = {}  # Fields actually reported within that generation.
         self.job_sample: tuple[int, float] | None = None  # Websocket drop count and time of last explicit state.
+        self.job_mark: float | None = None  # That state's time on the clock that no setting moves.
         self.sub: Subscriber | None = None
         self.lock = threading.RLock()
         self._stop = threading.Event()
         self._again = threading.Event()        # set up again (Klipper restarted, a key was added ...)
+        self.ask = threading.Event()           # read the job state again: the collector cannot place the last one
         self.ready = threading.Event()         # the first set-up attempt finished (any outcome)
         self._subscribed_before = False        # the subscriber's own thread only
         self.thread = threading.Thread(target=self._run, daemon=True, name=f"klipper-{p.serial}")
@@ -142,22 +154,23 @@ class _Conn:
             namespaces = [n for n in namespaces if n != lanes.NAMESPACE]   # the kit's own publishing
         d = detect.detect(objs, namespaces, str(info.get("hostname") or ""), hw)
         try:
-            detect.save(d, printer_dir(self.p.serial) / "detected.xml")
+            detect.save(d, _detected_path(self.p.serial))
         except OSError as e:
             log.warning("klipper %s: cannot save detected.xml: %s", self.p.serial, e)
         try:
             cams = c.webcams()
         except MoonrakerError:
-            cams = []
+            cams = self.webcams   # a failed read is no change: the last list stays, and an open camera view with it
         changes = self.spool_changes
         spool = c.spool_id() if "spoolman" in (c.server_info().get("components") or []) else None
         model, system = hw.model(d.model_key), hw.systems.get(d.system_key)
         adapter = adapters.get(system.adapter) if system else adapters.get("single")
         lane_db = c.db_get("lane_data") if system and system.adapter == "lanedata" else None
         try:
-            warn = kusage.spoolman_warning(c.server_config(), self.fam.reporting_url(), self.p.host)
+            basis = (c.server_config(), self.fam.reporting_url())
         except MoonrakerError:
-            warn = None
+            basis = (None, None)
+        warn = kusage.spoolman_warning(*basis, self.p.host)
         connected = kusage.spoolman_connected(c, self.spoolman_connected)
         try:
             ext = ((c.query({"configfile": ["settings"]}).get("configfile") or {}).get("settings") or {}).get("extruder")
@@ -172,9 +185,9 @@ class _Conn:
         with self.lock:
             spool = self.spool_id if changes != self.spool_changes else spool   # a tap since that read wins
             self.objects, self.detected, self.webcams, self.spool_id, self.lane_db = objs, d, cams, spool, lane_db
-            for gone in [o for o in self.status if o.startswith("gcode_macro ") and o not in objs]:
-                del self.status[gone]     # a macro this Klipper no longer has (a pack rolled back) must not look present
-            self.spoolman_warning, self.spoolman_connected = warn, connected
+            for gone in [o for o in self.status if o.startswith(("gcode_macro ", *SENSORS)) and o not in objs]:
+                del self.status[gone]     # a macro (a pack rolled back) or a sensor this Klipper no longer has
+            self.spoolman_warning, self.spoolman_connected, self.warning_from = warn, connected, basis
             self.nozzle = nozzle
         # set before the websocket starts: a Klipper event arriving on it afterwards must win over this
         self._set("connected" if d.model_key != "generic" else "unknown_model")
@@ -202,6 +215,11 @@ class _Conn:
             ok = False
             try:
                 ok = self._setup()
+            except datastore_mode.DatastoreRefused as exc:
+                # A late status delta from an earlier subscription cannot undo a refused setup.
+                with self.lock:
+                    self.detected = None
+                self._set("offline", f"{exc.reason}: {exc.action}")
             except Unauthorized:
                 self._set("unauthorized", "Moonraker wants an API key: add it with `spoolwarden klipper api-key`")
             except Offline as e:
@@ -216,8 +234,22 @@ class _Conn:
                 delay = self.fam.backoff[0]
                 from ... import work_admission
                 handled = 0
+                refused = None
                 while not self._again.wait(2) and not self._stop.is_set():
-                    requested = work_admission.request_time()
+                    if self.ask.is_set():
+                        self.ask.clear()
+                        self._read_job_state()
+                    try:
+                        requested = work_admission.request_time()
+                    except datastore_mode.DatastoreRefused as exc:
+                        if refused != exc.reason:
+                            log.warning("klipper %s: maintenance polling paused: %s %s",
+                                        self.p.serial, exc.reason, exc.action)
+                            refused = exc.reason
+                        continue
+                    if refused is not None:
+                        log.warning("klipper %s: maintenance polling resumed", self.p.serial)
+                        refused = None
                     if requested > handled:
                         handled = requested
                         try:
@@ -228,6 +260,21 @@ class _Conn:
                 continue
             self._again.wait(delay)
             delay = min(delay * 2, self.fam.backoff[1])
+
+    def _read_job_state(self) -> None:
+        """Klipper sends print_stats.state only when it changes: read it over HTTP and take it as a report of this
+        subscription, unless the subscription changed during the read."""
+        with self.lock:
+            drops = self.sub.drops if self.sub is not None else None
+        try:
+            report = self.client.query({"print_stats": ["state"]})
+        except (MoonrakerError, OSError, ValueError):
+            return
+        state = (report.get("print_stats") or {}).get("state") if isinstance(report, dict) else None
+        with self.lock:
+            same = self.sub is not None and self.sub.connected and self.sub.drops == drops
+        if same and isinstance(state, str):
+            self._on_status({"print_stats": {"state": state}})
 
     def effective_state(self) -> str:
         """The state, with a websocket that has been down for `offline_after` seconds counting as offline (the
@@ -291,9 +338,9 @@ class _Conn:
             if now != self.job_state:
                 log.info("klipper %s: print %s -> %s", self.p.serial, self.job_state, now)
             self.job_state = now
-            self.updated = time.time()
+            self.updated, self.heard_at = time.time(), elapsed.seconds()
             if isinstance(reported, dict) and "state" in reported:
-                self.job_sample = (epoch, self.updated)
+                self.job_sample, self.job_mark = (epoch, self.updated), self.heard_at
             if self.state not in ONLINE and self.detected is not None and self.state != "klippy_not_ready":
                 self.state = "connected" if self.detected.model_key != "generic" else "unknown_model"
         if klippy.get("state") in ("shutdown", "error", "startup"):
@@ -331,12 +378,14 @@ class KlipperFamily(LoadsMixin):
                  browser_factory=None, offline_after: float = OFFLINE_AFTER, sync_every: float = SYNC_EVERY):
         self.sm, self.hw, self.mr_factory, self.backoff = spoolman, hw_loader, mr_factory, backoff
         self.offline_after, self.sync_every = offline_after, sync_every
+        self._reuse_seen: dict = {}      # (spool number, `registered`) -> the number was used before (`reused_usage`)
         self._stop_sync = threading.Event()
+        self._sync_refusal = None  # last registry refusal reported by the periodic sync
         self._sync_thread: threading.Thread | None = None
         self._conns: dict[str, _Conn] = {}
         self._lock = threading.Lock()
         self._listeners: list = []
-        self._spools: tuple[float, list] = (0.0, [])
+        self._spools: tuple[float, list] = (float("-inf"), [])  # Cached list and read time, always expired initially.
         self._started = False
         self._scan_lock = threading.Lock()
         self._scan_ended = float("-inf")
@@ -353,17 +402,41 @@ class KlipperFamily(LoadsMixin):
         self._follow_start()
         if self._browser_factory is not None:
             self._browser = self._browser_factory(self._mdns_found).start()
-        self.sync()
+        self._try_sync(starting=True)
         self._stop_sync.clear()
         self._sync_thread = threading.Thread(target=self._sync_loop, daemon=True, name="klipper-sync")
         self._sync_thread.start()
+
+    def _try_sync(self, *, starting: bool = False) -> None:
+        try:
+            self.sync()
+            if not starting:
+                self._forget_twins()
+        except (datastore_mode.DatastoreRefused, moved_store.StoreError) as exc:
+            refusal = datastore_mode.pause_note(exc)      # a database away at the start too: tried again each round
+            if self._sync_refusal != refusal:
+                log.warning("klipper: registry sync paused: %s %s", *refusal)
+                self._sync_refusal = refusal
+        else:
+            if self._sync_refusal is not None:
+                log.info("klipper: registry sync resumed")
+                self._sync_refusal = None
+
+    def _publish_reuse(self) -> None:
+        """Tell the printers' port which spool numbers were used before (`reused_usage`)."""
+        try:
+            if demo.is_on() or not self._conns or config.load().get("inventory_backend") != "native":
+                return
+            reused_usage.publish(InventoryClient(NATIVE_URL), self._reuse_seen, kusage._local_addrs())
+        except Exception as exc:  # noqa: BLE001 - the inventory or the settings are away: told again the next round
+            log.debug("klipper: the printers' port cannot be told of reused spool numbers (%s)", type(exc).__name__)
 
     def _sync_loop(self) -> None:
         """Pick up registry changes made by another process (the CLI): add, remove, a new host or API key."""
         while not self._stop_sync.wait(self.sync_every):
             try:
-                self.sync()
-                self._forget_twins()
+                self._try_sync()
+                self._publish_reuse()
             except Exception:  # noqa: BLE001 - an unreadable registry: try again next round
                 log.exception("klipper: registry sync failed")
 
@@ -407,6 +480,7 @@ class KlipperFamily(LoadsMixin):
                 c.stop()
             return
         want = {p.serial: p for p in registry.load().values() if p.family == "klipper" and p.configured and p.host}
+        kusage.publish_addresses_soon(want)
         start, stop, republish = [], [], []
         with self._lock:
             for pid, c in list(self._conns.items()):
@@ -475,6 +549,12 @@ class KlipperFamily(LoadsMixin):
         with self._lock:
             return self._conns.get(pid)
 
+    def ask_job_state(self, pid: str) -> None:
+        """Have the printer's worker read its job state again within its next round (about 2 s)."""
+        c = self._conn(pid)
+        if c is not None:
+            c.ask.set()
+
     def _need(self, pid: str) -> _Conn:
         c = self._conn(pid)
         if c is None:
@@ -496,14 +576,16 @@ class KlipperFamily(LoadsMixin):
 
     def verified(self, pid: str) -> bool | None:
         c = self._conn(pid)
-        d = c.detected if c is not None else detect.read(printer_dir(pid) / "detected.xml")
+        path = _detected_path(pid)
+        d = c.detected if c is not None else detect.read(path)
         return d.verified if d is not None else None
 
     def model(self, pid: str):
         """(Model, System, adapter) for the printer, from its last detection (generic single when unknown)."""
         hw = self.hw()
         c = self._conn(pid)
-        d = c.detected if c is not None and c.detected else detect.read(printer_dir(pid) / "detected.xml")
+        path = _detected_path(pid)
+        d = c.detected if c is not None and c.detected else detect.read(path)
         model = hw.model(d.model_key if d else "generic")
         system = hw.systems.get(d.system_key if d else "single") or hw.systems.get("single")
         return model, system, adapters.get(system.adapter if system else "single")
@@ -521,9 +603,14 @@ class KlipperFamily(LoadsMixin):
         return adapter.read(st, sid, db, model, system, self.hw()), adapter.name, (st.get("print_stats") or {}).get("state")
 
     def slot_map(self, pid: str) -> dict:
-        """The owner's slot map (kmanual.load_map), read again only when the file changed."""
+        """The owner's slot map (kmanual.load_map), read again only when the file changed (from the database:
+        every time)."""
+        if moved_store.in_database("M27"):
+            return kmanual.load_map(pid)
+        path = kmanual._path(pid)
+        datastore_mode.guard_store("M27", path)
         try:
-            mtime = kmanual._path(pid).stat().st_mtime_ns
+            mtime = path.stat().st_mtime_ns
         except OSError:
             mtime = None
         with self._lock:
@@ -554,6 +641,9 @@ class KlipperFamily(LoadsMixin):
         try:
             spools = inventory_provider(self.sm).list_spools() or []
         except Exception as e:  # noqa: BLE001 - Spoolman down: slots show no spool, status still answers
+            refused = datastore_mode.refusal_from(e)
+            if refused is not None:
+                raise refused from None
             log.info("klipper status: Spoolman unavailable (%s)", type(e).__name__)
             self._spools = (time.monotonic() - SPOOL_CACHE + SPOOL_RETRY, spools)    # the old list stands in meanwhile
             return spools
@@ -561,7 +651,7 @@ class KlipperFamily(LoadsMixin):
         return spools
 
     def forget_spools(self) -> None:
-        self._spools = (0.0, self._spools[1])
+        self._spools = (float("-inf"), self._spools[1])
 
     def summary(self, pid: str) -> dict | None:
         c = self._conn(pid)
@@ -578,7 +668,8 @@ class KlipperFamily(LoadsMixin):
         """What the event watcher reads (None for a printer with no connection): `state` (the connection's), `print`
         (print_stats.state), `job`, `percent`, `message` (print_stats.message, Klipper's own error text), `sensors`
         ({object: filament_detected} for the runout sensors that are switched on) and `slot` ({label, present} of the
-        filament system's active slot, None when it has none or does not say; left out when `slot` is False, which
+        filament system's active slot, None when it has none or does not say (always for one extruder, whose sensors
+        are in `sensors`); left out when `slot` is False, which
         saves reading the filament system on every temperature update)."""
         c = self._conn(pid)
         if c is None:
@@ -586,12 +677,12 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             st = dict(c.status)
         ps = st.get("print_stats") or {}
-        sensors = {k: v["filament_detected"] for k, v in st.items()
-                   if k.startswith(SENSORS) and isinstance(v, dict) and isinstance(v.get("filament_detected"), bool)
-                   and v.get("enabled", True) is not False}
+        sensors = sensor_values(st)
         active = None
         try:
-            units = self.slots(pid) if slot else []
+            units = self.slots(pid) if slot and self.model(pid)[2].name != "single" else []
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - an odd status must not stop the watcher
             units = []
         for u in units:
@@ -601,6 +692,21 @@ class KlipperFamily(LoadsMixin):
         return {"state": c.effective_state(), "print": ps.get("state"), "job": ps.get("filename") or "",
                 "percent": _percent(st), "message": clean_text(ps.get("message") or ""), "sensors": sensors,
                 "slot": active}
+
+    def _spoolman_warning(self, c) -> str | None:
+        """The warning of `c`, worked out again when the listener was switched since Moonraker was asked."""
+        with c.lock:
+            (configuration, at), warning = c.warning_from, c.spoolman_warning
+        try:
+            url = self.reporting_url()
+        except Exception as e:                  # settings in a file or database that does not answer: status still does
+            log.debug("klipper %s: cannot read the settings (%s); the last warning stays", c.p.serial, type(e).__name__)
+            return warning
+        if configuration is not None and url != at:
+            warning = kusage.spoolman_warning(configuration, url, c.p.host)
+            with c.lock:
+                c.spoolman_warning, c.warning_from = warning, (configuration, url)
+        return warning
 
     def reporting_url(self, url=None):
         if url is None:
@@ -629,7 +735,7 @@ class KlipperFamily(LoadsMixin):
         wanted = dict(c.sub.objects)
         if not wanted or len(wanted) > 128:
             return None
-        observed = time.time()
+        observed = elapsed.seconds()
         spool_id = c.client.spool_id()
         values = c.client.query(wanted)
         db = c.client.db_get("lane_data") if system and system.adapter == "lanedata" else None
@@ -681,15 +787,18 @@ class KlipperFamily(LoadsMixin):
             state = GCODE_STATE.get(c.job_state, "UNKNOWN")
             session = c.pm_session
             drops, observed = c.job_sample
+            status_at = c.updated                # any status of this session; job_sample above is the state's own age
+            marks = {"updated_mark": c.job_mark, "status_mark": c.heard_at}
             fresh = {obj: {key: c.status[obj][key] for key in keys} for obj, keys in c.pm_fields.items()}
             progress = fresh.get("virtual_sdcard", {}).get("progress")
         model, system, adapter = self.model(pid)
         units = adapter.read(fresh, None, None, model, system, self.hw())
         if not sub.connected or sub.drops != drops:
             return None
-        if not any(slot.present is not None for unit in units for slot in unit.slots):
-            units = ()
-        return {"gcode_state": state, "updated": observed, "session": session,
+        if adapter.name == "single" or not any(slot.present is not None for unit in units for slot in unit.slots):
+            units = ()    # one extruder's sensor is for its slot's words only: no job decision rests on it
+        return {"gcode_state": state, "updated": observed, "status_at": status_at, **marks,
+                "session": session, "temps": _temps(fresh),
                 "percent": progress * 100 if type(progress) in (int, float) and 0 <= progress <= 1 else None,
                 "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
 
@@ -701,13 +810,15 @@ class KlipperFamily(LoadsMixin):
         with c.lock:
             st, updated, message = dict(c.status), c.updated, c.message
         state = c.effective_state()
-        p = registry.load().get(pid)
         try:
             units = self.slots(pid)
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - an odd status must not fail the whole answer
             log.exception("klipper %s: cannot read slots", pid)
             units = []
         by_id = {s.get("id"): s for s in self._spool_list()}
+        single = bool(units) and self.model(pid)[2].name == "single"
         ams = []
         for u in units:
             ams.append({"unit": u.unit, "label": u.label, "kind": u.kind, "type_name": u.kind.title(),
@@ -718,6 +829,10 @@ class KlipperFamily(LoadsMixin):
                              "spool": _spool_view(by_id[s.spool_id]) if s.spool_id in by_id else None,
                              "spool_id": s.spool_id}
                             for i, s in enumerate(u.slots)]})
+            if single:    # a sensor that reads empty must not hide the active spool: 0.8.2 said null here
+                for slot in ams[-1]["slots"]:
+                    if slot["present"] is False and slot["spool_id"] is not None:
+                        slot.update(present=None, sensor_empty=True)
         ps = st.get("print_stats") or {}
         info = ps.get("info") or {}
         notes = [message] if state == "klippy_not_ready" and message else []
@@ -735,17 +850,48 @@ class KlipperFamily(LoadsMixin):
             "updated": int(updated) if updated else None, "family": "klipper", "state": state,
         }
         with c.lock:
-            out["spoolman_warning"] = kusage.with_connection(c.spoolman_warning, c.spoolman_connected)
+            out["spoolman_warning"] = kusage.with_connection(self._spoolman_warning(c), c.spoolman_connected)
+        asked = self.reused_notes(pid)
+        if asked:
+            out["notes"] = notes + asked        # the web app and the setup page show the notes
+            out["reused"] = asked               # the command line and the app show these
         from .. import auto_slot
         try:
             adapter_name = self.model(pid)[2].name
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001
             adapter_name = None
         return auto_slot.annotate(pid, out, adapter=adapter_name)
 
     # --- usage ---------------------------------------------------------------------------------------------------
-    def usage(self, pid: str, days: float) -> list[dict]:
-        return kusage.entries(pid, days)
+    def usage(self, pid: str, days: float, *, evidence=False) -> list[dict]:
+        rows = kusage.entries(pid, days, evidence=evidence)
+        p = registry.load().get(pid)
+        if p is None or demo.is_on() or config.load().get("inventory_backend") != "native":
+            return rows
+        try:
+            refused = reused_usage.read(InventoryClient(NATIVE_URL), reused_usage.REFUSED, [])
+        except Exception as exc:  # noqa: BLE001 - the inventory is away: the log still lists
+            log.warning("klipper usage %s: refused reports cannot be read (%s)", pid, type(exc).__name__)
+            return rows
+        return reused_usage.merge(rows, refused, p.host, kusage._local_addrs(), registry.display_name(p),
+                                  time.time() - days * 86400)
+
+    def catch_up_waiting(self) -> None:
+        """The 5-minute round: each connected printer whose jobs wait for a catch-up takes them up now, not only at its
+        next job end. A printer removed by the command line loses its Checks counts here."""
+        if demo.is_on():
+            return
+        gone = {pid for pid in kusage.kept_printers() if self._conn(pid) is None}
+        if gone:
+            for pid in gone - set(registry.peek()):
+                kusage.forget(pid)
+        kusage.keep_waiting()
+        for pid in sorted(kusage.waiting_printers() | set(self._conns.copy())):     # each is looked at once after a start
+            c = self._conn(pid)
+            if c is not None and c.state in ONLINE:
+                kusage.catch_up_if_waiting(pid, c.client, known=self._job_spool(c))
 
     def _record_job(self, pid: str) -> None:
         c = self._conn(pid)
@@ -770,17 +916,28 @@ class KlipperFamily(LoadsMixin):
             return
         with c.lock:
             spool_id = kusage.job_spool_id(job, c.spool_id)
-        spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
+        known = self._job_spool(c)
+        spool, origin = known(spool_id)
+        kusage.record(pid, job, spool_id, spool=spool, origin=origin, client=c.client, known=known)
+
+    def _job_spool(self, c):
+        """What the Hub knows of a job's spool number on printer `c`: a function giving (spool, origin). The origin,
+        and with it the price, is taken only when the printer reports to this inventory (asked once)."""
         from ...inventory_identity import observation
-        origin = observation(spool)
-        if origin:
-            try:
-                report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
-            except MoonrakerError:
-                report = {}
-            if report.get("match") != "same":
-                origin = {}
-        kusage.record(pid, job, spool_id, spool=spool, origin=origin)
+
+        same: list[bool] = []       # the answer about the printer's inventory, once asked
+
+        def known(spool_id):
+            spool = next((row for row in self._spool_list() if row.get("id") == spool_id), None) if spool_id else None
+            origin = observation(spool)
+            if origin and not same:
+                try:
+                    report = kusage.spoolman_report(c.client.server_config(), self.reporting_url(), c.p.host)
+                except (MoonrakerError, OSError):     # OSError: the settings are in a database that does not answer
+                    report = {}
+                same.append(report.get("match") == "same")
+            return spool, origin if origin and same[0] else {}
+        return known
 
     # --- camera --------------------------------------------------------------------------------------------------
     def camera_url(self, pid: str) -> str | None:

@@ -24,7 +24,7 @@ def test_x0375_no_note_when_a_password_is_set_or_enterprise_was_already_on(env):
 def test_x0375_the_page_toggle_reply_carries_the_note(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cli, "_apply_selection", lambda cfg, chosen, ask=None: None)
     monkeypatch.setattr(ops_system, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(config, "save", lambda cfg: None)
+    monkeypatch.setattr(config, "save", lambda cfg, **kw: None)
     monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: None)
     r = setup_helper.handle({"op": "module", "code": CODE, "name": "enterprise", "on": True})
     assert r["ok"] is True and any("backups stop" in n for n in r["notes"])
@@ -34,9 +34,9 @@ def test_x0375_the_command_line_says_it_too(env, monkeypatch):  # noqa: F811
     from spoolwarden import address_cli, modules
     from spoolwarden.cli import cmd_features, context
     seen = []
-    monkeypatch.setattr(context, "_save_and_apply", lambda cfg, notes=(): seen.extend(notes) or 0)
+    monkeypatch.setattr(context, "_save_and_apply", lambda cfg, notes=(), **_: seen.extend(notes) or 0)
     monkeypatch.setattr(address_cli, "after_features", lambda *a, **k: None)
     cfg = config.load()
     cfg["modules"] = {n: n in ("server", "enterprise") for n in modules.MODULES}
-    assert cmd_features._features_report(cfg, frozenset({"server"}), {"enterprise"}) == 0
+    assert cmd_features._features_report(cfg, frozenset({"server"}), {"enterprise"}, read=cfg) == 0
     assert any("backups stop" in n for n in seen)

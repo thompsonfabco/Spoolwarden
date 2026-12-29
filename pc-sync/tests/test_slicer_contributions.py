@@ -75,7 +75,7 @@ def test_superslicer_requires_local_data_dir_and_validates_filament(monkeypatch,
     (tmp_path / "filament").mkdir()
     files = {"PETG.ini": b"filament_type = PETG\n"}
     state = tmp_path / "managed"
-    with pytest.raises(ValueError, match="close the slicer"):
+    with pytest.raises(ValueError, match="close SuperSlicer"):
         install(replace(adapter, running=lambda: True), files, state, apply=True)
     assert not (tmp_path / "filament" / "PETG.ini").exists()
     with pytest.raises(ValueError, match="unsupported filament setting"):

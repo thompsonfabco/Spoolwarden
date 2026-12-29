@@ -11,6 +11,7 @@ its `base`, plus ":<subject id>" when the kind is `keyed` (print-paused:<printer
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import re
 
 SEVERITIES = ("info", "ok", "warn", "bad")
@@ -43,6 +44,7 @@ _SPOOL_CHANGE = ("spool", "before_location", "after_location", "before_grams", "
                  "before_home",       # its home then ("" when it came from no place), so that undo restores the mark exactly
                  "inventory_authority", "spool_registered",  # Identity of the observed inventory record.
                  "batch",      # batch: all spool events of one request
+                 "save",       # "<save>:<number>" of a spool made by a save that is finished once (inventory.save_replay)
                  # what opening a spool by linking its tag changed, so an undo can put it back
                  "before_first_used", "before_comment", "took_tag_from")
 # Every print.* event of one print run and its usage.recorded carry `run`; Klipper ones also `printer_job`.
@@ -64,6 +66,8 @@ def _kinds() -> dict[str, Kind]:
     add("print.finished", "ok", ("job", "minutes") + _RUN, CLEARS, "print-paused")
     add("print.failed", "bad", ("job", "percent", "reason", "error") + _RUN, CLEARS, "print-paused")
     add("printer.error", "bad", ("code", "text"))
+    # an alert a saved rule sent; `event` is the number of the event that set it off, `held`: it reached a limit
+    add("rule.alert", ("warn", "info", "bad"), ("rule", "message", "trigger", "event", "held"))
     add("printer.offline", "warn", (), RAISES, "printer-offline")
     add("printer.online", "ok", (), CLEARS, "printer-offline")
     add("usage.recorded", "info", ("printer", "job", "spool", "material", "grams", "entry",
@@ -91,7 +95,7 @@ def _kinds() -> dict[str, Kind]:
     add("backup.finished", "ok", ("file", "bytes", "encrypted", "nightly"))
     add("backup.failed", "warn", ("reason", "nightly"))
     add("device.paired", "info", ("kind",))
-    add("device.removed", "info", ("kind",))
+    add("device.removed", "info", ("kind", "reason", "days"), choices=(("reason", ("idle",)),))
     add("settings.changed", "info", ("group", "names", "feature", "on", "changes"))
     add("printer.added", "info", ("family", "names"))
     add("printer.changed", "info", ("family", "names"))
@@ -99,6 +103,8 @@ def _kinds() -> dict[str, Kind]:
     add("catalog.changed", "info", ("what", "entry", "version"),
         choices=(("what", ("entry_added", "entry_removed", "updated", "rolled_back")),))
     add("usage.undone", "info", ("printer", "job", "spool", "grams", "entry", "ended", "inventory_authority", "spool_registered"))
+    # a printer's usage report on the printer listener: an audit fact of the debit, never counted (its job's entry is)
+    add("usage.reported", "info", ("printer", "spool", "grams", "entry"))
     add("record.changed", "info", ("record", "what"), choices=(("what", ("revised", "undone")),))
     add("auth.login", "info", ("method", "ip", "surface"))
     add("auth.login_failed", "warn", ("username", "method", "ip", "reason", "suppressed"))  # suppressed: RTA-X0176
@@ -148,6 +154,7 @@ def _kinds() -> dict[str, Kind]:
     add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor", "db_reachable",
                                                              "login"))
     add("enterprise.context_key_rotated", "info", ("actor", "reason"))
+    add("enterprise.removed", "warn", ("backup", "moved_database_xml", "mode"))
     return out
 
 
@@ -176,7 +183,7 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "enterprise.audit_rejected", "siem.gap", "siem.anchor",
     "audit.pruned", "audit.restored", "audit.spool_broken", "audit.chain_merge",
     "enterprise.db_state", "enterprise.db_drill", "enterprise.db_upgraded", "enterprise.db_config_missing",
-    "enterprise.break_glass", "enterprise.context_key_rotated",
+    "enterprise.break_glass", "enterprise.context_key_rotated", "enterprise.removed",
 })
 
 # Security kinds: always stored and forwarded, whatever the activity-audit switch says (only the other kinds follow
@@ -189,10 +196,10 @@ SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.", 
 SECURITY_KINDS: frozenset[str] = frozenset(
     {n for n in KINDS if n.startswith(SECURITY_PREFIXES)}
     | {"device.paired", "device.removed", "hub.restored", "settings.changed"})
-NON_SECURITY_KINDS: frozenset[str] = frozenset({
+NON_SECURITY_KINDS: frozenset[str] = frozenset({  # the kinds the activity-audit switch governs
     "print.started", "print.paused", "print.runout", "print.resumed", "print.finished", "print.failed",
     "printer.error", "printer.offline", "printer.online", "printer.added", "printer.changed", "printer.removed",
-    "usage.recorded", "usage.undone", "spool.low", "spool.ok",
+    "rule.alert", "usage.recorded", "usage.undone", "usage.reported", "spool.low", "spool.ok",
     "spool.added", "spool.opened", "spool.weighed", "spool.moved", "spool.emptied", "spool.loaded", "spool.unloaded",
     "spool.returned", "slot.cleared", "storage.low", "storage.ok", "condition.cleared", "location.renamed",
     "device.down", "device.up", "humidity.high", "humidity.ok", "check.failed", "check.ok",
@@ -211,6 +218,15 @@ SECURITY_MATCH: tuple[str, ...] = SECURITY_PREFIXES + tuple(sorted(n for n in SE
 # spool events (web/event_outbox.py, POST api/events/web); the Hub sets their actor to the unit (F-093)
 WEB_HANDOVER_SECURITY_KINDS: frozenset[str] = frozenset({"auth.denied"})
 
+# The kinds the command line hands to the running Hub when it runs as the service user (cli/event_handover.py, POST
+# api/events/cli): the changes the commands make to printers, records and the catalog. No security kind (D432): the
+# Hub records them under its own paired device, never as the command line's actor (which only the root helper may write),
+# so a security event of a command run as the service user (device.removed) is named in the command's Warning instead.
+CLI_HANDOVER_KINDS: frozenset[str] = frozenset({
+    "printer.added", "printer.changed", "printer.removed", "record.changed", "catalog.changed",
+    "extension.presets.export_failed",
+})
+
 
 def is_security(name: str) -> bool:
     """A kind of SECURITY_KINDS; a name the catalogue does not hold counts by its prefix (fails closed for auth.* ...)."""
@@ -218,14 +234,30 @@ def is_security(name: str) -> bool:
     return name in SECURITY_KINDS or name.startswith(SECURITY_PREFIXES)
 
 
+_plugins_as_of = object()  # replaced by forget_contributed_kinds
+
+
 def contributed_kinds() -> dict[str, Kind]:
     """Installed trusted schema contributions, including disabled modules for historical reads.
 
     Only namespaced momentary operational events are accepted here. Security events,
-    built-in kinds and condition transitions remain centrally governed.
+    built-in kinds and condition transitions remain centrally governed. The plugin folder
+    is read once and again after `forget_contributed_kinds`.
     """
-    from .core.plugins import discover_plugins
+    from .core import plugins
 
+    return dict(_contributed(plugins.discover_plugins, _plugins_as_of))
+
+
+def forget_contributed_kinds() -> None:
+    """Read the plugins again at the next question: they were loaded, turned on or off, installed or removed."""
+    global _plugins_as_of
+    _plugins_as_of = object()     # a scan already running keeps its answer under the old one
+
+
+@functools.lru_cache(maxsize=1)
+def _contributed(discover_plugins, as_of) -> dict[str, Kind]:
+    """`contributed_kinds` from the plugins `discover_plugins` finds; another finder or `as_of` is another answer."""
     out: dict[str, Kind] = {}
     for owner, plugin in sorted(discover_plugins(include_entry_points=False).items()):
         if not plugin.trusted:

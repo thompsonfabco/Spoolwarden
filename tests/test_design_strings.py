@@ -7,6 +7,7 @@ the hand-written Kotlin of the app (the whole main source set) and the page scri
 Today's literals are in allowlists/strings/ (one file per source file), one line each: `<path> | <literal> | <reason>`. A literal outside the
 list fails, and so does a line whose literal is gone (09 open point 4).
 """
+import importlib.util
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -21,7 +22,9 @@ STRINGS_JS = ROOT / "strings" / "strings.js"
 STRINGS_XML = ROOT / "android" / "app" / "src" / "main" / "res" / "values" / "strings.xml"
 ALLOWLIST = TESTS / "allowlists" / "strings"
 
-RESERVED = {"product": "app_name", "command": "command_name"}
+# placeholder -> the catalogue key whose text replaces it
+RESERVED = {"product": "app_name", "command": "command_name", "check_unit": "check_unit_name"}
+WEB_ONLY_KEYS: set[str] = set()  # catalogue keys that strings.xml leaves out, because only the web pages read them
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 LETTER = re.compile(r"[A-Za-z]")
 PRINTF = re.compile(r"%(?:(\d+)\$([sd])|%)")
@@ -83,9 +86,10 @@ def placeholders(value):
 
 def catalogue_problems(raw, js, xml):
     """Differences between the source and the generated files (test 7, first half)."""
-    want = source_texts(raw)
+    texts = source_texts(raw)
     out = []
-    for label, got in (("strings.js", js_texts(js)), ("strings.xml", xml_texts(xml))):
+    for label, got, left_out in (("strings.js", js_texts(js), set()), ("strings.xml", xml_texts(xml), WEB_ONLY_KEYS)):
+        want = {key: text for key, text in texts.items() if key not in left_out}
         if list(got) != list(want) and set(got) == set(want):
             out.append(f"{label}: keys are in another order than en.json")
         for key in sorted(set(want) ^ set(got)):
@@ -194,6 +198,29 @@ def test_generated_strings_equal_the_catalogue():
     raw = json.loads(SOURCE.read_text(encoding="utf-8"))
     problems = catalogue_problems(raw, STRINGS_JS.read_text(encoding="utf-8"), STRINGS_XML.read_text(encoding="utf-8"))
     assert not problems, "\n".join(problems)
+
+
+def test_the_app_gets_no_key_that_only_the_web_pages_read():
+    _, js, xml = _generated()
+    assert WEB_ONLY_KEYS <= set(js_texts(js))
+    assert not WEB_ONLY_KEYS & set(xml_texts(xml))
+
+
+APP_SOURCE = ROOT / "android" / "app" / "src" / "main"  # the app's main source set: Kotlin and resource files that name catalogue keys
+USED_KEY = re.compile(r"\bR\.(?:string|plurals)\.([a-z0-9_]+)|@(?:string|plurals)/([a-z0-9_]+)")  # a catalogue key as Kotlin or XML names it
+
+
+def test_no_key_the_app_uses_is_left_out_of_its_texts():
+    """The web-only lists (here and in the generator) are checked against what the app's own sources read."""
+    spec = importlib.util.spec_from_file_location("build_tokens", ROOT / "tokens" / "build_tokens.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    used = {a or b for p in APP_SOURCE.rglob("*") if p.suffix in (".kt", ".xml") and p.name != "strings.xml"
+            for a, b in USED_KEY.findall(p.read_text(encoding="utf-8"))}
+    assert used, "the scan found no key the app reads"
+    left_out = used & (WEB_ONLY_KEYS | set(generator.WEB_ONLY_KEYS))
+    assert not left_out, f"the app reads keys that strings.xml leaves out: {sorted(left_out)}"
+    assert used <= set(xml_texts(STRINGS_XML.read_text(encoding="utf-8"))), sorted(used - set(xml_texts(STRINGS_XML.read_text(encoding="utf-8"))))
 
 
 EXPECTED_PLURAL_FORMS = {
@@ -370,3 +397,9 @@ def test_plants_are_found():
     found = {("a.kt", "Save"): 3}
     assert literal_verdict(found, {}) == (["a.kt:3: Save"], [])
     assert literal_verdict(found, {("a.kt", "Save"): "r", ("a.kt", "Gone"): "r"}) == ([], ["a.kt | Gone"])
+
+
+def test_the_older_hub_notice_asks_for_the_button_by_its_word():
+    russian = json.loads((ROOT / "strings" / "ru.json").read_text(encoding="utf-8"))
+    assert russian["common_discard"] == "Отбросить"  # the button under the notice
+    assert "отбросьте" in russian["add_save_older_hub"]

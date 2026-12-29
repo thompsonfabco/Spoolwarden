@@ -105,7 +105,7 @@ def test_state_carries_report_pending_printers_old_data_and_the_two_states(c, au
     monkeypatch.setattr(inventory_backends, "fail_closed", lambda cfg: types.SimpleNamespace(
         case="native_off", text="Not finished.", fix="sudo spoolwarden modules apply"), raising=False)
     monkeypatch.setattr(moonraker_takeover, "state", lambda cfg: types.SimpleNamespace(
-        on=True, armed=False, port_holder="free", printer_edits=False), raising=False)
+        on=True, armed=False, port_holder="free", port_reason="", printer_edits=False), raising=False)
     body = c.get("/api/inventory/state", headers=auth).json()
     assert body["report"]["counts"] == {"vendors": 1, "filaments": 2, "spools": 3}
     assert "10.9.8.7" not in str(body["report"]) and "10.9.8.7" not in str(body["printers_pending"])
@@ -114,7 +114,7 @@ def test_state_carries_report_pending_printers_old_data_and_the_two_states(c, au
     assert body["old_data"][0] == {"name": "inventory.db.old-1", "kind": "store", "date": "2026-12-01", "size": 2048}
     assert body["old_data"][1]["size"] == 10 and body["old_data"][1]["kind"] == "managed"
     assert body["fail_closed"] == {"case": "native_off", "text": "Not finished.", "fix": "sudo spoolwarden modules apply"}
-    assert body["listener"] == {"on": True, "armed": False, "port_holder": "free", "printer_edits": False}
+    assert body["listener"] == {"on": True, "armed": False, "port_holder": "free", "port_reason": "", "printer_edits": False}
 
 
 def test_report_is_404_no_report_without_one_and_the_dict_with_one(c, auth, monkeypatch):
@@ -205,7 +205,9 @@ def test_the_web_unit_may_reach_exactly_the_new_routes():
     reached = {("GET", "/api/inventory/state"), ("GET", "/api/inventory/api-clients"), ("GET", "/api/inventory/report"), ("GET", "/api/inventory/fields/{entity}"),
                ("GET", "/api/inventory/currency"), ("PATCH", "/api/vendors/{id:int}")}
     admin_only = {("POST", "/api/inventory/fields/{entity}/{key}"), ("PUT", "/api/inventory/currency"),
-                  ("DELETE", "/api/filaments/{id:int}"), ("DELETE", "/api/vendors/{id:int}"), ("POST", "/api/demo/start")}
+                  ("DELETE", "/api/filaments/{id:int}"), ("DELETE", "/api/vendors/{id:int}"), ("POST", "/api/demo/start"),
+                  ("POST", "/api/inventory/klipper-jobs/go-on"),
+                  ("POST", "/api/inventory/klipper-jobs/seen")}
     assert reached <= set(WEB_ROUTES) and not admin_only & set(WEB_ROUTES)
     declared = {(s.method, s.path) for s in routes_inventory.ROUTES}
     assert declared == reached | admin_only

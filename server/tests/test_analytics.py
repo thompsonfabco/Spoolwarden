@@ -31,6 +31,7 @@ class FakeSpoolman:
 
     def use(self, spool_id, grams):
         self.uses.append((spool_id, grams))
+        return self.spools[spool_id]          # the inventory answers a deduction with the spool
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +57,71 @@ def _make_3mf(used_g: float = 42.5, ftype: str = "PLA", color: str = "#FF0000") 
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("Metadata/slice_info.config", xml)
     return buf.getvalue()
+
+
+PRINTER = "01P00A000000021"  # the printer of the count cases
+NOW = dt.datetime(2026, 12, 15, 12, tzinfo=dt.timezone.utc).timestamp()  # their clock
+PRINT = "c" * 32  # one print's id
+
+
+def _counts(monkeypatch, rows, undone=()):
+    """(the analytics month by key, the printer's own month by key) of logged rows; `undone` are indexes into them."""
+    registry.upsert(registry.Printer(serial=PRINTER, ip="192.0.2.21", access_code="12345678", name="Workshop X1"))
+    monkeypatch.setattr(busage, "_now", lambda: NOW)
+    logged = [busage.append(PRINTER, {"job": "part", "spool_id": 70 + n, "slot": "A1", "observe": False, **row})
+              for n, row in enumerate(rows)]
+    for n in undone:
+        busage._write_line(PRINTER, {"undo": logged[n]["id"], "at": busage._iso(NOW)})
+    view = analytics.view(months=3, sm=FakeSpoolman(), now=NOW)
+    own = busage.entries(PRINTER, 90, by="month")["months"]
+    for month in own:           # both readers follow one rule
+        seen = next(m for m in view["months"] if m["month"] == month["month"])
+        assert {k: month[k] for k in ("grams", "prints", "unfinished_prints")} == {k: seen[k] for k in ("grams", "prints", "unfinished_prints")}
+    return {m["month"]: m for m in view["months"]}, view
+
+
+def test_two_rows_of_one_print_are_one_print(monkeypatch):
+    months, view = _counts(monkeypatch, [{"grams": 21.92, "print_id": PRINT, "outcome": "failed"},
+                                         {"grams": 9.6, "print_id": PRINT, "outcome": "failed"},
+                                         {"grams": 25.0, "print_id": "d" * 32, "outcome": "finished"}])
+    month = months["2026-12"]
+    assert month["prints"] == 2 and month["grams"] == 56.52 and month["unfinished_prints"] == 1
+    assert month["unfinished_grams"] == 31.52 and month["by_printer"][0]["prints"] == 2
+    biggest = next(i["text"] for i in view["insights"] if "biggest" in i["key"])
+    assert "32" in biggest or "31.5" in biggest        # the print's total, not its largest row
+
+
+def test_old_rows_without_a_print_id_count_one_each(monkeypatch):
+    month = _counts(monkeypatch, [{"grams": 21.92}, {"grams": 9.6}])[0]["2026-12"]
+    assert month["prints"] == 2 and month["grams"] == 31.52
+
+
+@pytest.mark.parametrize("undone,prints,grams", [((0,), 1, 9.6), ((1,), 1, 21.92), ((0, 1), 0, 0)])
+def test_a_print_counts_while_one_of_its_rows_remains(monkeypatch, undone, prints, grams):
+    rows = [{"grams": 21.92, "print_id": PRINT}, {"grams": 9.6, "print_id": PRINT}]
+    month = _counts(monkeypatch, rows, undone)[0]["2026-12"]
+    assert month["prints"] == prints and month["grams"] == grams
+
+
+@pytest.mark.parametrize("undone,home", [((), "2026-11"), ((0,), "2026-12")])
+def test_a_print_over_two_months_counts_in_its_earliest_remaining_month(monkeypatch, undone, home):
+    rows = [{"grams": 5.0, "print_id": PRINT, "at": "2026-11-30T23:59:59Z"},
+            {"grams": 7.0, "print_id": PRINT, "at": "2026-12-01T00:00:01Z"}]
+    months = _counts(monkeypatch, rows, undone)[0]
+    assert {k: m["prints"] for k, m in months.items()} == {"2026-10": 0, "2026-11": 0, "2026-12": 0, home: 1}
+    assert months["2026-12"]["grams"] == 7.0 and months["2026-11"]["grams"] == (0 if undone else 5.0)
+
+
+def test_a_print_has_no_weight_only_when_none_of_its_rows_has_one(monkeypatch):
+    month = _counts(monkeypatch, [{"grams": None, "print_id": PRINT}, {"grams": 9.6, "print_id": PRINT},
+                                  {"grams": None, "print_id": "d" * 32, "error": "settlement_interrupted"}])[0]["2026-12"]
+    assert month["prints"] == 2 and month["no_weight_prints"] == 1
+
+
+def test_grams_of_error_rows_stay_in_the_month(monkeypatch):
+    month = _counts(monkeypatch, [{"grams": 21.92, "print_id": PRINT, "error": "ambiguous_spool"},
+                                  {"grams": 9.6, "print_id": PRINT}])[0]["2026-12"]
+    assert month["grams"] == 31.52 and month["prints"] == 1
 
 
 def test_bambu_enriched_fields_and_usage_undone(monkeypatch):
@@ -139,6 +205,7 @@ def _months_before(now: dt.datetime, months: int) -> dt.datetime:
     return now.replace(year=year, month=month + 1, day=min(now.day, 28), hour=12, minute=0, second=0, microsecond=0)
 
 
+# Keep fixed dates before and after noon: the former notice a limit that is too short, the latter one that is too long.
 @pytest.mark.parametrize("clock", [
     None,       # the present
     "2026-12-31T23:59:59", "2027-01-01T00:00:00", "2027-01-31T12:00:00", "2027-02-28T12:00:00",
@@ -229,15 +296,19 @@ def test_analytics_view_empty_and_validation():
     assert res["notes"] == []
 
 
-def test_analytics_view_full_aggregation_insights_and_notes(monkeypatch):
+@pytest.mark.parametrize("clock", [None, "2027-12-15T09:00:00", "2028-01-01T00:00:00", "2028-03-31T23:59:59"])  # None: the present
+def test_analytics_view_full_aggregation_insights_and_notes(clock, monkeypatch):
+    today = dt.datetime.fromisoformat(clock).replace(tzinfo=dt.timezone.utc) if clock else dt.datetime.now(dt.timezone.utc)
+    if clock:
+        monkeypatch.setattr(kusage.time, "time", today.timestamp)
+    this, last = _months_before(today, 1), _months_before(today, 2)     # "this month" of the view, and the one before
     bambu_id = "01P00A000000010"
     klipper_id = "sv08"
     removed_id = "01P00A000000099"
     registry.upsert(registry.Printer(serial=bambu_id, ip="10.0.0.10", access_code="12345678", name="Workshop X1"))
     registry.upsert(registry.Printer(serial=klipper_id, host="10.0.0.11", access_code="", name="SV08", family="klipper"))
 
-    now = dt.datetime(2026, 11, 20, 12, 0, tzinfo=dt.timezone.utc).timestamp()
-    prev_month = dt.datetime(2026, 10, 10, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+    now, prev_month = this.timestamp(), last.timestamp()
     monkeypatch.setattr(busage, "_now", lambda: now)
 
     # Current month Bambu entries
@@ -247,7 +318,7 @@ def test_analytics_view_full_aggregation_insights_and_notes(monkeypatch):
     # Undone entry: must be excluded
     e_undone = busage.append(bambu_id, {"job": "oops", "grams": 500.0, "spool_id": 1, "slot": "A1",
                                         "observe": False, "material": "PA6", "outcome": "finished"})
-    busage._write_line(bambu_id, {"undo": e_undone["id"], "at": "2026-11-20T12:01:00Z"})
+    busage._write_line(bambu_id, {"undo": e_undone["id"], "at": f"{this:%Y-%m-%d}T12:01:00Z"})
 
     # Observe / logged-only + unfinished
     busage.append(bambu_id, {"job": "failed_part", "grams": 38.0, "spool_id": None, "slot": "A2",
@@ -282,23 +353,22 @@ def test_analytics_view_full_aggregation_insights_and_notes(monkeypatch):
     res = analytics.view(months=12, sm=sm, now=now)
 
     assert len(res["months"]) == 12
-    oct_row = res["months"][-2]
-    nov_row = res["months"][-1]
+    last_row, this_row = res["months"][-2:]
 
-    assert oct_row["month"] == "2026-10"
-    assert oct_row["grams"] == 1620.0
-    assert oct_row["top_material"] == "ABS"
+    assert last_row["month"] == f"{last:%Y-%m}"
+    assert last_row["grams"] == 1620.0
+    assert last_row["top_material"] == "ABS"
     assert any(p["id"] == analytics.REMOVED_PRINTER_ID and p["name"] == analytics.REMOVED_PRINTER_NAME
-               for p in oct_row["by_printer"])
+               for p in last_row["by_printer"])
 
-    assert nov_row["month"] == "2026-11"
-    assert nov_row["grams"] == 1250.0
-    assert nov_row["prints"] == 4
-    assert nov_row["unfinished_prints"] == 2
-    assert nov_row["unfinished_grams"] == 38.0
-    assert nov_row["logged_only_grams"] == 38.0
-    assert nov_row["no_weight_prints"] == 1
-    assert nov_row["top_material"] == "PA6"
+    assert this_row["month"] == f"{this:%Y-%m}"
+    assert this_row["grams"] == 1250.0
+    assert this_row["prints"] == 4
+    assert this_row["unfinished_prints"] == 2
+    assert this_row["unfinished_grams"] == 38.0
+    assert this_row["logged_only_grams"] == 38.0
+    assert this_row["no_weight_prints"] == 1
+    assert this_row["top_material"] == "PA6"
 
     insight_map = {i["key"]: i["text"] for i in res["insights"]}
     assert "1.25 kg (last month 1.62 kg)" in insight_map["total"]

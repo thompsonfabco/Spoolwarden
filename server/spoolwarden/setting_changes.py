@@ -9,7 +9,7 @@ _CHOICES = {"appearance.theme": config.LOOKS, "station.tts": ("auto", "espeak"),
             "station.voice": tuple(voice.VOICES),
             "local_intake.tier": ("auto", "cpu", "gpu"), "log_level": logging_cfg.LEVELS}
 _NUMBERS = {"reads_per_day": (1, 100000), "intake.history_keep": (0, 500)}  # Public bounded counts.
-_FLAGS = {"web.printer_changes", "label_reader.share_corrections"}  # Public boolean switches.
+_FLAGS = {"web.public_changes", "web.printer_changes", "label_reader.share_corrections"}  # Public boolean switches.
 
 
 def _display(key, value):

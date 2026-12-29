@@ -39,7 +39,7 @@ internal class UpdateActions(
 
 /**
  * App updates (05-android-app 12.4): the app's and the Hub's version, the update panel of section 13, the
- * "Check for updates" button and this phone's two update switches ([AppUpdateSecurityRows]).
+ * "Check for updates" button and the way to this phone's two update switches, which are in Settings > Security.
  */
 @Composable
 internal fun UpdatesSettings(
@@ -51,6 +51,7 @@ internal fun UpdatesSettings(
     modifier: Modifier = Modifier,
     /** False: no Hub is paired, so there is nobody to ask. */
     paired: Boolean = true,
+    onOpenSecurity: () -> Unit = {},
 ) {
     SettingsPage(modifier) {
         SettingsPanel {
@@ -62,7 +63,7 @@ internal fun UpdatesSettings(
             stringResource(if (update.checking) R.string.common_checking else R.string.settings_updates_check), onCheck,
             Modifier.fillMaxWidth(), kind = SwButtonKind.Quiet, enabled = !update.checking && !update.busy,
         )
-        AppUpdateSecurityRows()
+        SecurityPointer(stringResource(R.string.settings_app_security_moved_updates), onOpenSecurity)
     }
 }
 

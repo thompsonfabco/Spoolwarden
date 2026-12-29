@@ -41,6 +41,9 @@ set -euo pipefail
 # ---- Configuration ----
 FK_GET_TMP_TEMPLATE="/tmp/filament-kit-get.XXXXXX"
 FK_MIN_UBUNTU_MAJOR=24
+SW_AUTHORITY_DIR=/etc/spoolwarden-authority      # where the database mode record is
+SW_PROGRAM_VENV=/opt/filament-kit/venv           # the installed program
+SW_RELEASES=${SW_PROGRAM_VENV%/venv}/releases  # the verified releases kept for a rollback
 
 fk_die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 fk_usage() {
@@ -133,6 +136,106 @@ fk_hold_printers() {
     done
 }
 
+# A Hub whose data is in its database refuses a release older than the oldest that database allows. The same
+# check is in install.sh, kept identical by the tests.
+sw_refuse_older() {
+    local venv="$SW_PROGRAM_VENV"
+    # After `uninstall` there is no program to ask: the removal script kept what the database answered, beside the record.
+    if [ ! -e "$venv/bin/python" ] && [ ! -e "${venv%/*}/oldest-release" ] && [ -f "$SW_AUTHORITY_DIR/oldest-release" ]; then
+        venv="$SW_AUTHORITY_DIR/venv"    # holds no program, so the check reads the answer kept in this folder
+    fi
+    python3 -I - "$SW_AUTHORITY_DIR/datastore-mode.xml" "$venv" "$1" <<'SW_MINIMUM_PY'
+import glob
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+record, venv, target = sys.argv[1:4]
+unknown_goes_on = sys.argv[4:] == ["unknown-goes-on"]
+
+
+def refuse(why):
+    sys.exit(f"error: {why}; nothing was changed")
+
+
+def number(text):
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", text)
+    return tuple(map(int, found.groups())) if found else None
+
+
+wanted = number(target)
+if wanted is None:
+    sys.exit(0)  # the release lookup reports a malformed version itself
+try:
+    with open(record, "rb") as handle:
+        data = handle.read(65537)
+except FileNotFoundError:
+    sys.exit(0)
+except OSError as exc:
+    refuse(f"the database mode record cannot be read ({exc})")
+try:
+    if len(data) > 65536 or b"<!DOCTYPE" in data:
+        raise ValueError("not a mode record")
+    root = ET.fromstring(data)
+    modes = root.findall("mode")
+    if root.tag != "datastore-mode" or len(modes) != 1:
+        raise ValueError("not a mode record")
+    mode = (modes[0].text or "").strip()
+    if mode not in ("HOME", "LEGACY_SPLIT", "MIGRATING", "ENTERPRISE_PG", "RECOVERY_REQUIRED"):
+        raise ValueError(f"unknown mode {mode!r}")
+except (ET.ParseError, ValueError, LookupError) as exc:
+    refuse(f"the database mode record cannot be read ({exc})")
+if mode in ("HOME", "LEGACY_SPLIT"):
+    sys.exit(0)
+found = glob.glob(venv + "/lib/python*/site-packages/spoolwarden-*.dist-info")
+installed = [number(os.path.basename(path)[len("spoolwarden-"):]) for path in found]
+if not installed:  # a half-finished install: install.sh writes the release down before it touches the venv
+    try:
+        with open(os.path.join(os.path.dirname(venv), "installed-release"), encoding="ascii") as handle:
+            installed = [number(handle.read(64).strip())]
+    except (OSError, ValueError):
+        pass
+newest = max(filter(None, installed), default=None)
+if newest and newest[2] >= 90 and wanted[2] < 90 and wanted < newest:  # a build from unstable keeps an older minimum
+    refuse(f"Spoolwarden {target} is older than {'.'.join(map(str, newest))}, the installed build from unstable")
+if unknown_goes_on and not any(installed):
+    sys.exit(0)  # nothing to compare with: the repair of a half-finished install must not be stopped
+if installed and all(installed) and wanted >= max(installed):
+    sys.exit(0)  # the installed release runs on this database, so the oldest it allows is not above it
+query = "from spoolwarden.enterprise.store import migrate\nprint(migrate.read_minimum_release() or '')\n"
+minimum = ""
+if not os.path.exists(os.path.join(os.path.dirname(venv), ".fk-installed")):
+    try:  # a half-written program is not run: install.sh kept what it answered while it was whole
+        with open(os.path.join(os.path.dirname(venv), "oldest-release"), encoding="ascii") as handle:
+            minimum = handle.read(64).strip()
+    except (OSError, ValueError):
+        pass
+if number(minimum) is None:
+    try:
+        done = subprocess.run([venv + "/bin/python", "-I", "-c", query], capture_output=True, text=True, timeout=60,
+                              check=False)
+        problem = "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["no reason given"])[-1]
+    except (OSError, subprocess.SubprocessError) as exc:
+        problem = str(exc)
+    if problem:
+        refuse(f"cannot read the oldest release this Hub's database allows ({problem}), "
+               f"so Spoolwarden {target} cannot be checked")
+    minimum = done.stdout.strip()
+if number(minimum) is None:
+    refuse(f"this Hub's database names no oldest release it allows, so Spoolwarden {target}, which is not "
+           "newer than the installed one, is not installed")
+if wanted < number(minimum):
+    refuse(f"Spoolwarden {target} is older than {minimum}, the oldest release this Hub's database allows")
+SW_MINIMUM_PY
+}
+
+# The release the latest lookup kept for a rollback before it was refused: removed, unless it was there before.
+sw_drop_fetched() {      # the releases folder, the version, the folder's names before the download
+    printf '%s\n' "$3" | grep -qxF -- "$2" || rm -rf -- "${1:?}/${2:?}"
+}
+
 fk_main() {
     local version="" token_file="" repo="" api=""
     local -a pass=()
@@ -168,6 +271,8 @@ fk_main() {
     if [ -n "$token_file" ] && [ ! -r "$token_file" ]; then
         fk_die "cannot read the token file $token_file"
     fi
+
+    [ -z "$version" ] || sw_refuse_older "$version" || exit 1     # before anything is downloaded
 
     local tmp
     tmp=$(mktemp -d "$FK_GET_TMP_TEMPLATE")
@@ -222,6 +327,7 @@ LIMIT_SIG = 1 << 10  # most bytes read from the signature
 LIMIT_TARBALL = 1 << 30  # most bytes downloaded for the release tarball
 # MAJOR.MINOR.PATCH as release.yml allows it (no pre-release tags)
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)")
+UNSTABLE_PATCH = 90  # a last part this high or higher: a build from unstable, never published (release.yml refuses the tag)
 _SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")  # one line of the hash list: hash, then file name
 _CHUNK = 1 << 16  # bytes read per step when hashing or downloading
 
@@ -338,6 +444,11 @@ def parse_version(text: str) -> tuple[int, int, int]:
     if not m:
         raise ReleaseError(f"{text!r} is not a release version (MAJOR.MINOR.PATCH)")
     return (int(m[1]), int(m[2]), int(m[3]))
+
+
+def unpublished(version: str) -> bool:
+    """True for a build from unstable: there is no release of this number to fetch or to name."""
+    return parse_version(version)[2] >= UNSTABLE_PATCH
 
 
 def tarball_name(version: str) -> str:
@@ -645,9 +756,24 @@ def keep(version: str, src: Path, store: Path) -> Path:
     have = next((n for n in names if (Path(src) / n).is_file()), names[0])
     for name in (have, SUMS, SIG):
         shutil.copyfile(Path(src) / name, tmp / name)
+        _to_disk(tmp / name)
+    _to_disk(tmp)
+    _to_disk(out.parent)    # the new copy is on the disk before the old one is dropped
     shutil.rmtree(out, ignore_errors=True)
     os.replace(tmp, out)
+    _to_disk(out.parent)
     return out
+
+
+def _to_disk(path: Path) -> None:
+    """fsync the file or folder `path` (nothing on Windows, where a folder cannot be opened)."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -683,6 +809,8 @@ if __name__ == "__main__":
     sys.exit(main())
 FK_RELEASE_PY
 
+    local had
+    had=$(ls -A "$SW_RELEASES" 2>/dev/null) || had=""
     local -a args=(fetch --dest "$tmp" --keep /opt/filament-kit/releases)
     [ -z "$version" ] || args+=(--version "$version")
     [ -z "$token_file" ] || args+=(--token-file "$token_file")
@@ -693,6 +821,8 @@ FK_RELEASE_PY
     root=$(python3 -I "$tmp/fk_release.py" "${args[@]}" </dev/null) \
         || fk_die "nothing was installed"
     [ -f "$root/install.sh" ] || fk_die "nothing was installed (no install.sh)"
+    # the latest release can be older than the installed one (a build from unstable): the same refusal as --version
+    [ -n "$version" ] || sw_refuse_older "${root##*-}" || { sw_drop_fetched "$SW_RELEASES" "${root##*-}" "$had"; exit 1; }
     fk_hold_printers
 
     local rc=0 owner="" outer="" saved=""

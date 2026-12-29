@@ -36,6 +36,7 @@
 .plive__usage > .plive__used:first-child { border-top: 0; }
 .plive__used[data-state="undone"] { color: var(--muted); }
 .plive__from { grid-column: 2 / 4; overflow-wrap: anywhere; }
+.plive__settle { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--s2); }
 .plive__used > .result { grid-column: 1 / -1; }
 .plive__picks { display: grid; gap: var(--s1); margin-top: var(--s2); max-height: calc(var(--s7) * 5); overflow: auto; }
 .plive__pick { justify-content: flex-start; text-align: left; white-space: normal; }
@@ -46,6 +47,6 @@
   .plive__slot > .slot-strip__use:empty { display: none; }
   .plive__actions { grid-column: 1 / -1; justify-content: flex-start; }
   .plive__used { grid-template-columns: auto minmax(0, 1fr); }
-  .plive__used > .plive__when, .plive__from { grid-column: 1 / -1; }
+  .plive__used > .plive__when, .plive__from, .plive__settle { grid-column: 1 / -1; }
   .plive__used > .btn { grid-column: 1 / -1; justify-self: start; }
 }

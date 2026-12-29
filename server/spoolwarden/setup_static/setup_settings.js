@@ -2,7 +2,7 @@
 import { h, api, S, setState } from "./setup_core.js";
 import { later, capture, stamp, carry, readFailed } from "./setup_regions.js";
 import { isDirtyForm } from "./setup_form_kit.js";
-import { loadStorage, storageGroup } from "./setup_storage.js";
+import { invalidateStorageSave, loadStorage, storageGroup } from "./setup_storage.js";
 import { ALERTS_GROUP, loadAlerts, alertsState } from "./setup_alerts.js";
 import { backupsGroup } from "./setup_backup.js";
 import { voiceGroup } from "./setup_voice.js";
@@ -56,6 +56,7 @@ function listState(id) {
   const g = setSeen.g, v = g && g.values, lib = setSeen.lib;
   if (id === "appearance") return SW.t("settings_state_appearance", { mode: SW.t("appearance_" + shellHooks.appearanceNow()),
     theme: SW.t("theme_" + (document.documentElement.getAttribute("data-look") || "console") + "_name") });
+  if (id === "security" && setSeen.tr?.governed) return SW.t("settings_security_governed");
   if (id === "security") return setSeen.tr ? SW.t(setSeen.tr.enabled ? "settings_security_state_trusted_on" : "settings_security_state_trusted_off") : "";
   if (id === "network") return S.web.public_set ? SW.t("status_set") : SW.t("settings_state_no_public");
   if (id === "backups") return S.backup && S.backup.last ? SW.t("settings_state_backups", { time: S.backup.last })
@@ -112,6 +113,7 @@ function jump(e) {
   const id = e.currentTarget.dataset.id;
   e.preventDefault();
   if (SW.phone()) { location.hash = "#settings/" + id; return; }
+  if (location.hash !== "#settings/" + id) invalidateStorageSave();
   history.replaceState(null, "", "#settings/" + id);
   scrollToGroup(id, true);
   if (shellHooks.shellView()) shellHooks.shellView().paint(false);
@@ -150,21 +152,44 @@ function loadGroup(id, o = {}) {
   const L = o.quiet ? null : SW.loading(wrap, { thing: SW.t(def[1]), items: 3, onTry: retry, title: SW.t("settings_read_error", { reason: "" }).trim() });
   return (async () => {
     try {
-      if (o.fresh) { setGeneral = null; try { setState(await api("state")); } catch { /* keep */ } }
+      if (o.fresh) {
+        setGeneral = null;
+        try {
+          const state = await api("state");
+          if (o.current && !o.current()) return;
+          setState(state);
+        } catch { if (o.current && !o.current()) return; }
+      }
       const data = {};
       if (def[4] === "general") data.g = setSeen.g = await readGeneral(o.fresh);
       if (def[4] === "library") data.lib = setSeen.lib = await api("library");
-      if (def[4] === "storage") data.st = setSeen.st = await loadStorage();
+      if (def[4] === "storage") {
+        data.st = await loadStorage();
+        if (o.current && !o.current()) return;
+        setSeen.st = data.st;
+      }
       if (def[4] === "alerts") data.al = setSeen.al = await loadAlerts();
       if (def[4] === "security") { data.g = setSeen.g = await readGeneral(o.fresh); try { data.trust = setSeen.tr = await api("trust"); } catch { data.trust = setSeen.tr = null; } }
-      if (o.quiet && (isDirtyForm(wrap) || wrap._hold || !wrap.isConnected)) { paintList(); return; }
+      if (o.quiet && (isDirtyForm(wrap) || wrap._hold || !wrap.isConnected)) {
+        if (id === "security" && wrap.isConnected) await wrap.querySelector('[data-row="backup_password"]')?.refresh();
+        paintList(); return;
+      }
+      // A second, unchanged Storage submit can finish before the first save's readback.
+      // The state changes synchronously, before the live region receives its text.
+      const unchanged = id === "storage" && o.result && wrap.querySelector('#set-storage > .group__foot .result[data-state="neutral"]');
       wrap._readAt = Date.now();
       const had = wrap.contains(document.activeElement), keep = o.quiet && !o.result ? capture(wrap) : null, el = def[3](data, o);
+      // A group that kept its element holds an edit or a save without an answer: it stays in the page, with its focus.
+      if (o.quiet && el.parentElement === wrap) { stamp(wrap); markDirty(); paintList(); return; }
       if (L) L.done(el); else wrap.replaceChildren(el);
       if (el._after) wrap.append(el._after);
       stamp(wrap);
       if (keep && keep.size) { wrap._keep = keep; carry(wrap); const f = el.matches("form") ? el : null; if (f) f.dispatchEvent(new Event("change", { bubbles: true })); }
-      if (o.result) { const r = el.querySelector(".group__foot .result"); if (r) SW.result(r, o.result[0], o.result[1]); }
+      if (o.result) {
+        const r = el.querySelector(".group__foot .result");
+        if (r && unchanged) SW.result(r, "neutral", SW.t("common_nothing_changed"));
+        else if (r) SW.result(r, o.result[0], o.result[1]);
+      }
       if (had) { const t1 = el.querySelector(".group__title"); if (t1) t1.focus({ preventScroll: true }); }
     } catch (e) { if (L) L.done(); if (e.locked) return; if (!o.quiet) readFailed(wrap, "settings_read_error", e, retry); }
     markDirty(); paintList();

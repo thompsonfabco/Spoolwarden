@@ -58,7 +58,7 @@ class MrAtX0040Test {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (!request.url.encodedPath.startsWith("/api/auth/")) return MockResponse(code = 404)
                 seen += request
-                return answers.poll(5, TimeUnit.SECONDS) ?: MockResponse(code = 500)
+                return answers.poll(WAIT_MS, TimeUnit.MILLISECONDS) ?: MockResponse(code = 500)
             }
         }
         start()
@@ -92,7 +92,7 @@ class MrAtX0040Test {
             clientFor = { OkHttpClient() },
             localNetworkGranted = { true },
         )
-        runBlocking { withTimeout(5_000) { session.config.first { it != null } } }
+        runBlocking { withTimeout(WAIT_MS) { session.config.first { it != null } } }
         val settings = object : SettingsStore {
             override suspend fun save(config: ServerConfig) {}
             override suspend fun clear() {}
@@ -115,7 +115,7 @@ class MrAtX0040Test {
     }
 
     private fun settle() {
-        runBlocking { withTimeout(5_000) { vm.state.first { !it.busy } } }
+        runBlocking { withTimeout(WAIT_MS) { vm.state.first { !it.busy } } }
     }
 
     private fun signIn() {
@@ -129,7 +129,7 @@ class MrAtX0040Test {
         settle()
     }
 
-    private fun take(): RecordedRequest = seen.poll(5, TimeUnit.SECONDS)!!
+    private fun take(): RecordedRequest = seen.poll(WAIT_MS, TimeUnit.MILLISECONDS)!!
 
     private fun RecordedRequest.json() = Json.parseToJsonElement(body!!.utf8()).jsonObject
 
@@ -139,7 +139,7 @@ class MrAtX0040Test {
     }
 
     private fun awaitApplied(token: String) {
-        runBlocking { withTimeout(5_000) { configs.first { it?.token == token } } }
+        runBlocking { withTimeout(WAIT_MS) { configs.first { it?.token == token } } }
     }
 
     @Test fun needAnswerOpensTheCodeStep() {
@@ -159,7 +159,7 @@ class MrAtX0040Test {
         val done = MutableStateFlow(false)
         vm.verifyCode(" 123456 ") { done.value = true }
         awaitApplied("full-tok")
-        runBlocking { withTimeout(5_000) { done.first { it } } }
+        runBlocking { withTimeout(WAIT_MS) { done.first { it } } }
         val sent = take()
         assertEquals("/api/auth/mfa/verify", sent.url.encodedPath)
         assertEquals("p1", sent.json()["mfa_token"]?.jsonPrimitive?.content)
@@ -259,7 +259,7 @@ class MrAtX0040Test {
         val done = MutableStateFlow(false)
         vm.changePassword("pw", "new-pw-1", "new-pw-1") { done.value = true }
         awaitApplied("full-tok")
-        runBlocking { withTimeout(5_000) { done.first { it } } }
+        runBlocking { withTimeout(WAIT_MS) { done.first { it } } }
         val change = take()
         assertEquals("/api/auth/change-password", change.url.encodedPath)
         assertEquals("Bearer user-tok", change.headers["Authorization"])
@@ -282,7 +282,7 @@ class MrAtX0040Test {
         respond("""{"logged_out":true}""")
         respond("""{"state":"NEED","mfa_required":true,"mfa_token":"p9","options":$codeOptions}""")
         vm.changePassword("pw", "new-pw-1", "new-pw-1") {}
-        runBlocking { withTimeout(5_000) { vm.state.first { !it.busy && it.step == SignInStep.Code } } }
+        runBlocking { withTimeout(WAIT_MS) { vm.state.first { !it.busy && it.step == SignInStep.Code } } }
         assertNothingApplied()
     }
 

@@ -36,7 +36,7 @@ Historical v0.7.2 security review reference (schema v5). The threat model, grant
 | Read TOTP seeds, recovery codes, enrolment codes | **Blocked** | No grant; TOTP seeds encrypted under root-only `mfa.key` |
 | Mint a local user session or local PKCE session | **Blocked** | `auth.session` INSERT granted only to `sw_mint`; `auth.session_mint` requires `session_user = helper_w` for `source = 'local'` |
 | Create, extend or reuse a root seal | **Blocked** | `auth.session_seal` and `auth.seal_credential` writable only by `sw_helper_w`; browser-only at `aal >= 2`; `session_guard` trigger restricts updates |
-| Perform root-sealed Hub operations | **Blocked** | Helper requires live `sealed = true` from `ctx.begin_user` or valid setup-code fallback |
+| Perform root-sealed Hub operations | **Blocked** | Helper requires live `sealed = true` from `ctx.begin_user` or a valid pre-admin setup-code grant |
 | Modify policy, roles, role grants, device roles, local accounts, secrets, service accounts | **Blocked** | Writable only by `sw_helper_w`; triggers prevent `admin_class` tampering and device-role escalation |
 | Lift session restrictions or use AAL-1 session after 2FA enrolled | **Blocked** | Recomputed per request inside `ctx.begin_user`; restricted context capped at `self` in RLS |
 | Edit, delete, prune or forge audit events / chain hashes | **Blocked** | `event_append_only` trigger; `sw_api` has INSERT-only on `audit.event`; hash computed in DB under `chain_head FOR UPDATE`; helper appends directly |
@@ -146,6 +146,28 @@ Every `GRANT EXECUTE` on a definer-owned function executes under `SET ROLE <owni
 | `sw_api` | All other 31 `api.*` functions (`session_from_federated`, `pkce_*`, `session_touch`, `session_revoke*`, `revocation_note`, `revoked_at`, `pending_*`, `attempt_*`, `marker_*`, `saml_*`, `oidc_*`, `user_upsert_federated`, `user_touch_login`, `sa_*`, `config_secret_get`, `acme_account_*`, `note_set`, `siem_target_update`) | `sw_service_w` only | `api.revoked_at` on `sw_service_w` only; `api.config_secret_get` requires task `'directory'` only; read roles hold zero `api.*` grants |
 | `sw_api` | `audit._f(text)`, `audit.payload_v2(...)` | `sw_api`, `sw_owner` | Canonical `sw-event-v2` hash payload builder |
 
+### 2.3.1 Added in schema 40 (after this baseline)
+
+Two login roles were added, so there are 13 roles and 9 login roles. All attributes of the matrix above apply to them.
+
+| Role | Login | Conn Limit | `statement_timeout` | `lock_timeout` | `idle_in_tx` | Read-Only Default | `search_path` | Mapped to |
+|---|---|---|---|---|---|---|---|---|
+| `sw_inventory_r` | yes | 4 | 3 s | 1 s | 10 s | on | `pg_catalog` | `spoolwarden-inventory` |
+| `sw_inventory_w` | yes | 4 | 5 s | 2 s | 15 s | off | `pg_catalog` | `spoolwarden-inventory` |
+
+| Schema (backup) | Table | Template | Writers | Readers |
+|---|---|---|---|---|
+| `sw_meta` (`data`) | `datastore_singleton` (1) | `ops` | `sw_owner` D | All 9 login roles D |
+
+- The table is empty on every Hub whose active database is not PostgreSQL. Triggers refuse `DELETE` and `TRUNCATE` for every
+  role, the owner and a superuser included. `UPDATE` stays open to `sw_owner` for the function below.
+- `sw_meta.raise_datastore_epoch()` is owned by `sw_owner`; `sw_owner`, `sw_service_w` and `sw_helper_w` may execute it.
+- Both roles also read `restore_state.restore_pending` and the `ops` self-check tables. They have no other right.
+- On a remote database both roles are optional until its administrator runs the new role script. The renderer writes no grant
+  and no policy for a role that is absent; every other role stays mandatory.
+- An ordinary restore refuses a dump that holds a `datastore_singleton` row, from the sidecar before any change and again from
+  the loaded rows before the commit.
+
 ### 2.4 Forced RLS policy templates and view column classes
 
 Every domain table enables and forces RLS and includes base policies for `sw_owner` (`ALL USING (true)`), `sw_backup`
@@ -203,7 +225,7 @@ plus explicit policies for `audit.chain_head`, `audit.kind`, `audit.spool_seen` 
 | 14 | **Retention** | `server/tests/test_enterprise_domain_cutover.py`, `test_enterprise_pg_health.py` | Monthly single-tx `DETACH PARTITION` + `DROP TABLE` with anchor, refused ahead of SIEM cursor, effective 365-day Enterprise floor (`0` -> `events.keep_days`, `< 365` raised, `1..364` refused in policy) |
 | 15 | **Remote server** | `server/tests/test_enterprise_pg_remote.py`, `test_enterprise_store_core.py` | TLS cluster + DBA provisioning script + all start-up refusals (`verify-full`, `sslrootcert=system`, `password`/`md5`, privileged/shared/owning roles, PG < 16, non-UTF8) |
 | 16 | **Static lint & catalogues** | `server/tests/test_enterprise_pg_migrations.py`, `server/tests/test_catalogue_keys.py`, `server/tests/test_enterprise_invariants.py`, `tests/test_design_tokens.py`, `tests/test_design_strings.py` | `psycopg`/SQL confined to `store/`, no formatted SQL, no non-transactional migration DDL, expand/contract checks, no `RAISE` with column values, sole Python mint AST check, zero provider IDs in auth core, token/string sync |
-| 17 | **Module OFF & Fail closed** | `server/tests/test_enterprise_pg_apply.py`, `test_enterprise_pg_break_glass.py`, `test_enterprise_module_off_pg.py` | Subprocess with Enterprise off asserts `"psycopg" not in sys.modules`, zero PG connections, zero PG apply actions, base-install `store_reply_events` intact; stopped cluster -> `503`, break-glass works, spool drains once |
+| 17 | **Module OFF & Fail closed** | `server/tests/test_enterprise_pg_apply.py`, `test_enterprise_pg_break_glass.py`, `test_enterprise_module_off_pg.py` | Subprocess with Enterprise off asserts `"psycopg" not in sys.modules`, zero PG connections, zero PG apply actions, base-install `store_reply_events` intact; stopped cluster -> `503`, ignored legacy files cannot relax sign-in, spool drains once |
 | 18 | **Root tests & Characterisation** | `server/tests/test_enterprise_char_signin.py`, `test_enterprise_char_store.py`, `test_enterprise_totp_vectors.py`, `test_enterprise_pg_root_install.py`, `test_enterprise_pg_cli.py`, migrated legacy `test_enterprise_*.py` | Real `--root` installer, OS `peer`/`pg_ident`, setgid socket group/mode, idempotent apply, uninstall keep/purge, `db upgrade`, preserved rootfs node IDs, baseline HTTP golden parity & RFC 4226/6238 TOTP vectors |
 
 ### 3.2 Sign-in framework invariants

@@ -128,9 +128,12 @@ def _drained(pg_role_conn, spool_ids: set[str]) -> set[str]:
     return {str(r[0]) for r in rows}
 
 
-def test_rg009_rg007_a_zip_restore_keeps_spooled_events_network_lkg_and_break_glass(kit, pg_role_conn):
+def test_rg009_rg007_a_zip_restore_keeps_spooled_events_network_lkg_and_break_glass(
+    kit, pg_role_conn, provision_audit_parent,
+):
     """Before: the spools, network-lkg.xml and break-glass.xml went with the old etc/ and state folders."""
     z = backup.create()
+    provision_audit_parent()
     spooled = _spooled(kit)
     ent = kit / "etc" / "enterprise"
     (ent / "network-lkg.xml").write_bytes(LKG)

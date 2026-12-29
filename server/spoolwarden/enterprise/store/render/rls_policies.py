@@ -21,6 +21,7 @@ from .roles import (
     _existing_base_tables,
     _existing_policies,
     _expand_role_token,
+    _present_roles,
     _resolve_roles,
     _table_columns,
 )
@@ -167,6 +168,8 @@ def _views_expr_for_table(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
     key = (tbl.schema, tbl.name)
     fixed = _VIEWS_RLS_EXPRS.get(key)
     if fixed is not None:
+        if key == ("audit", "event") and "unchained_security" not in cols:  # a schema before 0063
+            fixed = fixed.replace(" AND NOT unchained_security", "")
         return sql.SQL(fixed)
     if tbl.template == "owned":
         return _owned_read_expr(sql, tbl, cols)
@@ -178,7 +181,7 @@ def _views_expr_for_table(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
 _VIEWS_RLS_EXPRS: dict[tuple[str, str], str] = {
     # F-076: non-security events to every verified context, security events at auditor level only
     ("audit", "event"): (
-        "(NOT security AND (SELECT ctx.kind()) IS NOT NULL) "
+        "(NOT security AND NOT unchained_security AND (SELECT ctx.kind()) IS NOT NULL) "
         "OR (SELECT ctx.at_least('auditor', NULL))"
     ),
     ("audit", "chain_head"): "(SELECT ctx.at_least('auditor', NULL))",
@@ -465,7 +468,7 @@ def _render_backup_and_self_check_policies(
     schema, table = tbl.schema, tbl.name
     key = (schema, table)
     backup_role = roles["backup"]
-    login_roles = [roles[k] for k in _LOGIN_KEYS]
+    login_roles = _present_roles(_LOGIN_KEYS, roles)
 
     # Never grant backup SELECT on backup="none" tables (e.g. ctx.key or restore_state.restore_pending)
     if _effective_backup(manifest, tbl) != "none":
@@ -683,13 +686,10 @@ def _render_direct_access_policies(
         for op in op_list:
             _grant_table_cmd(cur, sql, schema, table, rname, op)
             cmds_present.add(op.cmd.upper())
-        # UPDATE/DELETE WHERE and RETURNING require SELECT privilege on the table
-        if ("UPDATE" in cmds_present or "DELETE" in cmds_present or "INSERT" in cmds_present) and "SELECT" not in cmds_present:
-            cur.execute(
-                sql.SQL("GRANT SELECT ON TABLE {}.{} TO {}").format(
-                    sql.Identifier(schema), sql.Identifier(table), sql.Identifier(rname)
-                )
-            )
+        # UPDATE/DELETE WHERE and RETURNING require SELECT privilege on the table: the manifest declares it
+        if cmds_present & {"INSERT", "UPDATE", "DELETE"} and "SELECT" not in cmds_present:
+            if rname not in direct_read_roles:
+                raise RoleCheckError(f"manifest: {rname} writes {schema}.{table} and declares no select on it")
             cmds_present.add("SELECT")
         schema_usage.setdefault(schema, set()).add(rname)
 
@@ -754,7 +754,7 @@ def _render_table_grants_and_rls(
             )
         )
         non_owner_roles = [
-            roles[k] for k in (*_DEFINER_KEYS, *_PROCESS_KEYS) if roles[k] != owner_role
+            r for r in _present_roles((*_DEFINER_KEYS, *_PROCESS_KEYS), roles) if r != owner_role
         ]
         cur.execute(
             sql.SQL("REVOKE ALL ON TABLE {}.{} FROM {}").format(
@@ -828,13 +828,14 @@ _CREATE_POLICY_RE = re.compile(r'^CREATE POLICY ("(?:[^"]|"")+"|[a-z_][a-z0-9_]*
 
 class _PolicyRecorder:
     """A cursor stand-in for check_rls_gate: _render_table_grants_and_rls runs against it to name the policies it would
-    create, each with its CREATE POLICY statement. Catalogue reads (plain SELECT text) go to the real cursor; every
-    other statement is recorded, never run."""
+    create, each with its CREATE POLICY statement, and the GRANTs it would run. Catalogue reads (plain SELECT text) go
+    to the real cursor; every other statement is recorded, never run."""
 
     def __init__(self, cur: Any) -> None:
         self._cur = cur
         self.policy_names: set[str] = set()
         self.statements: dict[str, str] = {}
+        self.grants: list[str] = []  # each GRANT statement, for privilege_matrix
 
     def execute(self, query: Any, params: Any = None) -> None:
         if isinstance(query, str):
@@ -842,6 +843,8 @@ class _PolicyRecorder:
                 self._cur.execute(query, params)
             return
         text = query.as_string(self._cur)
+        if text.startswith("GRANT "):
+            self.grants.append(text)
         m = _CREATE_POLICY_RE.match(text)
         if m:
             name = m.group(1)
@@ -856,11 +859,12 @@ class _PolicyRecorder:
 
 def _expected_policies(
     cur: Any, sql: Any, manifest: _Manifest, tbl: _TableEntry, cols: list[str], roles: dict[str, str],
-) -> dict[str, str]:
-    """The policies apply_manifest (non-additive) creates on `tbl`: name -> CREATE POLICY statement."""
+) -> _PolicyRecorder:
+    """What apply_manifest (non-additive) runs on `tbl`: its policies (`statements`, name -> CREATE POLICY statement)
+    and its GRANTs."""
     rec = _PolicyRecorder(cur)
     _render_table_grants_and_rls(rec, sql, manifest, tbl, cols, roles, {}, additive=False)
-    return rec.statements
+    return rec
 
 
 _GATE_PROBE_POLICY = "sw_rls_gate_probe"
@@ -886,18 +890,21 @@ def _policy_differs(conn: Any, schema: str, table: str, name: str, statement: st
     return got.get(name) != got.get(_GATE_PROBE_POLICY)
 
 
-def check_rls_gate(conn: Any) -> None:
+def check_rls_gate(conn: Any, *, policy_text_noted: bool = False) -> None:
     """Enforce the end-of-migrate RLS, manifest, partition ACL, and view barrier gate (§3.5).
 
     Raises ``RoleCheckError`` on any violation so the migration transaction rolls back.
+    ``policy_text_noted`` is True when the render's note says every policy still reads as it did after the last full
+    render, which passed this gate: check 5 then compares the names only. Its comparison of a policy's text creates the
+    policy anew, which locks the table against reads.
     """
     manifest = _load_manifest()
     violations: list[str] = []
 
-    from .. import remote
+    from .. import refused, remote
 
     with conn.cursor() as cur:
-        roles = _resolve_roles(cur)
+        roles = _resolve_roles(cur, manifest)
         base_tables_now = _existing_base_tables(cur)
         owner_role = roles["owner"]
         backup_role = roles["backup"]
@@ -1003,16 +1010,18 @@ def check_rls_gate(conn: Any) -> None:
         #    whose command, roles or expressions were changed under its own name
         from psycopg import sql
 
+        rendered: dict[tuple[str, str], list[str]] = {}  # each table's GRANTs, so check 8 does not render it again
         for key, tbl in manifest.tables.items():
             if key not in base_tables_now:
                 continue
-            expected = _expected_policies(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
+            rec = _expected_policies(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
+            expected, rendered[key] = rec.statements, rec.grants
             actual = _existing_policies(cur, key[0], key[1])
             for name in sorted(set(expected) - actual):
                 violations.append(f"missing RLS policy {name} on {key[0]}.{key[1]}")
             for name in sorted(actual - set(expected)):
                 violations.append(f"unexpected RLS policy {name} on {key[0]}.{key[1]}")
-            for name in sorted(actual & set(expected)):
+            for name in sorted(actual & set(expected)) if not policy_text_noted else ():
                 if _policy_differs(conn, key[0], key[1], name, expected[name]):
                     violations.append(f"RLS policy {name} on {key[0]}.{key[1]} differs from the manifest")
 
@@ -1030,7 +1039,7 @@ def check_rls_gate(conn: Any) -> None:
 
         # 7. No login role (nor PUBLIC) may take advisory locks or touch large objects, but the transaction-scoped lock
         #    for the login roles in remote.XACT_LOCK_ROLE_KEYS (remote.render_catalog_acl)
-        login_roles = sorted({roles[k] for k in _LOGIN_KEYS})
+        login_roles = sorted(set(_present_roles(_LOGIN_KEYS, roles)))
         cur.execute(
             "SELECT p.oid::regprocedure::text, 'PUBLIC' "
             "  FROM pg_catalog.pg_proc p "
@@ -1054,6 +1063,15 @@ def check_rls_gate(conn: Any) -> None:
         )
         for fn_sig, grantee in cur.fetchall():
             violations.append(f"{grantee} may execute {fn_sig}")
+
+        # a login role's own right or membership is the cause of what else is found for it: it alone is told
+        refusal = refused.login_role_refused(cur, roles)
+        if refusal is not None:
+            raise refusal
+
+    # 8. Table and column rights, table owners and role flags are what the manifest renders
+    from .privilege_matrix import privilege_mismatches  # it renders with this module
+    violations.extend(privilege_mismatches(conn, rendered=rendered))
 
     if violations:
         raise RoleCheckError("RLS gate failed: " + "; ".join(violations))

@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from . import hardware, layout, registry, status, tlspin
-from .. import demo
+from .. import datastore_mode, demo, elapsed, moved_store
 from ..inventory_client import InventoryError
 from ..inventory_port import inventory_provider
 
@@ -45,6 +45,8 @@ DEVELOPER_MODE_REASON = re.compile(r'verify|auth|permission|denied|developer', r
 DEVELOPER_MODE_HOLD = 600.0   # seconds a Developer Mode refusal is shown without a new one (the owner may have fixed it)
 DEVELOPER_MODE_ERR_CODES = {84033543}   # Bambu: "mqtt message verify failed" (LAN-only without Developer Mode)
 ACTIONS = ('pause', 'resume', 'stop', 'light_on', 'light_off')
+HEAT_KEYS = ('nozzle_temper', 'nozzle_target_temper', 'bed_temper', 'bed_target_temper', 'chamber_temper',
+             'device')           # report keys that carry heater readings and targets (status._temps)
 SEQ_RANGE = 1_000_000_000        # sequence ids start at a random number below this
 STICKY = ('wrong_code', 'cert_changed')   # states only a new code / re-add clears; a drop does not reset them
 
@@ -150,9 +152,14 @@ class PrinterConnection:
         self._changed = threading.Condition(self._lock)   # notified on every report and every state change
         self._report: dict = {}
         self.updated: float | None = None
+        self.heard_at: float | None = None  # `updated` on the clock that no setting moves; ages are taken from it.
         self.pm_session = None  # Opaque identity of this connected reporting session.
         self.job_percent = None  # Progress reported in the current job and MQTT session.
         self.job_state_at: float | None = None  # Last explicit state delta in this MQTT session.
+        self.status_at: float | None = None  # Last status of any kind in this MQTT session; never the job state's age.
+        self.job_state_mark: float | None = None  # `job_state_at` on the clock that no setting moves.
+        self.status_mark: float | None = None  # `status_at` on the clock that no setting moves.
+        self.heat_report: dict = {}  # Heater fields reported in this MQTT session, merged like the report.
         self._state = 'offline'
         self._developer_mode_needed = False
         self._developer_mode_at = 0.0
@@ -259,6 +266,9 @@ class PrinterConnection:
                 self._tag_report = None
                 self.job_percent = None
                 self.job_state_at = None
+                self.status_at = None
+                self.job_state_mark = self.status_mark = None
+                self.heat_report = {}
                 self.pm_session = secrets.token_hex(16)
                 self._fresh = True
             self._unit_ids = None
@@ -322,14 +332,19 @@ class PrinterConnection:
                     ask = True
                 if ids is not None:
                     self._unit_ids = ids
-                self.updated = time.time()
+                self.updated, self.heard_at = time.time(), elapsed.seconds()
+                if isinstance(payload.get('print'), dict):
+                    self.status_at, self.status_mark = self.updated, self.heard_at
+                heat = {key: pr[key] for key in HEAT_KEYS if key in pr}
+                if heat:
+                    self.heat_report = status.merge(self.heat_report, heat)
                 if isinstance(pr.get("ams"), dict) and isinstance(pr["ams"].get("ams"), list):
-                    self._tag_report = (self.updated, pr)
+                    self._tag_report = (self.heard_at, pr)
                 report, first = self._report, self._fresh
                 if 'gcode_state' in pr:
                     from .. import work_admission
                     work_admission.observe(self.serial, "bambu", pr["gcode_state"])
-                    self.job_state_at = self.updated
+                    self.job_state_at, self.job_state_mark = self.updated, self.heard_at
                     self._fresh = False
                 self._changed.notify_all()
             if ask:
@@ -569,6 +584,7 @@ class Manager:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._listeners: list[Callable] = []
+        self._sync_refusal: tuple[str, str] | None = None  # Log each registry refusal once until recovery.
 
     def add_listener(self, fn: Callable[[str, dict, bool], None]) -> None:
         """Call `fn(serial, report, first)` after every report from any printer, on that printer's MQTT thread
@@ -596,6 +612,8 @@ class Manager:
             printers = {s: p for s, p in printers.items() if s in self._only}
         stale: list[PrinterConnection] = []
         with self._lock:
+            if demo.is_on():    # switched on since the check above: its own sync closes what is open
+                return
             self._printers = printers
             for serial, conn in list(self._conns.items()):
                 p = printers.get(serial)
@@ -613,18 +631,34 @@ class Manager:
         for conn in stale:  # a slow disconnect must not block state reads and commands for other printers
             conn.stop()
 
+    def _try_sync(self) -> bool:
+        try:
+            self.sync()
+        except (datastore_mode.DatastoreRefused, moved_store.StoreError) as exc:
+            # A database that does not give the registry pauses the sync, at the Hub's start too: never "no printers".
+            refusal = datastore_mode.pause_note(exc)
+            if self._sync_refusal != refusal:
+                log.warning("printer manager: registry sync paused: %s %s", *refusal)
+                self._sync_refusal = refusal
+            return False
+        if self._sync_refusal is not None:
+            log.info("printer manager: registry sync resumed")
+            self._sync_refusal = None
+        return True
+
     def start(self, interval: float = 15) -> None:
         """Sync now, then every `interval` s (picks up CLI edits) and nudge quiet printers with a pushall."""
-        self.sync()
+        self._try_sync()
 
         def run():
             while not self._stop.wait(interval):
                 try:
-                    self.sync()
+                    if not self._try_sync():
+                        continue
                     with self._lock:
                         conns = list(self._conns.values())
                     for conn in conns:
-                        if conn.state != 'offline' and time.time() - (conn.updated or 0) > QUIET_PUSHALL:
+                        if conn.state != 'offline' and (conn.heard_at is None or elapsed.seconds() - conn.heard_at > QUIET_PUSHALL):
                             conn.request_pushall()
                 except Exception:
                     log.exception("printer manager housekeeping failed")
@@ -658,6 +692,10 @@ class Manager:
         if conn is not None:
             conn.request_pushall()
 
+    def ask_job_state(self, serial: str) -> None:
+        """A full report carries the job state; the printer answers a pushall within about a second."""
+        self.request_pushall(serial)
+
     def wait_settled(self, serial: str, timeout: float) -> str:
         """Wait until a new connection has its first result (connected, wrong code, unreachable); return the state."""
         conn = self._conn(serial)
@@ -673,6 +711,9 @@ class Manager:
                 try:
                     self._spools = inventory_provider(self._sm).list_spools() or []
                 except (InventoryError, ValueError) as e:     # ValueError: the inventory changed during the read
+                    refused = datastore_mode.refusal_from(e)
+                    if refused is not None:
+                        raise refused from None
                     log.warning("inventory: cannot list spools for printer slots: %s", e)
                 self._spools_at = time.monotonic()
             return self._spools
@@ -681,7 +722,7 @@ class Manager:
         conn = self._conn(serial)
         if conn is None or conn.state != "connected":
             return None
-        sampled = time.time()
+        sampled = elapsed.seconds()
         conn.request_pushall()
         with conn._changed:
             if not conn._changed.wait_for(lambda: conn._tag_report and conn._tag_report[0] >= sampled, timeout=3):
@@ -703,8 +744,11 @@ class Manager:
                 return None
             state, observed, percent = conn.report().get("gcode_state"), conn.job_state_at, conn.job_percent
             slots, session = conn._tag_report, conn.pm_session
+            status_at, heat = conn.status_at, conn.heat_report
+            marks = {"updated_mark": conn.job_state_mark, "status_mark": conn.status_mark}
         units = layout.build(slots[1], conn.model).units if slots is not None else ()
-        return {"gcode_state": state, "updated": observed, "percent": percent, "session": session,
+        return {"gcode_state": state, "updated": observed, "status_at": status_at, **marks, "percent": percent,
+                "session": session, "temps": status._temps(heat),
                 "ams": [{"slots": [{"present": slot.present} for slot in unit.slots]} for unit in units]}
 
     def status(self, serial: str) -> dict | None:

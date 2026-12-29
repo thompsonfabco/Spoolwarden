@@ -14,12 +14,15 @@ sealed interface HubText {
     data class Words(@StringRes val id: Int, val args: List<Any> = emptyList()) : HubText
     data class FromHub(val text: String) : HubText
     data class Joined(val parts: List<HubText>) : HubText
+    /** [text] without the backticks that mark a command on the web and in a terminal. */
+    data class NoTicks(val text: HubText) : HubText
 }
 
 fun HubText.resolve(context: Context): String = when (this) {
-    is HubText.Words -> context.getString(id, *args.toTypedArray())
+    is HubText.Words -> context.getString(id, *args.map { if (it is HubText) it.resolve(context) else it }.toTypedArray())
     is HubText.FromHub -> text
     is HubText.Joined -> parts.joinToString(" · ") { it.resolve(context) }
+    is HubText.NoTicks -> text.resolve(context).replace("`", "")
 }
 
 @Composable

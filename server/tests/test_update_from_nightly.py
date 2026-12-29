@@ -53,7 +53,7 @@ def test_a_newer_nightly_is_replaced_by_the_older_release(env, srv, monkeypatch,
     monkeypatch.setattr(updates, "version_text", lambda: "1.1.0-nightly.20261110")
     older = []
     real = updates._install_older
-    monkeypatch.setattr(updates, "_install_older", lambda cfg, v, run: older.append(v) or real(cfg, v, run))
+    monkeypatch.setattr(updates, "_install_older", lambda cfg, v, run, **kw: older.append(v) or real(cfg, v, run, **kw))
     run = Runner()
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run) == 0
     assert run.installed == ["spoolwarden-1.0.0"] and older == ["1.0.0"]

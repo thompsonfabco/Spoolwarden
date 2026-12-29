@@ -54,7 +54,7 @@ def routes(page, run, listing):
     async def export(request, body):
         token = await _require_get_code(page, request)
         user = getattr(request.state, "enterprise_user", None)
-        if enterprise.is_enabled() and user is not None and not await anyio.to_thread.run_sync(
+        if enterprise.auth_enabled() and user is not None and not await anyio.to_thread.run_sync(
                 page._rbac_allowed, user, "GET", "/setup/api/spools"):
             raise Refused(403, "Insufficient inventory permission.")
         try:

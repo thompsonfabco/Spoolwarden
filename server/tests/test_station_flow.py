@@ -467,3 +467,14 @@ def test_a_new_spool_whose_read_back_is_dropped_is_an_inventory_error(monkeypatc
     monkeypatch.setattr(intake_history, "record_save", lambda *a, **kw: None)
     with pytest.raises(InventoryError, match=CHANGED):
         station_flow.save(DriftingInventory(), {}, {"uid": UID, "gross_g": 500, "item": {**ITEM, "sealed": True}})
+
+
+@pytest.mark.parametrize("call", ["post", "patch"], ids=["add", "link"])
+def test_a_save_that_the_inventory_refuses_says_why(sm, monkeypatch, call):
+    from spoolwarden.inventory_client import InventoryError
+
+    def refuse(path, body):
+        raise InventoryError("refused", status=503, body={"message": "Inventory maintenance is in progress"})
+    monkeypatch.setattr(sm, call, refuse)
+    r = save(client(sm), auth(), gross_g=900, item=ITEM)
+    assert r.status_code == 502 and "Inventory maintenance is in progress" in r.json()["message"], r.text

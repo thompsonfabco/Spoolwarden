@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import stat
+import threading
+import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,7 +105,7 @@ def fresh(monkeypatch, tmp_path):
 
 FAIL_CLOSED = SimpleNamespace(   # the "native not running" case of fail_closed
     case="native_off", text="The built-in inventory is not running.", fix="sudo spoolwarden modules apply")
-ON = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40", "192.0.2.41"), api_clients=0)   # an armed listener for two printers
+ON = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=("192.0.2.40", "192.0.2.41"), api_clients=0)   # an armed listener for two printers
 
 
 # ---------- F30 and the first run ----------
@@ -132,10 +135,17 @@ def test_the_spool_check_does_not_double_the_api_prefix(monkeypatch):
 
 def test_a_fresh_hub_offers_the_two_ways_to_start(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
+    monkeypatch.setattr(demo, "MOUNTABLE", True)
     first = getting_started.view()["first_run"]
     assert [o["id"] for o in first["options"]] == ["add", "sample"]
     assert [o["line"] for o in first["options"]] == ["Add your first spool", "Try with sample data"]
     assert next(o for o in first["options"] if o["id"] == "sample")["command"] == "sudo {command} demo start"
+
+
+def test_the_sample_data_is_not_offered_while_the_demo_cannot_start(env, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(getting_started, "_has_spools", lambda cfg: False)
+    monkeypatch.setattr(demo, "MOUNTABLE", False)
+    assert [o["id"] for o in getting_started.view()["first_run"]["options"]] == ["add"]
 
 
 def test_a_migrated_hub_has_no_first_run(env, monkeypatch):  # noqa: F811
@@ -457,20 +467,101 @@ def test_enterprise_names_how_many_printers_the_port_is_open_to(env, monkeypatch
     assert not any(k.startswith("old.") for k in rows)
 
 
+def test_enterprise_port_row_is_fine_when_only_registered_printers_are_admitted(env, monkeypatch, tmp_path):  # noqa: F811
+    from spoolwarden.bridge import registry
+
+    def printer(name, host):
+        return registry.Printer(serial=name, name=name, host=host, family="klipper", configured=True)
+
+    both = {"a": printer("Voron", "192.0.2.40"), "b": printer("Ender", "192.0.2.41")}
+    monkeypatch.setattr(registry, "peek", lambda: both)
+    cases = {"fine": ON,
+             "client": SimpleNamespace(**{**vars(ON), "api_clients": 1}),
+             "stranger": SimpleNamespace(**{**vars(ON), "clients": (*ON.clients, "192.0.2.99")}),
+             "no-printer": SimpleNamespace(**{**vars(ON), "clients": (), "api_clients": 1})}
+    rows = {}
+    for name, listener in cases.items():
+        (tmp_path / name).mkdir()
+        rows[name] = _rows(monkeypatch, tmp_path / name, enterprise=True, listener=listener)["printers.klipper-port-open"]
+    assert rows["fine"].state == status.OK and rows["fine"].text == "Klipper compatibility port open for the printers: Voron, Ender"
+    assert {name: row.state for name, row in rows.items() if name != "fine"} == dict.fromkeys(("client", "stranger", "no-printer"), status.FAIL)
+
+
+def test_the_port_row_warns_when_the_client_list_was_not_read_or_a_name_has_no_answer(env, monkeypatch, tmp_path):  # noqa: F811
+    from spoolwarden import moonraker_takeover
+    from spoolwarden.bridge import registry
+
+    hosts = {"a": "192.0.2.40", "b": "192.0.2.41"}      # the registered printers' hosts, changed per case
+    monkeypatch.setattr(registry, "peek", lambda: {pid: registry.Printer(serial=pid, name=pid, host=host, family="klipper",
+                                                                           configured=True) for pid, host in hosts.items()})
+    release = threading.Event()     # lets the hung look-ups end with the test
+    real = socket.getaddrinfo       # for the literal addresses
+
+    def lookup(host, *args, **kwargs):
+        if host.startswith("hung"):
+            release.wait(30)
+        if host.endswith(".example"):
+            raise socket.gaierror("no such name")
+        return real(host, *args, **kwargs)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(moonraker_takeover, "ROW_LOOKUP_WAIT_S", 0.5)
+
+    def row(name, listener=ON):
+        (tmp_path / name).mkdir()
+        return _rows(monkeypatch, tmp_path / name, enterprise=True, listener=listener)["printers.klipper-port-open"]
+
+    try:
+        assert row("fine").state == status.OK
+        assert row("unread", SimpleNamespace(**{**vars(ON), "api_unread": True})).state == status.FAIL
+        hosts["b"] = "gone.example"
+        assert row("unresolved").state == status.FAIL
+        hosts.update(a="hung-a.example", b="hung-b.example")
+        start = time.monotonic()
+        assert row("slow").state == status.FAIL
+        assert time.monotonic() - start < 10    # the look-ups would hold it for 30 s
+    finally:
+        release.set()
+
+
 def test_the_port_row_counts_listed_api_clients_and_shows_for_a_clients_only_hub(env, monkeypatch, tmp_path):  # noqa: F811
     """B-S4: a Hub with API clients and no printer runs the listener, so the row shows and counts them."""
-    only = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=(), api_clients=3)
+    only = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=(), api_clients=3)
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()      # each run of the fakes makes its own old-data folder
     rows = _rows(monkeypatch, tmp_path / "a", listener=only)
     assert rows["printers.klipper-port"].state == status.INFO and "3 printers and clients" in rows["printers.klipper-port"].text
-    both = SimpleNamespace(on=True, armed=True, port_holder="listener", printer_edits=False, clients=("192.0.2.40",), api_clients=2)
+    both = SimpleNamespace(on=True, armed=True, port_holder="listener", port_reason="", printer_edits=False, clients=("192.0.2.40",), api_clients=2)
     assert "3 printers and clients" in _rows(monkeypatch, tmp_path / "b", enterprise=True, listener=both)["printers.klipper-port-open"].text
 
 
 def test_an_unarmed_listener_is_its_own_row_unless_the_unfinished_card_says_it(env, monkeypatch, tmp_path):  # noqa: F811
-    off = SimpleNamespace(on=True, armed=False, port_holder="other", printer_edits=False, clients=(), api_clients=0)
+    off = SimpleNamespace(on=True, armed=False, port_holder="other", port_reason="", printer_edits=False, clients=(), api_clients=0)
     assert _rows(monkeypatch, tmp_path, listener=off)["printers.klipper-port"].action == "apply"
+
+
+def test_a_foreign_program_on_the_klipper_port_is_a_failed_row(env, monkeypatch, tmp_path):  # noqa: F811
+    """The printers reach that program, so the row that says the port is open to them is not shown."""
+    from spoolwarden import moonraker_takeover as takeover
+    taken = SimpleNamespace(**{**vars(ON), "port_holder": "other", "port_reason": "foreign"})
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()      # each run of the fakes makes its own old-data folder
+    rows = _rows(monkeypatch, tmp_path / "a", listener=taken)
+    r = rows["printers.klipper-port-taken"]
+    assert r.state == status.FAIL and r.text == f"Another program is using the Klipper compatibility port {takeover.PORT}"
+    assert f"ss -ltnp 'sport = :{takeover.PORT}'" in r.fix and r.fix.endswith(" features apply") and "printers.klipper-port" not in rows
+    assert "printers.klipper-port-taken" not in _rows(monkeypatch, tmp_path / "b", listener=ON)
+
+
+@pytest.mark.parametrize("reason", ["", "unseen", "unreadable", "unconfirmed", "unproven", "stopped"])
+def test_a_port_nobody_was_seen_on_is_not_called_another_program(env, monkeypatch, tmp_path, reason):  # noqa: F811
+    """Where no program was seen (the check could not read, the answer was slow), the row says only that the Hub cannot confirm."""
+    from spoolwarden import moonraker_takeover as takeover
+    unknown = SimpleNamespace(**{**vars(ON), "port_holder": "other", "port_reason": reason})
+    rows = _rows(monkeypatch, tmp_path, listener=unknown)
+    r = rows["printers.klipper-port-unconfirmed"]
+    assert r.state == status.FAIL and r.text == f"The Hub cannot confirm that its own listener has the Klipper compatibility port {takeover.PORT}"
+    assert "Another program" not in r.text + r.fix and r.fix.endswith(" features apply")
+    assert "printers.klipper-port-taken" not in rows and "printers.klipper-port" not in rows
 
 
 def test_status_has_no_old_group_or_fields_row(env, monkeypatch, tmp_path):  # noqa: F811
@@ -576,3 +667,19 @@ def test_the_klipper_screen_shows_the_switch_as_the_policy_reads_it(app, monkeyp
         cfg["inventory_printer_edits"] = stored
     config.save(cfg)
     assert client(app).get("/setup/api/inventory/klipper").json()["listener"]["printer_edits"] is shown
+
+
+def test_the_reader_switch_goes_through_the_helper_and_the_screen_reads_it(app, rec, monkeypatch, tmp_path):
+    r = post(client(app), "inventory/reader-only", {"on": False})
+    assert r.status_code == 200 and r.json() == {"ok": True, "on": False}
+    sent = [q for q in rec.reqs if q.get("op") not in ("check",)]
+    assert [(q["op"], q["key"], q["value"]) for q in sent] == [("general", "inventory_reader_only", False)]
+    assert post(client(app), "inventory/reader-only", {"on": 1}).status_code == 400
+    _registry_of_klipper_printers(monkeypatch)
+    migrated(monkeypatch, tmp_path, listener=ON)
+    cfg = config.load()
+    cfg.update(inventory_backend="native", inventory_reader_only=False,
+               native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.18"], "nfc_readers": ["192.168.50.18"]})
+    config.save(cfg)
+    listener = client(app).get("/setup/api/inventory/klipper").json()["listener"]
+    assert len(listener["nfc_readers"]) == 1 and listener["reader_only"] is False

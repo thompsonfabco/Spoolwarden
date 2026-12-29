@@ -77,6 +77,11 @@ function words(e) {
     }
     case "device.down": return [["alert_title_device_down", { device: sub }], [["alert_text_device_down", { time: stamp(last) }]]];
     case "printer.offline": return [["alert_title_offline", { printer: sub }], [["alert_text_offline", { time: stamp(last) }]]];
+    case "rule.alert": {
+      const about = e.subject && e.subject.type !== "hub" ? sub || num(e.subject.id) : null;
+      return [null, [[about ? "alert_text_rule_about" : "alert_text_rule", { rule: num(d.rule), event: num(d.event), ...(about ? { subject: about } : {}) }],
+        d.held ? ["alert_text_rule_held", {}] : null]];
+    }
     default: return null;
   }
 }
@@ -84,8 +89,8 @@ const have = (vars) => Object.values(vars).every((v) => v != null);
 export function describe(e) {
   const w = words(e);
   let title = e.title || "", text = e.text || "";
-  if (w && have(w[0][1])) {
-    title = tx(w[0][0], w[0][1]);
+  if (w && (!w[0] || have(w[0][1]))) {
+    if (w[0]) title = tx(w[0][0], w[0][1]);
     const parts = w[1].filter((p) => p != null);
     if (parts.length && parts.every((p) => typeof p === "string" || have(p[1]))) text = parts.map((p) => (typeof p === "string" ? p : tx(p[0], p[1]))).join(" ");
   }
@@ -96,7 +101,7 @@ const PLACES = { printer: "alert_open_printer", "storage-use": "alert_show_stora
 const PLACE_OF = { "print.runout": "printer", "print.paused": "printer", "print.failed": "printer", "printer.error": "printer", "print.finished": "printer",
   "printer.offline": "printer", "storage.low": "storage-use", "spool.low": "running-low", "device.down": "devices" };
 function actionOf(e) {
-  const place = (e.action && e.action.place) || PLACE_OF[e.kind];
+  const place = (e.action && e.action.place) || PLACE_OF[e.kind] || (e.kind === "rule.alert" && e.subject && { printer: "printer", device: "devices" }[e.subject.type]);
   if (!PLACES[place]) return null;
   return { place, id: (e.action && e.action.id) || (e.subject && e.subject.id) || null, label: tx(PLACES[place]) };
 }
@@ -286,8 +291,11 @@ function arrive(e) {
   journal((data) => {
     const entries = data.entries ||= {}, previous = entries[key] || {};
     const expired = previous.until && previous.until <= clock();
-    const repeated = previous.id >= e.id || (e.condition?.state === "raised" && !expired &&
-      (previous.severity === e.severity || alertState.raised.get(e.condition.key) === e.severity));
+    if (previous.id >= e.id) { suppress = true; return; }
+    const raised = e.condition?.state === "raised";
+    // A quiet condition is already in the banner but still owes its first notification.
+    const repeated = raised && !expired && !previous.deferred &&
+      (previous.severity === e.severity || alertState.raised.get(e.condition.key) === e.severity);
     const schedule = accountSchedule || data.schedule || deliveryDefaults();
     const quiet = quietHours(schedule) && !(schedule.urgent && e.severity === "bad");
     const muted = isMuted(previous, e);
@@ -295,6 +303,7 @@ function arrive(e) {
     suppress = repeated || quiet || muted;
     delete entries[key];
     entries[key] = { ...(muted ? previous : {}), id: e.id, severity: e.severity };
+    if (raised && !repeated && !muted && quiet && !schedule.digest) entries[key].deferred = true;
     const keys = Object.keys(entries);
     if (keys.length > 256) delete entries[keys[0]];
   });

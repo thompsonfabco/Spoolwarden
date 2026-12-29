@@ -1,6 +1,10 @@
 """Core server status, hub overview, health, analytics, and APK download routes."""
 from __future__ import annotations
 
+import functools
+import hashlib
+import stat
+
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -30,26 +34,54 @@ def _number(q, name: str, kind=int):
 
 
 def info_body(ctx, request: Request | None = None) -> dict:
-    from .. import demo, languages
-    c = config.load()
-    client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in ctx.on else None
+    from .. import demo, languages, moved_store
+    from ..setup_page.proxy import auth_settings
+    from .. import enterprise
+    with moved_store.shared():    # the settings, the Hub's id and its language: one read transaction
+        c = auth_settings()
+        look, hub_id, language = config.look(c), pairing.hub_id(), languages.hub_code()
+    auth = enterprise.auth_enabled(on="enterprise" in ctx.on)
+    client = _client_ctx(request, client_type="api", surface="api") if request is not None and auth else None
     return {
         "name": c["server_name"],
         "version": __version__,
         "api": API_VERSION,
         "apk_version": _apk_version(),
         "modules": sorted(ctx.on),
-        "look": config.look(c),
-        "hub_id": pairing.hub_id(),
+        "look": look,
+        "hub_id": hub_id,
         "enterprise": _enterprise_info(c, ctx.on, client),
         "demo": demo.is_on(),
-        "language": languages.hub_code(),
+        "language": language,
     }
 
 
 async def info(request: Request):
     ctx = get_ctx(request)
     return JSONResponse(await run_in_threadpool(info_body, ctx, request))
+
+
+async def ready(request: Request):
+    from .. import datastore_status, readiness
+
+    body = await run_in_threadpool(readiness.probe)
+    stopped = await run_in_threadpool(datastore_status.stopped_move, str(body.get("reason", "")))
+    if stopped:     # the reason word stays; only what to do is the stopped run's
+        body = {**body, "action": stopped[1]}
+    return JSONResponse(body, status_code=200 if body["ready"] else 503, headers={"Cache-Control": "no-store"})
+
+
+async def datastore_status_get(request: Request):
+    from .. import datastore_status, hub_view, readiness
+
+    principal = getattr(request.state, "principal", None)     # a restricted session sees no Checks
+
+    def view():
+        if principal is not None and principal.restrictions:
+            return datastore_status.withheld(readiness.probe)
+        return datastore_status.view(ready=readiness.probe, last_backup=hub_view.last_backup)
+
+    return JSONResponse(await run_in_threadpool(view), headers={"Cache-Control": "no-store"})
 
 
 async def hub_get(request: Request):
@@ -91,8 +123,20 @@ async def health_get(request: Request):
     if days not in (7, 30):
         raise BadRequest("days must be 7 or 30", "days")
 
+    from .. import datastore_mode
+    mode = datastore_mode.health_fields()
+    if mode["state"] != "ok":       # MIGRATING and RECOVERY_REQUIRED answer 503 with the reason
+        # Use the same snapshot for both parts of the response, even during a mode change.
+        fields = {key: mode[key] for key in ("reason", "mode", "action", "message")}
+        code = datastore_mode.REFUSAL_CODE
+        return JSONResponse({"error": code, "code": code, **fields, "datastore": mode}, 503,
+                            headers={"Cache-Control": "no-store"})
+
     def view():     # the checks read config and probe services: both run in the worker thread, not on the event loop
-        return health.health_view(days=days, current_checks=_current_checks())
+        out = health.health_view(days=days, current_checks=_current_checks())
+        if isinstance(out, dict):
+            out["datastore"] = mode     # the mode (and the reason when not healthy) on /api/health
+        return out
 
     return JSONResponse(await run_in_threadpool(view))
 
@@ -117,11 +161,35 @@ async def analytics_get(request: Request):
     return JSONResponse(await run_in_threadpool(build))
 
 
+APK_DIGEST_HEADER = "X-Content-SHA256"  # the SHA-256 of the whole package; the app checks what it downloaded against it
+
+
+@functools.lru_cache(maxsize=4)
+def _file_digest(path: str, *_identity: int) -> str:
+    """The SHA-256 of `path`; `_identity` (inode, size, time) makes a replaced file hashed anew."""
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _apk_on_disk(path):
+    """(stat, SHA-256) of the app package, or None when there is none."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return st, _file_digest(str(path), st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 async def apk(request: Request):
     f = config.paths().opt / "app" / "filament-kit.apk"
-    if not await run_in_threadpool(f.is_file):
+    found = await run_in_threadpool(_apk_on_disk, f)
+    if found is None:
         return _err(404, "not_found", "no app package is installed on this server")
-    return FileResponse(f, media_type=APK_TYPE, filename="filament-kit.apk")
+    st, digest = found
+    return FileResponse(f, media_type=APK_TYPE, filename="spoolwarden.apk", stat_result=st,
+                        headers={APK_DIGEST_HEADER: digest})
 
 
 async def http_error(request: Request, exc: HTTPException):
@@ -130,8 +198,10 @@ async def http_error(request: Request, exc: HTTPException):
 
 ROUTES = (
     route("GET", "/api/info", info, auth_policy="public"),
+    route("GET", "/api/ready", ready, auth_policy="public"),
     route("GET", "/api/hub", hub_get),
     route("GET", "/api/health", health_get),
+    route("GET", "/api/datastore-status", datastore_status_get),   # answers in every mode
     route("GET", "/api/analytics", analytics_get),
     route("GET", "/app.apk", apk, auth_policy="public"),
 )

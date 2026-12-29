@@ -8,8 +8,11 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from spoolwarden import config, hostlayout, moonraker_takeover as takeover
 from spoolwarden.inventory_database import import_inventory
 from spoolwarden.native_inventory_service import create_app
+
+VENDOR_URL = "/api/v1/vendor"  # the vendor list route of the native inventory service
 
 
 def test_native_http_inventory_lifecycle(tmp_path):
@@ -163,12 +166,25 @@ def test_internal_routes_page_sort_and_count_lists(tmp_path):
         reply = client.get("/api/v1/spool?allow_archived=true&limit=1&offset=1&sort=id:desc")
         assert [s["id"] for s in reply.json()] == [2] and reply.headers["x-total-count"] == "3"
         assert client.get("/api/v1/spool/1").json()["filament"]["vendor"]["name"] == "Beta"
-        reply = client.get("/api/v1/vendor?sort=name:asc")
+        reply = client.get(VENDOR_URL + "?sort=name:asc")
         assert [v["name"] for v in reply.json()] == ["alpha", "Beta"] and reply.headers["x-total-count"] == "2"
         assert client.get("/api/v1/filament?limit=1").headers["x-total-count"] == "2"
         for query in ("sort=payload:asc", "limit=x", "offset=-1", "limit=-3"):
             assert client.get("/api/v1/spool?" + query).status_code == 422
         assert client.get("/api/v1/health").json() == {"status": "healthy"}
+
+
+@pytest.mark.parametrize("name", ["", "   ", " \t\u2003", None, 5])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_internal_blank_vendor_name_never_writes(tmp_path, method, name):
+    with TestClient(create_app(_stocked_store(tmp_path)), base_url="http://localhost") as client:
+        url = VENDOR_URL
+        before = client.get(url).json()
+        target = url if method == "POST" else url + "/1"
+        response = client.request(method, target, json={"name": name, "comment": "must not persist"})
+        assert response.status_code == 422
+        assert client.get(url).json() == before
+        assert client.patch(url + "/1", json={"comment": "valid"}).json()["name"] == "Beta"
 
 
 def test_internal_routes_update_vendor_delete_unused_and_archive_spools(tmp_path):
@@ -374,3 +390,63 @@ def test_listener_edits_follow_the_policy_file_switch(tmp_path, monkeypatch):
     # A policy file that is missing or invalid: the reader says off, so the switch never allows an edit.
     policy.unlink()
     assert service.printer_edits_from_policy(policy)() is False
+
+
+def test_a_browser_at_the_printer_port_gets_the_way_to_the_hub(tmp_path):
+    _, app, _ = _listener(tmp_path)
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:      # no printer
+        page = browser.get("/")
+        assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+        assert "https://print-hub.home.arpa" in page.text and "/setup" in page.text and "Beta" not in page.text
+        assert 'lang="de"' in browser.get("/", headers={"accept-language": "de-DE,de;q=0.9"}).text
+        assert browser.get("/setup").status_code == 404 and browser.post("/").status_code == 405
+        assert browser.get(EDIT).status_code == 403
+
+
+def test_the_printer_port_page_needs_no_way_into_the_settings_folder(tmp_path, monkeypatch):
+    # an installed Hub: the listener's user cannot enter the settings folder; the port is in the network advert
+    _, app, _ = _listener(tmp_path)
+    advert = tmp_path / "advert.service"
+    advert.write_text("<service><port>9443</port></service>", encoding="utf-8")
+    monkeypatch.setattr(hostlayout, "AVAHI_FILE", str(advert))
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(closed))
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:
+        closed.chmod(0)
+        try:
+            page = browser.get("/")
+        finally:
+            closed.chmod(0o700)
+    assert page.status_code == 200 and "https://print-hub.home.arpa:9443/setup" in page.text
+
+
+def test_the_printer_port_page_takes_the_port_from_its_policy_file_while_the_advert_is_off(tmp_path, monkeypatch):
+    # `security.mdns` off removes the advert, and the listener's user cannot enter the settings folder
+    _, app, _ = _listener(tmp_path)
+    policy = tmp_path / "policy.json"
+    monkeypatch.setattr(hostlayout, "AVAHI_FILE", str(tmp_path / "no-advert.service"))
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(closed))
+    info = json.loads(policy.read_text(encoding="utf-8"))
+    policy.write_text(json.dumps({**info, "hub_port": 9443}), encoding="utf-8")
+    with TestClient(app, base_url=PRINTER_HOST, client=("192.168.50.99", 4000)) as browser:
+        closed.chmod(0)
+        try:
+            page = browser.get("/")
+        finally:
+            closed.chmod(0o700)
+    assert page.status_code == 200 and "https://print-hub.home.arpa:9443/setup" in page.text
+
+
+@pytest.mark.parametrize("mdns", [True, False], ids=["advert on", "advert off"])
+def test_the_policy_file_names_the_port_only_while_the_advert_is_off(tmp_path, monkeypatch, mdns):
+    monkeypatch.setenv("SPOOLWARDEN_ETC", str(tmp_path))
+    config.save({**config.load(), "port": 443, "security": {"mdns": mdns}})
+    spec = takeover.Policy.parse({"bind": "0.0.0.0", "clients": ["192.168.50.7"]})
+    for action in (spec.policy_action(armed=True), takeover.clients_policy_action(armed=True)):
+        assert json.loads(action.arg[1]).get("hub_port") == (None if mdns else 443)
+        path = tmp_path / "policy.json"
+        path.write_text(action.arg[1], encoding="utf-8")
+        assert takeover.read_admission(path)[1] is True    # the listener still reads its own file

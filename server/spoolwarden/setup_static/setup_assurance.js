@@ -10,7 +10,7 @@ export function assurancePanel() {
   async function load() {
     const mine = ++generation;
     const [ops, devices, pg] = await Promise.allSettled([api("operations/assurance"), api("operations/devices"),
-      S.modules?.some(m => m.name === "enterprise" && m.on) ? api("operations/enterprise-capacity") : null]);
+      S.enterprise?.enabled || S.modules?.some(m => m.name === "enterprise" && m.on) ? api("operations/enterprise-capacity") : null]);
     if (generation !== mine || !panel.open) return;
     const children = [];
     if (ops.status === "fulfilled") {
@@ -49,7 +49,7 @@ export function assurancePanel() {
       }
     }
     if (ops.status === "rejected" && ops.reason.locked) children.push(btn(t("ops_title"),
-      { cls: "btn--ghost", run: () => needCode(load) }));
+      { cls: "btn--ghost", run: () => globalThis.SW.guard(true, load) }));     // the code is asked only to view
     contents.replaceChildren(...children);
     if (!children.length && ops.status === "rejected") status.textContent = hubText(ops.reason.message);
   }

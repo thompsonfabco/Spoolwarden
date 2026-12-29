@@ -3,10 +3,13 @@ const checks = new Map([
   ["hub.inventory", "guide_inventory"],
   ["spoolman.fields", "guide_fields"],
   ["hub.storage", "guide_storage"],
+  ["hub.storage-locations", "guide_locations"],
   ["hub.certificate", "guide_certificate"],
   ["web.certificate", "guide_certificate"],
   ["label-reader.local", "guide_reader"],
   ["weigh-station.reader", "guide_reader"],
+  ["weigh-station.answering", "guide_reader"],
+  ["slicer-presets.build", "guide_presets"],
   ["slicer-presets.sync-failure", "guide_presets"],
 ]);
 

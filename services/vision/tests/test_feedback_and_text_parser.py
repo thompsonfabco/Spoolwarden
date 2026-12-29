@@ -136,8 +136,8 @@ def test_feedback_http_roundtrip_and_ingest(tmp_path: Path, monkeypatch) -> None
 
         # Submit to mock Apps Script endpoint (202 async + poll)
         sub_req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/v1/feedback/submit",
-            data=b"{}",
+            f"http://127.0.0.1:{port}/v1/feedback/submit/reviewed",
+            data=json.dumps({"send_id": "send-1", "selection": srv.RequestHandlerClass.recognizer.feedback_queue.selection()}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -365,8 +365,8 @@ def test_section14_feedback_security_and_contract(tmp_path: Path, monkeypatch) -
 
         # 7. Background submit (202) + poll + Ed25519 + PoW verification + drop-key
         sub_req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/v1/feedback/submit",
-            data=b"{}",
+            f"http://127.0.0.1:{port}/v1/feedback/submit/reviewed",
+            data=json.dumps({"send_id": "send-1", "selection": srv.RequestHandlerClass.recognizer.feedback_queue.selection()}).encode("utf-8"),
             headers=auth_headers,
             method="POST",
         )

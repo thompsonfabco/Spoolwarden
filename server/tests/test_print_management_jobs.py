@@ -184,7 +184,7 @@ def test_scoped_inspection_only_after_completed_run(uploads, pg_store, accepted,
             demand["pending_quantity"], len(demand["unresolved_attempts"])) == (3, 0, 0, 3, 1)
     attempt_rev = db.execute("SELECT revision FROM production.attempt WHERE attempt_id=%s", (attempt,)).fetchone()[0]
     assert demand["unresolved_attempts"] == [{"attempt_id": str(attempt), "plate_id": str(plate),
-                                             "state": "paused", "revision": attempt_rev}]
+                                             "state": "paused", "revision": attempt_rev, "run_identity": "run-42"}]
     before = demand["plates"][0]
     assert before["expected_quantity"] == 3
     assert before["state"] == "executing"

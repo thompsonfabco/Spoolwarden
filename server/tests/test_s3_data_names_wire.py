@@ -50,5 +50,5 @@ def test_the_local_export_serves_a_number_name_as_text(store, kind):
 
 def test_the_stored_row_keeps_its_number(store):
     store.page("vendor")
-    stored = store.db.execute("SELECT payload FROM vendor").fetchone()[0]
+    stored = store.repo.db.execute("SELECT payload FROM vendor").fetchone()[0]
     assert '"name":7' in stored

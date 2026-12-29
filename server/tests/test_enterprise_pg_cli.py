@@ -66,10 +66,13 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
         ["enterprise", "db", "drill", "--dump", "/tmp/x.dump"],
         ["enterprise", "db", "upgrade", "--drop-old", "--target-major", "18", "-y"],
         ["enterprise", "db", "rotate-context-key", "-y"],
+        ["enterprise", "db", "dba-script"],
         ["enterprise", "break-glass", "clear", "-y"],
         ["enterprise", "audit", "export", "--out", "/tmp/a.jsonl", "--format", "jsonl", "--since", "10", "--until", "50", "--kind", "auth.", "--security-only", "--limit", "25"],
         ["enterprise", "policy", "set", "admins_local_only", "on", "-y"],
         ["enterprise", "policy", "set", "admins_local_only", "off", "-y"],
+        ["enterprise", "policy", "repair"],
+        ["enterprise", "policy", "repair", "-y", "--allow-list", "192.168.1.0/24,10.0.0.0/8"],
     ]
     for argv in cases:
         ns = ap.parse_args(argv)
@@ -93,9 +96,11 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
         "enterprise db drill",
         "enterprise db upgrade",
         "enterprise db rotate-context-key",
+        "enterprise db dba-script",
         "enterprise break-glass clear",
         "enterprise audit export",
         "enterprise policy set",
+        "enterprise policy repair",
     ]
     for leaf in expected_leaves:
         words = leaf.split()
@@ -120,9 +125,11 @@ def test_new_enterprise_subcommands_parse_and_cover_command_table():
         ["enterprise", "db", "drill"],
         ["enterprise", "db", "upgrade", "-y"],
         ["enterprise", "db", "rotate-context-key", "-y"],
+        ["enterprise", "db", "dba-script"],
         ["enterprise", "break-glass", "clear", "-y"],
         ["enterprise", "audit", "export"],
         ["enterprise", "policy", "set", "admins_local_only", "on", "-y"],
+        ["enterprise", "policy", "repair", "-y"],
     ],
 )
 def test_new_enterprise_commands_require_root(monkeypatch, capsys, argv):
@@ -163,7 +170,7 @@ def test_db_restore_argument_validation(monkeypatch, capsys):
 
 # ---------------------------------------------------------------- 2. DB-down behaviour (§10.2)
 
-def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, capsys, tmp_path):
+def test_emergency_unlock_refuses_but_break_glass_clear_works_with_db_down(monkeypatch, capsys, tmp_path):
     from spoolwarden.enterprise import policy, sessions, store as store_mod, users
     from spoolwarden.enterprise.store import audit_spool, break_glass
 
@@ -194,23 +201,19 @@ def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, c
     )
 
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "emergency-unlock", "--yes", "--json"])
-    assert rc == 0
+    # a failed database recovery cannot be replaced by switching HTTP sign-in off.
+    assert rc == 1
     doc = json.loads(out)
-    assert doc["unlocked"] is True
-    assert doc["break_glass"] is True
-    assert doc["db_reachable"] is False
-    assert bg_calls[0][0] == "set_login_off"
-    assert bg_calls[0][1]["reason"] == "emergency_unlock"
+    assert doc["ok"] is False and doc["error"] == "ent_db_unavailable"
+    assert not bg_calls
     assert any(ev["kind"] == "enterprise.break_glass" and ev["source"] == "root" for ev in spooled)
 
     spooled.clear()
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "disable-login", "--yes", "--json"])
-    assert rc == 0
+    assert rc == 1
     doc = json.loads(out)
-    assert doc["multiuser_login"] is False
-    assert doc["break_glass"] is True
-    assert doc["db_reachable"] is False
-    assert any(ev["kind"] == "enterprise.break_glass" and ev["source"] == "root" for ev in spooled)
+    assert doc["ok"] is False and "reset-password" in doc["error"]
+    assert not bg_calls and not spooled
 
     spooled.clear()
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "break-glass", "clear", "--yes", "--json"])
@@ -243,9 +246,10 @@ def test_emergency_unlock_with_db_reachable_revokes_and_clears(monkeypatch, caps
     assert rc == 0
     doc = json.loads(out)
     assert doc["db_reachable"] is True
-    assert "bg:emergency_unlock" in actions
-    # login goes off through the break-glass overlay alone: the saved policy keeps multi-user login, so
-    # `break-glass clear` brings it back
+    assert doc["unlocked"] is True and doc["break_glass"] is False
+    assert "reset-password" in doc["message"]
+    assert "bg:emergency_unlock" not in actions
+    assert "clear_fails" in actions and "clear_rates" in actions
     assert not [a for a in actions if a.startswith("save:")]
     assert "revoke_all" in actions
     assert "clear_seals" in actions
@@ -315,7 +319,7 @@ def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, caps
     assert db_cli.RESTORE_INCOMPLETE_MSG in " ".join(err.split())
 
 
-def test_setup_code_fallback_works_with_db_down_and_spools(monkeypatch, capsys):
+def test_setup_code_fallback_off_works_with_db_down_and_spools(monkeypatch, capsys):
     from spoolwarden.enterprise import policy
     from spoolwarden.enterprise.store import audit_spool
 
@@ -327,8 +331,10 @@ def test_setup_code_fallback_works_with_db_down_and_spools(monkeypatch, capsys):
     monkeypatch.setattr(config, "load", lambda: {"modules": {"enterprise": True}})     # a base install refuses (RG-045)
 
     rc, _out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "setup-code-fallback", "on", "--yes"])
+    assert rc == 1 and not written and not spooled
+    rc, _out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "setup-code-fallback", "off"])
     assert rc == 0
-    assert written == [True]
+    assert written == [False]
     assert len(spooled) == 1 and spooled[0]["kind"] == "enterprise.setup_code_fallback" and spooled[0]["source"] == "root"
 
 
@@ -366,6 +372,12 @@ def test_db_status_healthy_and_fail_and_db_down(monkeypatch, capsys):
     assert doc["ok"] is True
     assert doc["cluster"]["major"] == 16
     assert doc["spool_backlog"] == 0
+    assert doc["break_glass"] is False
+
+    rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "status"])
+    assert rc == 0
+    assert "Emergency access requires a root terminal" in out
+    assert "Break-glass override" not in out
 
     # Fail state when DB unreachable still produces diagnostic JSON and returns 1.
     monkeypatch.setattr(health, "status_row", lambda: (_ for _ in ()).throw(StoreUnavailable("connection refused")))
@@ -555,7 +567,8 @@ def test_db_upgrade_live_sequence_and_drop_old(monkeypatch, tmp_path):
         "</enterprise-database>\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(etc=etc, state=tmp_path / "state"))
+    monkeypatch.setattr(config, "paths",
+                        lambda: SimpleNamespace(etc=etc, state=tmp_path / "state", web=tmp_path / "web"))
 
     steps: list[str] = []
 
@@ -650,6 +663,23 @@ def test_db_upgrade_refuses_remote_mode(tmp_path):
     )
     with pytest.raises(admin_ops.AdminOpError, match="Remote PostgreSQL"):
         admin_ops.db_upgrade(database_xml=db_xml)
+
+
+@pytest.mark.parametrize("default, named", [(18, True), (16, False), (None, False)])
+def test_db_upgrade_with_nothing_newer_installed_names_the_package_of_the_systems_default(tmp_path, monkeypatch,
+                                                                                        default, named):
+    from spoolwarden.enterprise.store import cluster
+    from spoolwarden.enterprise.store.cluster import ClusterInfo
+    monkeypatch.setattr(cluster, "cluster_info", lambda: ClusterInfo(
+        16, "spoolwarden", Path("/run/spoolwarden-db"), 5433, Path("/var/lib/postgresql/16/spoolwarden"), True, True))
+    monkeypatch.setattr(cluster, "distro_default_major", lambda **kw: default)
+    with pytest.raises(admin_ops.AdminOpError) as refused:
+        admin_ops.db_upgrade(database_xml=tmp_path / "database.xml", installed_majors_fn=lambda: [16],
+                             list_clusters_fn=lambda: [])
+    said = str(refused.value)
+    assert "already on PostgreSQL 16" in said
+    order = "`sudo apt install postgresql-18`, then `sudo spoolwarden enterprise db upgrade`"
+    assert (order in said) is named
 
 
 # ---------------------------------------------------------------- 5. Context key rotation (§5.2)
@@ -880,3 +910,18 @@ def test_ldap_claim_real_pg(pg_db, pg_store, monkeypatch, capsys):
     assert updated is not None and updated.issuer == "ldap:dc2.example.test"
     assert any(e.kind == "enterprise.sso_changed" for e in evs)
     assert any(e.kind == "enterprise.user_changed" and e.values.get("action") == "ldap_claimed" for e in evs)
+
+
+def test_db_status_names_no_start_while_the_database_is_upgraded(monkeypatch, capsys):
+    from spoolwarden.enterprise.store import cluster, health
+
+    def down():
+        raise StoreUnavailable("connection refused")
+
+    monkeypatch.setattr(cluster, "cluster_info", lambda: None)
+    monkeypatch.setattr(health, "status_row", down)
+    monkeypatch.setattr(health, "db_panel_summary", down)
+    monkeypatch.setattr(admin_ops, "upgrade_running", lambda: True)
+    rc, out, err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "status"])
+    assert rc == 1, err
+    assert "being upgraded" in out and "db start" not in out, out

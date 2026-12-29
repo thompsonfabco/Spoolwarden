@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ... import http_body, modules
 from ...enterprise import store
-from ...enterprise.store.repos import production_dispatch
+from ...enterprise.store.repos import production_assignment, production_dispatch
 from . import admission_anchor, service
 from .jobs_api import _control_fields, _fields, _int, _text, _uuid
 from .private_api import _proof, _reply, _scoped
@@ -53,6 +53,18 @@ def _run(request, proof, body):
         return _reply(result, 200)
 
     action = resource.rsplit("/", 1)[-1]
+    if "/reservations/" in request.url.path:    # material a restore holds, settled after its attempt
+        service.require_capability("manual_execution", during_drain=True)
+        _fields(body, {"choice", "evidence"}, set())
+        state = {"release": "released", "keep": "held"}.get(_text(body["choice"], 16))
+        evidence = _text(body["evidence"], 512).strip()
+        if state is None or not evidence:
+            raise ValueError
+        reservation_id = _uuid(request.path_params["id"])
+        token, actor = proof
+        with store.get("service").write.user(token, expected_user_id=actor) as (tx, _):
+            result = production_assignment.reconcile_reservation_resolve(tx, reservation_id, state, evidence)
+        return _dispatch_result(result)
     attempt_id = _uuid(request.path_params["id"])
     token, actor = proof
 
@@ -65,14 +77,15 @@ def _run(request, proof, body):
         if not target_state or not evidence:
             raise ValueError
         run_identity = _text(body["run_identity"], 160).strip() if body.get("run_identity") is not None else None
-        if run_identity == "":
-            raise ValueError
+        run_identity = run_identity or None     # nothing typed means the run the Hub recorded
         command_id = _uuid(body["command_id"]) if body.get("command_id") is not None else None
         command_outcome = (
             _text(body["command_outcome"], 64).strip() if body.get("command_outcome") is not None else None
         )
-        if command_outcome == "":
-            raise ValueError
+        if command_outcome == "" or (command_id is None) != (command_outcome is None):
+            raise ValueError    # a command is settled only with its outcome
+        if run_identity is None and target_state != "not_started":     # read in the caller's own read scope
+            run_identity = _scoped(proof, lambda tx: production_dispatch.stored_run_identity(tx, attempt_id))
         with store.get("service").write.user(token, expected_user_id=actor) as (tx, _):
             result = production_dispatch.reconcile_attempt(
                 tx,
@@ -159,5 +172,7 @@ async def handle(request):
         return _reply({"error": "invalid_request"}, 422)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (OSError, modules.ModuleError, store.StoreError):
         return _reply({"error": "unavailable"}, 503)

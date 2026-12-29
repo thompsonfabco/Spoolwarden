@@ -1,5 +1,5 @@
-"""CSV spool import: RTA-X0079 (blank tare), X0161 (a row's own line), X0174 (lines recorded), X0242 (preview matches
-the commit) and X0289 (a price must be above zero)."""
+"""CSV spool import: RTA-X0079 (blank tare), X0161 (a row's own line), X0162 (sealed by default),
+X0174 (lines recorded), X0242 (preview matches the commit) and X0289 (zero means no price)."""
 import pytest
 
 from spoolwarden import csv_io
@@ -28,6 +28,23 @@ def test_a_blank_tare_is_left_to_the_add_so_the_vendors_own_tare_applies(sm):
 def test_a_tare_in_the_file_still_wins(sm):
     csv_io.import_spools(sm, HEAD + "Acme,Grey,PLA,1000,1,175,,,\n", dry_run=False)
     assert [f["spool_weight"] for f in sm.get("filament")] == [175]
+
+
+@pytest.mark.parametrize(("header", "cell", "sealed"), [
+    ("", "", True),
+    (",sealed", ",", True),
+    (",sealed", ",false", False),
+])
+def test_spool_sealed_defaults_to_true_in_preview_and_import(sm, header, cell, sealed):
+    data = f"vendor,name,material,net{header}\nAcme,Grey,PLA,1000{cell}\n"
+    preview = csv_io.import_spools(sm, data)
+    assert preview["add"] == 1
+    assert (", opened," in preview["rows"][0]["line"]) is not sealed
+    assert sm.get("spool") == []
+
+    csv_io.import_spools(sm, data, dry_run=False)
+    spool, = sm.get("spool")
+    assert (spool.get("comment") or "") == (mutations.SEALED_COMMENT if sealed else "")
 
 
 def test_each_row_shows_its_own_line_when_a_new_vendor_is_made(sm):
@@ -63,6 +80,7 @@ def test_a_price_below_zero_is_a_problem_on_its_row(price):
 
 
 def test_a_price_of_zero_means_no_price_and_a_price_adds():
+    assert "price_per_kg" not in _spool_row_to_item(ROW)[0]
     assert "price_per_kg" not in _spool_row_to_item({**ROW, "price_per_kg": "0"})[0]
     assert _spool_row_to_item({**ROW, "price_per_kg": "21.5"})[0]["price_per_kg"] == 21.5
 

@@ -32,7 +32,7 @@ class HubError extends Error {
 }
 const results = [], asked = [], calls = [];
 let reloaded = 0;
-const SW = { HubError, t: tt, icon: () => null, busy: () => true, idle: () => {},
+const SW = { isUnconfirmed: () => false, unconfirmedText: () => "", HubError, t: tt, icon: () => null, busy: () => true, idle: () => {},
   result: (line, kind, text, o) => { results.push([kind, kind ? String(text) : null, o && o.action ? o.action.label : null]); line.state = kind; },
   toast: (text, kind) => results.push([kind || "ok", String(text), null]),
   btn: (label, o = {}) => { const b = mk("button", { label, ...o }, []); b._run = o.run; return b; },
@@ -222,6 +222,7 @@ const ask = async (path) => { let hit = null; handlers.fetch({ request: { method
 
 
 LABELS_HARNESS = r"""
+const SW = { unconfirmedText: () => "" };
 const base = "/intake";
 let reply = null, asked = 0;
 const fetch = async (url) => { asked++; const r = typeof reply === "function" ? reply(url) : reply; return r; };
@@ -350,7 +351,9 @@ def test_the_push_subscription_is_sent_again_in_the_language_the_page_is_in(tmp_
     js = _app()
     sg_js = (STATIC / "app-settings-groups.js").read_text(encoding="utf-8")
     out = _node(tmp_path, PUSH_HARNESS % {"push": _cut(sg_js, "const LANG_KEY =", 'if (langChoice() !== "auto")')})
-    assert [c[0] for c in out["first"]] == ["printers/push/subscribe"] and out["first"][0][2]["lang"] == "de" and out["kept"] == "de"
+    # the Hub is asked first whether it still knows this browser
+    assert [c[0] for c in out["first"]] == ["printers/push/preferences", "printers/push/subscribe"]
+    assert out["first"][1][2]["lang"] == "de" and out["kept"] == "de"
     assert out["again"] == []                                       # once per language, not at every load
     assert out["noSub"] == [[], "de"]                               # no subscription: nothing sent, nothing marked
     assert "resendPush(v ===" not in js                             # the change itself no longer sends the old page language

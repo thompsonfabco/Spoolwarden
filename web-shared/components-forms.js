@@ -200,7 +200,7 @@ async function sendFormKeys(form, o, io, keys) {
   const { controls, read, snap, labelOf, effect, save, res, paint } = io;
   const order = ["", "applies", "restarts"].flatMap((fx) => keys.filter((k) => effect(k) === fx));
   const cur = read(), saved = [], names = (ks) => ks.map(labelOf).join(", ");
-  let failed = null, restarted = false;
+  let failed = null, restarted = false, unknown = "", later = null;
   const ro = (onRo) => {
     for (const e of controls()) {
       if (e.matches("select, [type=checkbox], [type=radio]")) attr(e, "aria-disabled", onRo ? "true" : null);
@@ -228,15 +228,27 @@ async function sendFormKeys(form, o, io, keys) {
         if (conf.waitHub) await conf.waitHub();
       } else if (reply && reply.applies) {
         result(res, "run", t("common_saved_applying"));
-        const end = conf.waitJob && await conf.waitJob();
+        const end = conf.waitJob && await conf.waitJob(reply.job_run);
         if (end && end.state === "failed") { failed = {}; break; }
+        if (end && end.state === "unknown") { unknown = end.text; later = end.later; break; }
       }
     }
   } finally { idle(save); ro(false); paint(); }
   const rest = order.filter((k) => !saved.includes(k));
-  if (!failed) result(res, "ok", restarted ? t("restart_saved") : t("form_saved_fields", { fields: names(saved) }));
-  else result(res, "bad", saved.length ? t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) })
-    : errText(failed, t("common_hub_no_answer")));
+  if (unknown) result(res, "warn", rest.length ? `${unknown} ${t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) })}` : unknown);
+  else if (!failed) result(res, "ok", restarted ? t("restart_saved") : t("form_saved_fields", { fields: names(saved) }));
+  else tellFailed();
+  // the job that gave no result ended after all: its real end takes the place of that message, unless something newer is said there
+  const told = res.firstChild;
+  if (unknown && later) later.then((end) => {
+    if (res.firstChild !== told || end.state === "unknown") return;
+    if (end.state === "failed") { failed = {}; tellFailed(); } else if (!rest.length) result(res, "ok", t("form_saved_fields", { fields: names(saved) }));
+    else result(res, "warn", t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) }));
+  });
+  function tellFailed() {
+    result(res, "bad", saved.length ? t("form_saved_not_saved", { saved: names(saved), not_saved: names(rest) })
+      : errText(failed, t("common_hub_no_answer")));
+  }
   if (o.onSaved) o.onSaved(saved);
 }
 
@@ -269,7 +281,8 @@ export function formGroup(form, o = {}) {
   const io = { controls, read, snap, labelOf, effect, save, res, paint };
   g.save = () => {
     if (save.getAttribute("aria-busy") === "true") return Promise.resolve();
-    const keys = changed(), fields = $$(".field", form), old = $(".group__summary", form);
+    // `o.resend` names the keys that a save without a change sends all the same: for work that only another save finishes.
+    const now = changed(), keys = now.length || !o.resend ? now : o.resend(), fields = $$(".field", form), old = $(".group__summary", form);
     if (!keys.length) return Promise.resolve(result(res, "neutral", t("common_nothing_changed")));
     const bad = fields.filter((f) => { const err = f._check && f._check(); fieldError(f, err || null); return !!err; });
     if (old) old.remove();

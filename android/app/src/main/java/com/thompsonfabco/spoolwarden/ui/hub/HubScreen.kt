@@ -34,6 +34,7 @@ import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.net.HubCheckState
+import com.thompsonfabco.spoolwarden.ui.components.offlineText
 import com.thompsonfabco.spoolwarden.ui.components.LocalToast
 import com.thompsonfabco.spoolwarden.ui.components.NoticeCard
 import com.thompsonfabco.spoolwarden.ui.components.NoticeKind
@@ -65,6 +66,10 @@ internal fun HubScreen(
     onHealthTryAgain: () -> Unit = {},
     /** Opens the inventory screen; offered only when the Hub names console screens (0.8.0), never on a 0.7.7 Hub. */
     onOpenInventory: (() -> Unit)? = null,
+    /** The state of the Hub's database, above everything else; null leaves it out. */
+    datastore: DatastoreUi? = null,
+    reach: HubReach = if (online) HubReach.Serving else HubReach.Unreached, // how the app stands with the Hub
+    unreachedAt: Long = Long.MAX_VALUE, // when a look for the Hub last failed, epoch millis
 ) {
     val space = SpoolwardenTheme.space
     val links = LocalUriHandler.current
@@ -84,13 +89,14 @@ internal fun HubScreen(
                     .padding(space.s4),
                 verticalArrangement = Arrangement.spacedBy(space.s3),
             ) {
+                if (datastore != null) datastorePanel(datastore, online, nowMillis, reach, unreachedAt)?.let { DatabasePanel(it) }
                 if (ui.unavailable) {
                     Text(stringResource(R.string.app_hub_unavailable), style = MaterialTheme.typography.bodyLarge)
                 } else {
                     ScreenState(
                         loaded = hub != null,
                         loading = ui.loading,
-                        error = if (ui.failed && online) ui.message ?: stringResource(R.string.common_offline_text) else null,
+                        error = if (ui.failed && online) ui.message ?: offlineText() else null,
                         onTryAgain = onTryAgain,
                         offline = !online,
                         loadedSecondsAgo = ui.loadedAt?.let { ((nowMillis - it) / MS_PER_SECOND).coerceAtLeast(0) } ?: 0,
@@ -129,6 +135,20 @@ internal fun HubScreen(
     }
 }
 
+/** The database: one quiet line when all is well, else the mode, the reason, what to do and the move's progress. */
+@Composable
+private fun DatabasePanel(panel: DatastorePanel) {
+    val quiet = panel.quiet
+    if (quiet != null) {
+        Text(hubText(quiet), color = SpoolwardenTheme.colors.muted, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    SettingsPanel {
+        GroupTitle(stringResource(R.string.datastore_title))
+        panel.lines.forEach { LineView(it) }
+    }
+}
+
 /**
  * The check history: when each check changed, from and to as words (never colour alone), newest first, for 7 days
  * and 30 on request, with "No history before <date>." when the Hub's record starts later. Left out on an older Hub.
@@ -143,7 +163,7 @@ private fun HealthPanel(health: HealthUi, onDays: (Int) -> Unit, onTryAgain: () 
         GroupTitle(stringResource(R.string.hub_health_title))
         if (health.failed) {
             NoticeCard(
-                NoticeKind.Bad, health.message ?: stringResource(R.string.common_offline_text),
+                NoticeKind.Bad, health.message ?: offlineText(),
                 actions = listOf(SwAction(stringResource(R.string.common_try_again), onTryAgain)),
             )
         }

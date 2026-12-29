@@ -40,7 +40,7 @@ from spoolwarden.enterprise.store.errors import (
     SchemaIncompatibleError,
     StoreUnavailable,
 )
-from spoolwarden.enterprise.store.types import PublicPolicyRow, UserRecord
+from spoolwarden.enterprise.store.types import UserRecord
 
 STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
@@ -228,12 +228,55 @@ def test_load_policy_and_helper_pg_load_policy_fail_closed_when_document_empty(m
         helper_tx._pg_load_policy(tx=fake_tx)
 
 
+@pytest.mark.parametrize("document", ["", " ", "\n\t \n"], ids=["empty", "blank", "lines"])
+def test_a_blank_document_is_missing_and_not_the_default_policy(monkeypatch, document):
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
+
+    fake_tx = SimpleNamespace(kind="helper", read_only=True)
+    stored = SimpleNamespace(document=document, admins_local_only=True)
+    monkeypatch.setattr(policy_repo, "current", lambda tx: stored)
+    monkeypatch.setattr(helper_tx, "_repos", lambda: SimpleNamespace(policy=policy_repo))
+    for load in (policy.load_policy, helper_tx._pg_load_policy):
+        with pytest.raises(StoreUnavailable, match="policy document missing"):
+            load(tx=fake_tx)
+    with pytest.raises(policy.PolicyError):
+        policy._parse_xml(document)
+    saved = policy._render_xml(policy._normalize_policy({}))    # what a save without any setting stores
+    stored.document = saved.decode("utf-8")
+    assert policy.load_policy(tx=fake_tx, apply_break_glass=False)["network"]["admin_allowlist"] == []
+
+
+@pytest.mark.parametrize("document", [
+    "<enterprise-policy/>", '<enterprise-policy version="1"></enterprise-policy>', "<enterprise-policy>\n  <!-- none -->\n</enterprise-policy>",
+    "<enterprise-policy><x/></enterprise-policy>", '<enterprise-policy><x a="1"><y/></x></enterprise-policy>',
+    "<enterprise-policy><toggles/></enterprise-policy>", "<enterprise-policy><toggles/><password/></enterprise-policy>",
+    "<enterprise-policy><toggles><unknown/></toggles></enterprise-policy>", '<enterprise-policy><sessions foo="1"/></enterprise-policy>',
+    "<enterprise-policy><network><egress_proxy/></network></enterprise-policy>",
+    '<enterprise-policy><toggles><toggle name="rbac"/></toggles></enterprise-policy>',
+    '<enterprise-policy><password min_length=""/></enterprise-policy>',
+], ids=["bare", "empty element", "comment only", "unknown element", "unknown with content", "empty section",
+        "empty sections", "section with an unknown child", "section with an unknown attribute", "empty egress proxy",
+        "toggle without a value", "empty attribute alone"])
+def test_a_document_without_settings_is_damage_and_not_the_defaults(monkeypatch, document):
+    from spoolwarden.enterprise.store.repos import policy as policy_repo
+
+    with pytest.raises(policy.PolicyError, match="no settings"):
+        policy._parse_xml(document)
+    fake_tx = SimpleNamespace(kind="helper", read_only=True)
+    monkeypatch.setattr(policy_repo, "current", lambda tx: SimpleNamespace(document=document, admins_local_only=True))
+    monkeypatch.setattr(helper_tx, "_repos", lambda: SimpleNamespace(policy=policy_repo))
+    with pytest.raises(policy.PolicyError):
+        policy.load_policy(tx=fake_tx, apply_break_glass=False)
+    with pytest.raises(policy.PolicyError):
+        helper_tx._pg_load_policy(tx=fake_tx)
+
+
 # ---------------------------------------------------------------------------
 # 5. break_glass.is_active() overlay when DB is down
 # ---------------------------------------------------------------------------
 
 
-def test_public_policy_applies_break_glass_overlay_when_db_unavailable(tmp_path, monkeypatch):
+def test_public_policy_refuses_even_with_break_glass_file_when_db_unavailable(tmp_path, monkeypatch):
     from spoolwarden.enterprise.store.repos import policy as policy_repo
 
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
@@ -249,15 +292,11 @@ def test_public_policy_applies_break_glass_overlay_when_db_unavailable(tmp_path,
     with pytest.raises(StoreUnavailable):
         policy.public_policy(read=fake_read)
 
-    # Active break-glass returns safe fallback PublicPolicyRow with multiuser_login and rbac disabled
+    # a legacy marker cannot supply a login-disabled public policy during an outage.
     break_glass.set_login_off(reason="db outage recovery", actor="root")
-    assert break_glass.is_active() is True
-    pub = policy.public_policy(read=fake_read)
-    assert isinstance(pub, PublicPolicyRow)
-    assert pub.version == 0
-    assert "multiuser_login" not in pub.toggles_on
-    assert "rbac" not in pub.toggles_on
-    assert pub.active_admin_exists is True
+    assert break_glass.is_active() is False
+    with pytest.raises(StoreUnavailable, match="database down"):
+        policy.public_policy(read=fake_read)
 
 
 # ---------------------------------------------------------------------------
@@ -443,7 +482,8 @@ def test_enterprise_factor_revoke_excludes_recovery_codes_from_remaining_second(
             second_factor_required=lambda tx, uid: True,
         ),
         policy=SimpleNamespace(
-            current=lambda tx: SimpleNamespace(document="<enterprise-policy/>", admins_local_only=True),
+            current=lambda tx: SimpleNamespace(document=policy._render_xml(policy._normalize_policy(None)).decode("utf-8"),
+                                               admins_local_only=True),
         ),
     )
     for mod in (helper_tx, _auth_enrol, _auth_factors):

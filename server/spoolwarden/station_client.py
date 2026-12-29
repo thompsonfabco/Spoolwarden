@@ -249,23 +249,102 @@ def _pins_path():
 
 
 def _read_pins() -> dict[tuple[str, str], str]:
+    from . import datastore_mode
+    path = _pins_path()
+    datastore_mode.guard_store("C21", path, backend="file")
     try:
-        root = ET.fromstring(_pins_path().read_bytes())
+        root = ET.fromstring(path.read_bytes())
     except (OSError, ET.ParseError):
         return {}
     return {(e.get("kind") or "", e.get("key") or ""): (e.get("fp") or "").lower() for e in root.iter("pin")}
 
 
+def _pins_table():
+    """C21 in ENTERPRISE_PG: devices.endpoint_pin."""
+    from . import moved_store
+    return moved_store.forms().Records("devices.endpoint_pin", ("kind", "key"), touch="updated_at")
+
+
+HUB_PATH = "/api/web/station/"  # the Hub's routes for the web unit (api/routes_web_station.py)
+_hub_channel = None  # the web unit's channel to the Hub, set at its start; None in every other process
+
+
+def use_hub(kit) -> None:
+    """The web unit: ask `kit` for the station pairing and the pins when they live in the database."""
+    global _hub_channel
+    _hub_channel = kit
+
+
+def _from_hub(code: str) -> bool:
+    from . import moved_store
+    return _hub_channel is not None and moved_store._process(None) == "web" and moved_store.in_database(code)
+
+
+def _ask_hub(op: str, body: dict) -> dict:
+    """The Hub's answer. A Hub that does not answer is moved_store.Unreachable: never "no pairing" or "no pin"."""
+    from . import moved_store
+    from .web.slots import SlotError
+    try:
+        reply = _hub_channel.post(HUB_PATH + op, body)
+    except (SlotError, OSError) as e:
+        raise moved_store.Unreachable("the Hub does not answer for the station pairing", reason="hub_unreachable") from e
+    if not isinstance(reply, dict):
+        raise moved_store.Unreachable("the Hub sent an answer this unit does not understand", reason="hub_unreachable")
+    return reply
+
+
 def pin_get(kind: str, key: str) -> str | None:
     """The fingerprint kept for (`kind`, `key`): "tag" with the source's address, "reader" with the reader's. None
-    when none is kept."""
+    when none is kept. In ENTERPRISE_PG a database that does not answer raises (moved_store.Unreachable): it is never
+    "no pin", which would re-pin on first use."""
+    from . import moved_store
+    if _from_hub("C21"):
+        return _ask_hub("pin", {"kind": kind, "key": key}).get("fingerprint") or None
+    if moved_store.in_database("C21"):
+        from .enterprise.store.errors import PermissionDenied
+        try:
+            with moved_store.read() as tx:
+                row = _pins_table().get(tx, kind, key)
+        except PermissionDenied as e:    # the web unit's role may not read the pins: unknown, never "no pin"
+            raise moved_store.Unreachable("this process may not read the pins", reason="no_read_role") from e
+        return (row["fingerprint"] or "").lower() or None if row is not None else None
     return _read_pins().get((kind, key)) or None
+
+
+class NotAWebUnit(PermissionError):
+    """The device that asked to keep a pin is not, or no longer, the paired web unit (read in the write)."""
+
+
+def pin_keep(kind: str, key: str, fp: str, *, device: str | None = None) -> str:
+    """ENTERPRISE_PG, the Hub: keep `fp` only when (`kind`, `key`) has no pin, in one insert, so a pin kept meanwhile is
+    never replaced; the pin that is kept now. For the web unit's request (`device`), its pairing is read again in the
+    same transaction, held until the commit; NotAWebUnit when it is gone, and nothing is kept."""
+    from . import moved_store, pairing
+    with moved_store.write() as tx:
+        if device is not None and not pairing.web_unit_in(tx, device):
+            raise NotAWebUnit(device)
+        table = _pins_table()
+        table.add_new(tx, {"kind": kind, "key": key, "fingerprint": fp.lower()})
+        row = table.get(tx, kind, key)
+    return (row["fingerprint"] or "").lower()
 
 
 def pin_set(kind: str, key: str, fp: str | None) -> None:
     """Keep `fp` for (`kind`, `key`), replacing the one there; None drops it (the owner saved the address again).
     State data: XML, written whole and owned like the state folder's other files."""
-    from . import pairing
+    from . import datastore_mode, moved_store, pairing
+    if _from_hub("C21"):    # the web unit only ever keeps a pin on first use; the Hub keeps one already there
+        _ask_hub("pin_first", {"kind": kind, "key": key, "fingerprint": fp})
+        return
+    if moved_store.in_database("C21"):
+        with moved_store.write() as tx:
+            if fp:
+                _pins_table().put(tx, {"kind": kind, "key": key, "fingerprint": fp.lower()})
+            else:
+                _pins_table().delete(tx, {"kind": kind, "key": key})
+        return
+    path = _pins_path()
+    datastore_mode.guard_store("C21", path, backend="file")
     with pairing._locked():
         pins = _read_pins()
         if fp:
@@ -275,17 +354,32 @@ def pin_set(kind: str, key: str, fp: str | None) -> None:
         root = ET.Element("pins")
         for (k, key_), f in sorted(pins.items()):
             ET.SubElement(root, "pin", kind=k, key=key_, fp=f)
-        _pins_path().parent.mkdir(parents=True, exist_ok=True)
-        pairing._write_atomic(_pins_path(), ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600,
+        datastore_mode.guard_store("C21", path, backend="file")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pairing._write_atomic(path, ET.tostring(root, encoding="utf-8", xml_declaration=True), 0o600,
                               state_owned=True)
 
 
 def _station_info() -> dict | None:
     from . import pairing
+    if _from_hub("C13"):
+        reply = _ask_hub("info", {})
+        if reply.get("ambiguous"):
+            raise pairing.AmbiguousStation(str(reply["ambiguous"]))
+        return reply.get("station")
     try:
         return pairing.station_info()
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        _refuse_unreachable(e)
         return None        # (AmbiguousStation is not caught here: the callers refuse, they never go plain)
+
+
+def _refuse_unreachable(e: BaseException) -> None:
+    """Raise `e` again when it is a database that does not answer (ENTERPRISE_PG): the pairing is unknown then, and
+    the caller refuses rather than going plain or proofless."""
+    from . import moved_store
+    if isinstance(e, moved_store.Unreachable):
+        raise e
 
 
 class StationClient:
@@ -494,11 +588,13 @@ def proof_key(*, pinned: bool = True) -> bytes | None:
     which is what the pairing record keeps (`hash`). None when there is no such pairing or there are two."""
     from . import pairing
     from .station import page
+    pairing._guard_lists("devices.json")
     try:
         with pairing._locked():
             found = [d for d in pairing._load_devices() if d.get("claimed") is not None
                      and pairing.device_type(d) == "station" and (d.get("fp") or not pinned)]
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        _refuse_unreachable(e)
         return None
     if len(found) != 1 or not re.fullmatch(r"[0-9a-f]{64}", str(found[0].get("hash") or "")):
         return None

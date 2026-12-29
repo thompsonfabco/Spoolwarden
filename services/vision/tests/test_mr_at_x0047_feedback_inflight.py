@@ -50,7 +50,7 @@ def test_control_plain_submit_clears_sent_entries(tmp_path):
     try:
         q = FeedbackQueue(tmp_path / "q", state_dir=tmp_path)
         q.enqueue([_jpeg_b64("red")], {"vendor": "A"}, {"vendor": "B"})
-        q.submit(f"http://127.0.0.1:{srv.server_port}/up", pow_difficulty=1)
+        q.submit(f"http://127.0.0.1:{srv.server_port}/up", q.selection(), pow_difficulty=1)
         assert q.status()["count"] == 0 and received == [1]
     finally:
         srv.shutdown()
@@ -62,7 +62,7 @@ def test_x0047_correction_queued_during_upload_survives(tmp_path):
     try:
         q = FeedbackQueue(tmp_path / "q", state_dir=tmp_path)
         q.enqueue([_jpeg_b64("red")], {"vendor": "A"}, {"vendor": "B"}, note="first")
-        q.submit_async(f"http://127.0.0.1:{srv.server_port}/up", pow_difficulty=1)
+        q.submit_async(f"http://127.0.0.1:{srv.server_port}/up", q.selection(), pow_difficulty=1)
         deadline = time.time() + 20
         while not received and time.time() < deadline:   # wait until the POST with 1 entry is in flight
             time.sleep(0.02)
@@ -87,7 +87,7 @@ def test_x0047_failed_upload_keeps_every_entry(tmp_path):
         q = FeedbackQueue(tmp_path / "q", state_dir=tmp_path)
         q.enqueue([_jpeg_b64("red")], {"vendor": "A"}, {"vendor": "B"})
         q.enqueue([_jpeg_b64("blue")], {"vendor": "C"}, {"vendor": "D"})
-        q.submit_async(f"http://127.0.0.1:{srv.server_port}/up", pow_difficulty=1)
+        q.submit_async(f"http://127.0.0.1:{srv.server_port}/up", q.selection(), pow_difficulty=1)
         deadline = time.time() + 20
         while q.submit_status()["state"] == "running" and time.time() < deadline:
             time.sleep(0.02)
@@ -105,7 +105,7 @@ def test_x0047_only_the_sent_entry_and_its_images_are_removed(tmp_path):
     try:
         q = FeedbackQueue(tmp_path / "q", state_dir=tmp_path)
         first = q.enqueue([_jpeg_b64("red")], {"vendor": "A"}, {"vendor": "B"})["id"]
-        q.submit_async(f"http://127.0.0.1:{srv.server_port}/up", pow_difficulty=1)
+        q.submit_async(f"http://127.0.0.1:{srv.server_port}/up", q.selection(), pow_difficulty=1)
         deadline = time.time() + 20
         while not received and time.time() < deadline:
             time.sleep(0.02)

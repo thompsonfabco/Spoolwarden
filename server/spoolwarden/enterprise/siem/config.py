@@ -200,10 +200,10 @@ def audit_state(cfg: dict | None = None) -> dict:
     the module off the store is not opened (nothing in the base install reaches it): the policy is then `{}`, which
     forwards nothing."""
     from ... import config as fk_config
-    from ... import modules
+    from ... import datastore_mode, modules
 
     try:
-        module_on = "enterprise" in modules.enabled(cfg if cfg is not None else fk_config.load())
+        module_on = datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(cfg if cfg is not None else fk_config.load())
     except Exception:  # noqa: BLE001
         module_on = False
     if not module_on:

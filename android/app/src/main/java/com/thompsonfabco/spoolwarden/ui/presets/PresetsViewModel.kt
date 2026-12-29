@@ -161,6 +161,18 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
     /** The pairing the screen was last shown with (the session's pairing count); null until a paired screen has asked. */
     private var pairing: Any? = null
 
+    /** Counts the status reads started; only the answer to the newest one may change the screen. */
+    private var statusRequest = 0L
+
+    /** The same for the reads of the product lines. */
+    private var linesRequest = 0L
+
+    /** The lines read that was answered last; another number than [linesRequest] means one is still on its way. */
+    private var linesAnswered = 0L
+
+    /** The same as [statusRequest] for the reads of the filaments without a line. */
+    private var uncoveredRequest = 0L
+
     init {
         reload()
     }
@@ -194,16 +206,26 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
         loadUncovered()
     }
 
-    private fun loadStatus() {
+    /** Reads the status again, for a screen that stays open: what the Hub or the sync PC reported since is shown. */
+    fun refreshStatus() = loadStatus(keep = true)
+
+    /** [keep]: a read that fails leaves a status already shown as it is, unless the Hub answered that it is not to be shown. */
+    private fun loadStatus(keep: Boolean = false) {
+        val request = ++statusRequest
         viewModelScope.launch {
             try {
                 val status = api.status()
+                if (request != statusRequest) return@launch
                 _state.update { it.copy(status = status, statusLoaded = true, statusFail = null, statusOff = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (request != statusRequest) return@launch
                 val off = e is ApiError && e.code == "module_off"
-                _state.update { it.copy(status = null, statusLoaded = true, statusFail = failOf(e), statusOff = off) }
+                val fail = failOf(e)
+                val passing = fail.kind == SaveFailure.Unreachable || fail.kind == SaveFailure.Message || fail.kind == SaveFailure.Unknown
+                if (keep && passing && !off && _state.value.status != null) return@launch
+                _state.update { it.copy(status = null, statusLoaded = true, statusFail = fail, statusOff = off) }
             }
         }
     }
@@ -214,13 +236,18 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
     }
 
     private fun refreshLines() {
+        val request = ++linesRequest
         viewModelScope.launch {
             try {
                 val lines = api.lines()
+                if (request != linesRequest) return@launch
+                linesAnswered = request
                 _state.update { it.copy(lines = lines, linesFail = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (request != linesRequest) return@launch
+                linesAnswered = request
                 _state.update { it.copy(lines = it.lines ?: emptyList(), linesFail = failOf(e)) }
             }
         }
@@ -230,9 +257,11 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
 
     fun loadUncovered() {
         _state.update { it.copy(uncovered = null, uncoveredFail = null) }
+        val request = ++uncoveredRequest
         viewModelScope.launch {
             try {
                 val list = api.uncovered()
+                if (request != uncoveredRequest) return@launch
                 _state.update { s ->
                     s.copy(
                         uncovered = list, uncoveredFail = null,
@@ -242,6 +271,7 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (request != uncoveredRequest) return@launch
                 _state.update { it.copy(uncovered = emptyList(), uncoveredFail = failOf(e)) }
             }
         }
@@ -369,6 +399,8 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
                 cards = s.cards - id, done = done,
             )
         }
+        // a list still on its way was asked for before this change and may hold the filament again
+        if (_state.value.uncovered == null) loadUncovered()
         refreshLines()
         loadStatus()
     }
@@ -437,6 +469,8 @@ class PresetsViewModel(private val api: PresetsBackend) : ViewModel() {
                         edit = null, savedFor = edit.lineId,
                     )
                 }
+                // lines still on their way were asked for before this change and may hold the old parent
+                if (linesAnswered != linesRequest) refreshLines()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

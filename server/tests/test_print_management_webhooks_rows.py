@@ -15,7 +15,7 @@ from spoolwarden.plugins.print_management import webhooks
 @pytest.fixture
 def isolated_webhook_state(tmp_path, monkeypatch):
     """Point the webhook store at a private state folder."""
-    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path))
+    monkeypatch.setattr(config, "paths", lambda: SimpleNamespace(state=tmp_path, etc=tmp_path / "etc", web=tmp_path / "web", backups=tmp_path / "backups"))
     webhooks.set_egress_allowlist(["hooks.example.com"])
     return tmp_path
 
@@ -265,15 +265,15 @@ def test_x0050_service_account_is_held_to_its_allowed_projects(isolated_webhook_
     assert not webhooks_api._sub_visible(object(), principal, "usr_1", {"project_key": "projB", "pool_id": "default"})
 
 
-def test_x0050_service_and_web_roles_may_ask_the_scope_function(pg_db, pg_role_conn):
+def test_x0050_only_the_service_roles_may_ask_the_scope_function(pg_db, pg_role_conn):
     owner = pg_role_conn("sw_owner")
     with owner.cursor() as cur:
-        for role in ("sw_service_r", "sw_service_w", "sw_web_r"):
+        for role, granted in (("sw_service_r", True), ("sw_service_w", True), ("sw_web_r", False)):
             cur.execute(
                 "SELECT has_function_privilege(%s, 'ctx.production_gateway_scope_match(text, text, text)', 'EXECUTE')",
                 (role,),
             )
-            assert cur.fetchone() == (True,), role
+            assert cur.fetchone() == (granted,), role      # the web unit reads no production data
         cur.execute(
             "SELECT has_function_privilege('public', 'ctx.production_gateway_scope_match(text, text, text)', 'EXECUTE')"
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -109,6 +110,50 @@ def test_every_server_text_is_built_somewhere_and_every_say_names_a_text():
     assert not unused, f"texts nobody builds: {unused}"
     for m in re.finditer(r'(?<![\w.])say\("([a-z_]+)"[,)]', code):   # not address_texts.say(...)
         assert m.group(1) in alerts_api.MESSAGES, m.group(1)
+
+
+def test_an_alert_shows_no_secret_that_an_error_quotes():
+    said = "Inventory: cannot reach http://bob:HUSH@hub.lan:8765"
+    ev = {"id": 1, "at": "2026-11-17T04:12:09Z", "kind": "check.failed", "severity": "warn", "subject": {"type": "hub"},
+          "actor": {"type": "hub"}, "data": {"text": said}, "condition": None}
+    view = alerts_api.event_view(ev)
+    assert view["text"] == view["data"]["text"] == "Inventory: cannot reach http://hub.lan:8765"
+    assert ev["data"]["text"] == said and alerts_api.words(ev)[1] == said      # what is stored and audited is not changed
+
+
+QUOTED = "cannot reach postgresql://kit:HUSH@db:5432/kit"     # an error with a secret in it, as a value of an event
+
+
+@pytest.mark.parametrize("kind,field", [(name, field) for name, kind in event_kinds.KINDS.items() if kind.emitted
+                                        for field in kind.values if field not in dict(kind.choices)])
+def test_no_value_of_any_event_shows_a_secret(kind, field):
+    """Every kind and every value it can have: the sentence and the value itself."""
+    numbers = {"grams", "percent", "free", "total", "rh", "threshold", "in_stock", "before_grams", "after_grams"}
+    if field in numbers:
+        return          # `words` makes a number of it
+    ev = {"id": 1, "at": "2026-11-17T04:12:09Z", "kind": kind, "severity": "warn", "condition": None, "data": {field: QUOTED},
+          "subject": {"type": "hub", "id": "x", "name": QUOTED}, "actor": {"type": "user", "id": "u1", "name": QUOTED}}
+    view = alerts_api.event_view(ev)
+    assert "HUSH" not in json.dumps(view) and view["data"][field] == "cannot reach postgresql://db:5432/kit"
+    assert ev["data"][field] == QUOTED and view["subject"]["id"] == "x"
+
+
+@pytest.mark.parametrize("kind,field", [("backup.failed", "reason"), ("print.failed", "reason"), ("backup.finished", "file")])
+def test_a_stored_secret_leaves_by_no_way_out(kind, field, store, capsys, monkeypatch):
+    """The API and the page, the command line, the export of the activity, and what a phone is told."""
+    from spoolwarden import alerts_cli, csv_io, output
+    from spoolwarden.web import push
+    write(store, kind, {field: QUOTED}, subject={"type": "printer" if kind.startswith("print.") else "hub", "id": "p-3", "name": QUOTED})
+    answer = alerts_api.events_answer(since=0, limit=10)
+    assert len(answer["events"]) == 1 and "HUSH" not in json.dumps(answer)
+    assert "HUSH" not in " ".join(push.event_text(answer["events"][0]))
+    monkeypatch.setattr(output, "json_mode", lambda: True)
+    alerts_cli.show(None, None, None)
+    alerts_cli.show(0, None, None)
+    assert "HUSH" not in capsys.readouterr().out
+    exported = csv_io.export_csv("activity", days=36500)
+    assert kind.startswith("print.") or kind in exported
+    assert "HUSH" not in exported
 
 
 def test_the_titles_and_sentences_of_the_design_table():
@@ -350,11 +395,11 @@ def test_alerts_view_is_the_contract(hub):
                           "humidity_high_pct"]
     assert [t["key"] for t in body["types"]] == ["runout", "paused", "failed", "printer_error", "finished", "storage",
                                                  "running_low", "device_down", "humidity", "setup_code",
-                                                 "admin_login_lost"]
+                                                 "admin_login_lost", "rule"]
     assert {t["key"]: t["on"] for t in body["types"]} == {
         "runout": True, "paused": True, "failed": True, "printer_error": True, "finished": False, "storage": True,
         "running_low": True, "device_down": False, "humidity": True, "setup_code": True,
-        "admin_login_lost": True}
+        "admin_login_lost": True, "rule": True}
     assert body["types"][0]["title"] == "Filament ran out" and body["types"][0]["events"] == ["print.runout"]
     assert body["types"][7]["description"] == "A Weigh Station or a printer stopped answering."
     assert body["types"][0]["description"] == ""
@@ -401,7 +446,7 @@ def test_save_changes_the_file_and_returns_the_view(env):
     ({"storage_warn_percent": 95}, "storage_warn_percent",
      "The storage warning must be lower than 95 % used, where storage counts as full."),
     ({"types": {"nope": True}}, "types", "nope is not an alert type. The types are: runout, paused, failed, "
-                                          "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, "
+                                          "printer_error, finished, storage, running_low, device_down, humidity, setup_code, admin_login_lost, rule, "
                                           "extension.environment_monitoring.battery_low, extension.presets.export_failed, extension.print_management.maintenance_due."),
     ({"types": {"runout": "yes"}}, "types", "runout must be on or off."),
     ({"last_spool_only": 1}, "last_spool_only", "last_spool_only must be on or off."),
@@ -552,3 +597,15 @@ def test_preset_failure_record_remains_visible_to_history_while_alerts_follow_ch
             if notifications:
                 assert notifications[0]["title"] == "PrusaSlicer preset export failed"
                 assert notifications[0]["data"] == {"target": "prusa"}
+
+
+def test_the_web_hand_over_refuses_an_event_dated_ahead_and_names_it(hub, store):
+    def at(minutes):
+        return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+
+    good = _one(1, at=at(4))
+    for ahead in (at(6), "2099-01-01T00:00:00+00:00"):
+        r = hub.post("/api/events/web", json={"events": [good, {**good, "at": ahead}]}, headers=web())
+        assert r.status_code == 400 and "event 2 of 2" in r.json()["message"]
+        assert store.last_id() == 0
+    assert hub.post("/api/events/web", json={"events": [good]}, headers=web()).status_code == 200

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 
-from .. import config, hostaddr, klipper_cli, menu_ui, output, secret_input
+from .. import config, hostaddr, klipper_cli, menu_ui, moonraker_takeover, output, secret_input
 from ..bridge import registry
 from ..inventory_backends import configured_client
 from . import common, context
@@ -272,6 +272,8 @@ def _printer_do_auth_or_remove(p, letter: str) -> bool:
                 output.error(str(e))
                 return False
             output.out(f"{word} {name}.")
+            for note in moonraker_takeover.take_notes():     # what the Klipper listener did, or what still has access
+                output.note(note)
             return True
     return False
 
@@ -313,12 +315,18 @@ def _printer_do(p, letter: str) -> bool:
         if new:
             try:
                 sm = configured_client(config.load()) if p.family == "bambu" and p.configured else None
-                registry.rename(serial, new, inventory_client=sm)
+                result = registry.rename_with_result(serial, new, inventory_client=sm)
             except registry.RenameBlocked as e:
                 output.error(str(e))
             else:
-                actual = registry.display_name(registry.load()[serial])
-                output.out(f"Renamed {name} to {actual}.")
+                if result is None:
+                    output.error("Printer no longer found.")
+                elif not result.changed:
+                    output.out("Unchanged.")
+                elif result.previous == result.current:
+                    output.out(f"Rename completed for {result.current}.")
+                else:
+                    output.out(f"Renamed {result.previous} to {result.current}.")
         else:
             output.out("Unchanged.")
     elif letter == "e":

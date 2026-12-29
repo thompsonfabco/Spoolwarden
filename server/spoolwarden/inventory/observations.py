@@ -6,17 +6,22 @@ from datetime import datetime, timezone
 import json
 import sqlite3
 import statistics
+import urllib.error
+import urllib.request
 
-from .. import config, demo, pairing
+from .. import config, datastore_mode, demo, moved_store, pairing
 from .advice import _product_key, amount
 from .recalls import _text
+from .sqlite_repository import SqliteObservations
 
 
 def _db():
     name = "inventory-observations.sqlite3"
     path = demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("I03", path)  # before the folder, the open and the table creation
     pairing.make_state_dir(path.parent)
     db = sqlite3.connect(path)
+    db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
     db.execute("CREATE TABLE IF NOT EXISTS tare_v1 (authority TEXT, spool INTEGER, registered TEXT, "
                "vendor TEXT, line TEXT, construction TEXT, revision TEXT, grams REAL, uncertainty REAL, "
                "PRIMARY KEY(authority,spool,registered))")
@@ -33,20 +38,49 @@ def _context(spool, body):
     return [json.dumps([vendor.get("id"), vendor["name"]]), *(_text(body.get(k), 80) for k in ("line", "construction", "revision"))]
 
 
+def _through_the_service(kind: str, authority, record, body, add):
+    """Ask the native service, which alone writes the inventory's tables. ValueError is its refusal of the input."""
+    from ..inventory_backends import NATIVE_URL
+
+    request = urllib.request.Request(
+        f"{NATIVE_URL}/api/v1/observations/{kind}", method="POST", headers={"Content-Type": "application/json"},
+        data=json.dumps({"authority": authority, "record": record, "body": body, "add": add}).encode())
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as answer:
+            try:
+                return json.load(answer)
+            except ValueError as exc:     # cut off: not a refusal of what the user entered
+                raise moved_store.Unreachable("the inventory service's answer is incomplete", reason="answer") from exc
+    except urllib.error.HTTPError as exc:
+        if exc.code == 422:
+            try:
+                message = str(json.load(exc)["message"])
+            except (ValueError, KeyError, TypeError):
+                message = "the inventory service refused the observation"
+            raise ValueError(message) from None
+        raise moved_store.Unreachable("the inventory service cannot keep observations now", reason=str(exc.code)) from None
+    except OSError as exc:
+        raise moved_store.Unreachable("the inventory service does not answer", reason="unreachable") from exc
+
+
 def tare(authority, spool, body, *, add=False):
+    if moved_store.in_database("I03"):
+        return _through_the_service("tare", authority, spool, body, add)
+    with closing(_db()) as db:
+        return tare_in(SqliteObservations(db), authority, spool, body, add=add)
+
+
+def tare_in(repo, authority, spool, body, *, add=False):
+    """`tare` against an `ObservationRepository`."""
     context = _context(spool, body)
-    with closing(_db()) as db, db:
+    with repo.transaction():
         if add:
             grams, uncertainty = body.get("measured_g"), body.get("uncertainty_g")
             if body.get("confirmed_empty") is not True or not amount(grams, 1, 5000) or not amount(uncertainty, 0, 100):
                 raise ValueError("Confirm the empty packaging and enter measured grams and scale uncertainty.")
-            try:
-                db.execute("INSERT INTO tare_v1 VALUES (?,?,?,?,?,?,?,?,?)",
-                           (authority, spool["id"], spool.get("registered") or "", *context, grams, uncertainty))
-            except sqlite3.IntegrityError as exc:
-                raise ValueError("This empty spool already contributed a measurement.") from exc
-        samples = list(db.execute("SELECT spool, grams, uncertainty FROM tare_v1 WHERE authority=? "
-                                  "AND vendor=? AND line=? AND construction=? AND revision=? ORDER BY spool", (authority, *context)))
+            if not repo.add_tare((authority, spool["id"], spool.get("registered") or "", *context, grams, uncertainty)):
+                raise ValueError("This empty spool already contributed a measurement.")
+        samples = repo.tare_samples(authority, tuple(context))
     precise = [r for r in samples if r[2] <= max(2, r[1] * 0.03)]
     if len(precise) >= 3:
         center = statistics.median(g for _, g, _ in precise)
@@ -60,10 +94,18 @@ def tare(authority, spool, body, *, add=False):
 
 
 def ratings(authority, filament, body, *, add=False):
+    if moved_store.in_database("I03"):
+        return _through_the_service("ratings", authority, filament, body, add)
+    with closing(_db()) as db:
+        return ratings_in(SqliteObservations(db), authority, filament, body, add=add)
+
+
+def ratings_in(repo, authority, filament, body, *, add=False):
+    """`ratings` against an `ObservationRepository`."""
     product = json.dumps(_product_key(filament)[:4], separators=(",", ":"))
-    with closing(_db()) as db, db:
+    with repo.transaction():
         if add:
-            db.execute("BEGIN IMMEDIATE")
+            repo.lock()
             scores = {k: body.get(k) for k in ("adhesion", "stringing", "dimensions", "quality")}
             if any(type(v) is not int or not 1 <= v <= 5 for v in scores.values()):
                 raise ValueError("Enter ratings from 1 to 5.")
@@ -73,16 +115,15 @@ def ratings(authority, filament, body, *, add=False):
                        for k, limit in (("printer", 120), ("preset", 160), ("conditions", 300), ("notes", 500))}
             entry = _text(body.get("entry"), 80)
             facts = {**context, "nozzle_mm": body["nozzle_mm"], "scores": scores}
-            saved = db.execute("SELECT product,facts FROM rating_v1 WHERE authority=? AND entry=?", (authority, entry)).fetchone()
+            saved = repo.rating(authority, entry)
             if saved:
                 old = json.loads(saved[1])
                 if saved[0] != product or any(old.get(k) != v for k, v in facts.items()):
                     raise ValueError("Review identifier already belongs to another observation.")
             else:
                 facts["at"] = datetime.now(timezone.utc).isoformat()
-                db.execute("INSERT INTO rating_v1 VALUES (?,?,?,?)", (authority, product, entry, json.dumps(facts)))
-        entries = [json.loads(row[0]) for row in db.execute("SELECT facts FROM rating_v1 WHERE authority=? AND product=? "
-                                                            "ORDER BY rowid DESC", (authority, product))]
+                repo.add_rating(authority, product, entry, json.dumps(facts))
+        entries = [json.loads(facts) for facts in repo.ratings_of(authority, product)]
     groups = {}
     for row in entries:
         key = (row["printer"], row["preset"], row["nozzle_mm"], row["conditions"])

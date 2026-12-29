@@ -279,6 +279,8 @@ class Outside:
         monkeypatch.setattr(socket.socket, "sendto", note("send", socket.socket.sendto))      # a datagram (mDNS, SSDP) leaves too
         monkeypatch.setattr(socket, "getaddrinfo", note("lookup"))
         monkeypatch.setattr(urllib.request, "urlopen", note("urlopen"))
+        with contextlib.suppress(ImportError):
+            import psycopg  # noqa: F401 - loaded first: it looks for libpq by child processes, once per process
         monkeypatch.setattr(subprocess, "Popen", note("process"))
         monkeypatch.setattr(subprocess, "run", note("process"))
 
@@ -724,6 +726,7 @@ def test_the_local_reader_is_never_probed_in_the_demo(hub, tmp_path):
             ("POST", "/setup/api/settings/local-intake/test", j(url="https://192.0.2.77:8765", tier="auto", trust=True)),
             ("GET", "/setup/api/label-reader/corrections", {}),
             ("GET", "/setup/api/label-reader/corrections/package", {}),
+            ("GET", "/setup/api/label-reader/corrections/7/photos/1?digest=0", {}),
             ("POST", "/setup/api/label-reader/corrections/remove-all", j()),
             ("POST", "/setup/api/label-reader/corrections/send", j()),
             ("POST", "/setup/api/label-reader/corrections/7/remove", j()),
@@ -1261,3 +1264,12 @@ def test_every_command_of_the_command_line_stays_inside_in_the_demo(tmp_path, mo
     print("DPROOF-CLI", json.dumps({k: str(v) for k, v in results.items()}), file=sys.__stderr__, flush=True)
     report = "\n".join(f"    {k!r}: {sorted(v)[:6]}" for k, v in sorted(leaks.items()))
     assert {k: sorted(v) for k, v in leaks.items()} == {k: sorted(v) for k, v in TEMPORARY_HELD_CLI_LEAKS.items()}, "\n" + report
+
+
+@pytest.mark.parametrize("name", ["migrate", "discard_rename", "discard_damaged", "prepare_backup"])
+def test_datastore_command_stops_in_the_demo_before_the_root_check(monkeypatch, name):
+    from spoolwarden.cli import cmd_datastore
+    monkeypatch.setattr(demo, "is_on", lambda: True)
+    monkeypatch.setattr(cmd_datastore, "_require_root", lambda: pytest.fail("the demo stop comes first"))
+    with pytest.raises(demo.NotInDemo):
+        getattr(cmd_datastore, "_handle_" + name)(SimpleNamespace(yes=True))

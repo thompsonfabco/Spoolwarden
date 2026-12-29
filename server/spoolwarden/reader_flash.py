@@ -329,20 +329,29 @@ def setup(port: str, settings: dict, *, reflash: bool = False, device: Device | 
         return Result(False, str(e), flashed)
     step("Joining the Wi-Fi")
     say("Settings written; the reader is restarting and joining the Wi-Fi...")
-    reaching = []
+    reaching = False
+    failure = None
 
     def tried(h) -> bool:
-        # done once it tried: no Wi-Fi means it never tries the kit, so server stays "-"
-        if h.configured and h.wifi == "ok" and not reaching:
-            reaching.append(True)
+        nonlocal reaching, failure
+        if not h.configured:
+            return False
+        if h.wifi == "ok" and not reaching:
+            reaching = True
             step("Reaching the Hub")
-        return h.configured and (h.wifi == "fail" or (h.wifi != "-" and h.server != "-"))
+        # A failed Wi-Fi join ends setup. Only the Hub reach check retries.
+        if h.wifi == "fail":
+            return True
+        if h.wifi == "ok" and h.server == "fail":
+            failure = h
+        return h.wifi == "ok" and h.server in ("ok", "unauth")
 
-    h = dev.hello(wait=60.0, done=tried)
+    # Allow 15 s to join, 45 s of Hub retries, 10 s for the last request and 5 s for restart and polling.
+    h = dev.hello(wait=75.0, done=tried) or failure
     ssid = settings.get("ssid", "")
     if h is None:
-        return Result(False, "The reader did not answer in time. It took its settings but sent no report within a "
-                             "minute. Watch its screen: it says whether it reached the Wi-Fi and the Hub.", flashed)
+        return Result(False, "The reader did not answer in time. It took its settings but sent no report within "
+                             "75 seconds. Watch its screen: it says whether it reached the Wi-Fi and the Hub.", flashed)
     if h.wifi != "ok":
         return Result(False, f"the reader could not join the Wi-Fi network {ssid!r}: check the name and the "
                              "password (and that it is a 2.4 GHz network), then run this again.", flashed)

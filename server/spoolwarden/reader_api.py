@@ -61,7 +61,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from . import config, demo, inventory, lan, reader_config, reader_tokens, tags
+from . import config, datastore_mode, demo, inventory, lan, moved_store, reader_config, reader_tokens, tags
 from .reader_tokens import (  # noqa: F401
     MAX_FILE,
     MAX_TOKENS,
@@ -421,19 +421,27 @@ class Reader:
         async def wrapper(request: Request):
             if not self._lan(request):
                 return reply(403, "error", "home network only")
-            tid = await run_in_threadpool(self.tokens.identify, request.headers.get("x-auth-token"))
-            if tid is None:
-                return reply(401, "error", "unauthorized: run spoolwarden reader token")
-            await run_in_threadpool(self._seen, tid, request.headers.get("x-reader-build"))
-            request.state.reader_tid = tid
             try:
+                reader_tokens.guard_tokens()
+                tid = await run_in_threadpool(self.tokens.identify, request.headers.get("x-auth-token"))
+                if tid is None:
+                    return reply(401, "error", "unauthorized: run spoolwarden reader token")
+                await run_in_threadpool(self._seen, tid, request.headers.get("x-reader-build"))
+                request.state.reader_tid = tid
                 return await fn(request)
+            except datastore_mode.DatastoreRefused as exc:
+                return JSONResponse({"status": "error", **datastore_mode.refusal_fields(exc)},
+                                    status_code=503, headers={"Cache-Control": "no-store"})
+            except moved_store.Unreachable:     # ENTERPRISE_PG: no answer from the database is no token check (not 401)
+                text = "The Hub's database does not answer; try again"    # the reader's screen shows `message`
+                return JSONResponse({"status": "error", "error": text, "message": text},
+                                    status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "30"})
             except slots.SlotError as e:
                 return _kit_error(e)
             except Problem as e:
                 return reply(409, "error", str(e))
             except SpoolmanError as e:
-                return reply(502, "error", "The inventory is not reachable" if e.status is None else str(e))
+                return reply(502, "error", "The inventory is not reachable" if e.status is None else e.shown)
         return wrapper
 
     def _kit(self, request_or_tid):
@@ -483,6 +491,7 @@ class Reader:
         tid = request.state.reader_tid
 
         def build() -> dict:
+            reader_config.guard()
             eff = reader_config.effective(tid)
             pend = reader_config.pending(tid)
             return {
@@ -507,6 +516,7 @@ class Reader:
         if cmd not in reader_config.COMMANDS:
             return reply(400, "error", "cmd must be 'ota' or 'reboot'")
         tid = request.state.reader_tid
+        reader_config.guard()
         await run_in_threadpool(reader_config.ack_command, tid, cmd)
         return JSONResponse({"ok": True, "cmd": cmd})
 

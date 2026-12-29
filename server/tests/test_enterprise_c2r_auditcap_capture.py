@@ -29,7 +29,7 @@ DUMP_SHA = "ab" * 32
 
 
 @pytest.fixture
-def ent(pg_store, tmp_path, monkeypatch):
+def ent(pg_store, tmp_path, monkeypatch, provision_audit_parent):
     """Enterprise on over the test database, the helper reached in-process, a baseline policy saved."""
     for name in ("state", "opt"):
         d = tmp_path / name
@@ -38,6 +38,7 @@ def ent(pg_store, tmp_path, monkeypatch):
     etc = Path(os.environ["FK_ETC"])            # where pg_db wrote database.xml (root maintenance reads it)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
+    provision_audit_parent()
     pairing.make_cert("fkhost", [], etc)
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     setup_code.write(CODE)

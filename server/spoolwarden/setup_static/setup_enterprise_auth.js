@@ -1,5 +1,5 @@
 // Enterprise sign-in, step-up authentication, MFA challenge, passkey enrolment, and password change.
-import { h, api, S, say } from "./setup_core.js";
+import { h, api, S, say, dbAwayText } from "./setup_core.js";
 import { fmtDate } from "./setup_tabs.js";
 import { sbox } from "./setup_settings_ui.js";
 import { destroy, entryField } from "./setup_form_kit.js";
@@ -21,9 +21,14 @@ export const entFmtTime = (v) => {
 export function entAuthErrorText(err) {
   if (err && err.name === "NotAllowedError") return SW.t("ent_passkey_cancelled");
   const code = (err && err.data && (err.data.code || err.data.error)) || (err && err.message) || "";
-  if (code === "ent_db_unavailable") return SW.t("ent_db_unavailable_banner");
+  if (code === "ent_db_unavailable") {
+    const busy = ["pool_exhausted", "conflict"].includes(err?.data?.reason);
+    if (busy) return SW.t("ent_db_busy");
+    return (err.data?.message && dbAwayText(err.data.message)) || SW.t("ent_db_unavailable_banner"); // the server's sentence names the repair command
+  }
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
   if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");
+  if (["invalid_enrol_code", "enrol_code_required", "invalid_mfa_code"].includes(code)) return SW.t("ent_" + code);
   return (err && err.message) || SW.t("ent_signin_failed");
 }
 
@@ -138,8 +143,24 @@ async function postAuthJson(path, payload, extraHeaders = {}) {
   });
   let data = {};
   try { data = await r.json(); } catch { /* not JSON */ }
-  if (!r.ok || data.error) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { data, status: r.status });
+  if (!r.ok || data.error) throw Object.assign(new Error(SW.unconfirmedText(data) || data.error || `HTTP ${r.status}`), { data, status: r.status });
   return data;
+}
+
+// The page the sign-in was asked for (`next`), only when it is a path on this Hub.
+function signInReturn() {
+  const hash = location.hash || "", at = hash.indexOf("?");
+  const next = new URLSearchParams(location.search || "").get("next")
+    || (at >= 0 ? new URLSearchParams(hash.slice(at + 1)).get("next") : "") || "";
+  if (!next.startsWith("/") || next.startsWith("//") || /[\\\u0000-\u0020\u007f]/.test(next)) return "";
+  return next;
+}
+
+// A finished sign-in goes back where it came from; without `next` the page shows itself again.
+async function afterSignIn() {
+  const back = signInReturn();
+  if (back) location.assign(back);
+  else await refreshHook();
 }
 
 async function handleSignInOutcome(data, box, { onPasswordChange, onMfaChallenge, currentPassword = "" }) {
@@ -161,6 +182,9 @@ async function handleSignInOutcome(data, box, { onPasswordChange, onMfaChallenge
   } else if (data.mfa_enroll_required) {
     say(box, SW.t("ent_signin_mfa_required"), true);
     location.hash = "#enterprise";
+  } else if (!data.mfa_required) {
+    await afterSignIn();
+    return;
   }
   await refreshHook();
 }
@@ -179,8 +203,8 @@ function buildPasswordChangeForm(box, currentPassword, mfaEnrollRequired) {
     try {
       await postAuthJson("auth/change-password", { current_password: curPw._control.value, new_password: newPw._control.value });
       curPw._control.value = newPw._control.value = confPw._control.value = "";
-      if (mfaEnrollRequired) { say(box, SW.t("ent_signin_mfa_required"), true); location.hash = "#enterprise"; }
-      await refreshHook();
+      if (mfaEnrollRequired) { say(box, SW.t("ent_signin_mfa_required"), true); location.hash = "#enterprise"; await refreshHook(); }
+      else await afterSignIn();
     } catch (err) { say(box, entAuthErrorText(err), false); } finally { SW.idle(savePwBtn); }
   } } }, h("p", { class: "muted" }, SW.t("ent_signin_password_change_required")), curPw, newPw, confPw, h("div", { class: "ent__actions" }, savePwBtn), box);
 }
@@ -260,14 +284,15 @@ export function enterpriseSignInCard() {
   const pkceQuery = {};
   for (const k of ["redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type"]) { const v = readParam(k); if (v) pkceQuery[k] = v; }
   const pkceQs = new URLSearchParams(pkceQuery).toString();
+  const back = signInReturn(), ssoQs = new URLSearchParams({ ...pkceQuery, ...(back ? { next: back } : {}) }).toString();
   const showPasswordChange = (cp, mfa) => cardBody.replaceChildren(buildPasswordChangeForm(box, cp, mfa));
   const showMfaChallenge = (tok, cp, opts = []) => cardBody.replaceChildren(buildMfaForm(box, pkceQuery, tok, cp, opts, showPasswordChange));
   const userField = SW.field({ label: SW.t("ent_signin_username"), name: "username", mono: true, check: (v) => (v.trim() ? null : SW.t("ent_user_error_username")) });
   const passField = SW.field({ label: SW.t("ent_signin_password"), name: "password", type: "secret" });
   const ldapToggle = entCfg.ldap_sso ? SW.toggle({ label: SW.t("ent_toggle_ldap_sso"), checked: false }) : null;
   const submitBtn = SW.btn(SW.t("ent_signin_submit"), { cls: "btn--primary", type: "submit" });
-  const samlBtn = entCfg.saml_sso ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => location.assign("/auth/saml/login" + (pkceQs ? "?" + pkceQs : "")) }) : null;
-  const oidcBtn = entCfg.oidc_sso ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => location.assign("/auth/oidc/login" + (pkceQs ? "?" + pkceQs : "")) }) : null;
+  const samlBtn = entCfg.saml_sso ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => location.assign("/auth/saml/login" + (ssoQs ? "?" + ssoQs : "")) }) : null;
+  const oidcBtn = entCfg.oidc_sso ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => location.assign("/auth/oidc/login" + (ssoQs ? "?" + ssoQs : "")) }) : null;
   const passkeySlot = h("div", { class: "ent__form" });
   const actionsRow = h("div", { class: "ent__actions" }, submitBtn, samlBtn, oidcBtn);
   const form = h("form", { class: "ent__form", on: { submit: async (e) => {
@@ -330,7 +355,7 @@ export function passkeyBadgeEl(cred) {
   return SW.status("note", { small: true, text: SW.t(isSynced ? "ent_passkey_badge_synced" : "ent_passkey_badge_device_bound") });
 }
 
-export function buildPasskeysSection(passkeyBox) {
+export function buildPasskeysSection(passkeyBox, enrolled = null) {
   const me = (S && typeof S.enterprise_user === "object" && S.enterprise_user) || null;
   const ssoAccount = !!(me && me.source && me.source !== "local");
   const listWrap = h("div", { class: "ent__form" });
@@ -384,9 +409,10 @@ export function buildPasskeysSection(passkeyBox) {
   const registerBtn = SW.btn(SW.t("ent_passkey_register_btn"), {
     cls: "btn--primary",
     run: async () => {
-      const needEnrolCode = !hasAnyActiveFactor;
+      const needEnrolCode = !hasAnyActiveFactor || phrRequired;   // the server asks again of a session held for a passkey
       const nameField = SW.field({ label: SW.t("ent_passkey_name_label"), name: "passkey_name", value: SW.t("ent_passkey_name_default") });
-      const codeField = needEnrolCode ? entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, "ent_mfa_enrol_code_text") : null;
+      const codeHint = hasAnyActiveFactor ? "ent_mfa_enrol_code_again" : "ent_mfa_enrol_code_text";   // no "first" for an account that has a factor
+      const codeField = needEnrolCode ? entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, codeHint) : null;
       const fields = [nameField, codeField].filter(Boolean);
       const asked = await SW.ask({
         kind: "entry",
@@ -421,6 +447,7 @@ export function buildPasskeysSection(passkeyBox) {
           );
         }
         say(passkeyBox, SW.t("ent_passkey_registered"), true);
+        if (enrolled) enrolled();
         await loadPasskeys();
       } catch (err) { say(passkeyBox, entAuthErrorText(err), false); } finally { SW.idle(registerBtn); }
     },

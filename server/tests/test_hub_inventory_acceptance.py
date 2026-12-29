@@ -65,6 +65,7 @@ def test_hub_field_sources_displays_an_uploaded_slicer_edit(hub, tmp_path):
     # The uploaded test system catalog has H2D parents. Register that exact model in this disposable Hub.
     registry.upsert(registry.Printer("S1", "H2D", "O1D", "192.0.2.41", "", True))
     sm = tb.FakeSm(json.loads(json.dumps(tb.SUNLU)))
+    tb.pair("a")  # the Hub refuses an upload from a PC that is not paired
     tb.synced(sm)
     first = _rebuild(sm, 1.24, tg.NOW + 2)
     name = N04

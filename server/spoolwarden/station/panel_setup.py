@@ -229,13 +229,14 @@ def forget_token(folder: Path | None = None) -> None:
 
 def _set_link(link: str, port: int | None = None) -> None:
     """station.panel_link (and the port) through the config's own save path, which writes both forms."""
-    cfg = config.load_raw()
-    station = cfg.get("station")
-    station = dict(station) if isinstance(station, dict) else {}
-    station["panel_link"] = link
-    if port is not None:
-        station["panel_port"] = port
-    config.save({**cfg, "station": station})
+    with config.editing():
+        cfg = config.load_raw()
+        station = cfg.get("station")
+        station = dict(station) if isinstance(station, dict) else {}
+        station["panel_link"] = link
+        if port is not None:
+            station["panel_port"] = port
+        config.save({**cfg, "station": station})
 
 
 def enable(send: Callable[[str | None], str], *, version: str | None, ssid: str, password: str, address: str, port: int, fingerprint: str,

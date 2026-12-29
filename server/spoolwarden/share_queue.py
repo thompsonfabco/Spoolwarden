@@ -19,6 +19,11 @@ and `state(rid)` is what a record's reply shows: {"state": "waiting" | "not_queu
 the settings that make queueing not apply (off, no reader here, no feedback capability, no photo, nothing differs)
 are "none", never an error. `retry(rid)` runs `sync` again at once and returns the new state.
 
+In ENTERPRISE_PG the same state is one row of `delivery.share_state` (O22) per record, with the same meaning: both
+empty is no row, the reason is cut to 300 characters. A database that does not answer raises `moved_store.Unreachable`,
+never "nothing queued". Records are still folders, so `forget` deletes the rows of deleted records and of records
+whose folder is gone (orphans).
+
 No address is ever in a request body (local_reader._check_body)."""
 from __future__ import annotations
 
@@ -26,15 +31,20 @@ import json
 import logging
 import threading
 
-from . import config, local_reader
+from . import config, datastore_mode, local_reader, moved_store
+from .enterprise.store.repos import forms
 from .profiles import statexml
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # this module's logger
 
+CODE = "O22"                        # the store's guard-list code
 FILE = "share.json"                 # the name statexml goes by: the state is share.xml, an old file share.json
+_TABLE = forms.Records("delivery.share_state", ("record_id",), json_columns=("entries",))  # O22 in ENTERPRISE_PG
+SENDING_RECHECK = 15.0              # seconds until a record is looked at again when its entry was being sent
 INLINE = False                      # tests: run the queueing in the caller's thread
-_LOCKS: dict[str, threading.Lock] = {}
-_LOCKS_LOCK = threading.Lock()
+_LOCKS: dict[str, threading.Lock] = {}  # one lock per record id: one sync at a time in this process
+_LOCKS_LOCK = threading.Lock()  # guards _LOCKS and _RECHECKS
+_RECHECKS: set[str] = set()         # the records with such a look ahead of them
 
 
 def _lock(rid: str) -> threading.Lock:
@@ -47,18 +57,111 @@ def _path(rid: str):
     return intake_history._dir(rid) / FILE
 
 
+def _in_db() -> bool:
+    """The state is in PostgreSQL (ENTERPRISE_PG); False: the files, as today."""
+    return moved_store.in_database(CODE)
+
+
+def _guard_path(rid: str):
+    from . import intake_history
+    path = _path(rid)                       # a bad id raises here in every mode
+    if _in_db():
+        return path                         # the store is the table: in_database has guarded it
+    datastore_mode.guard_store("O22", statexml.xml_path(path))
+    datastore_mode.guard_store("O22", path)
+    intake_history._guard_record(path.parent)
+    return path
+
+
+def _state_of(row: dict | None) -> dict:
+    """A table row as the file's dict: {"entries": {...}, "failed": {"reason", "at"} | None}."""
+    if row is None:
+        return {"entries": {}, "failed": None}
+    ent = row.get("entries")
+    if isinstance(ent, str):
+        ent = json.loads(ent)
+    failed = None
+    if row.get("failed_reason") is not None or row.get("failed_at") is not None:
+        failed = {"reason": row.get("failed_reason"), "at": row.get("failed_at")}
+    return {"entries": dict(ent) if isinstance(ent, dict) else {}, "failed": failed}
+
+
+def _db_read(rid: str) -> dict:
+    with moved_store.read() as tx:
+        return _state_of(_TABLE.get(tx, rid))
+
+
+def _merged(current: dict, base: dict, st: dict) -> dict:
+    """Another process changed the row since `base` was read: keep its entries, apply only this run's changes."""
+    entries = dict(current["entries"])
+    for key in base["entries"].keys() - st["entries"].keys():
+        entries.pop(key, None)              # this run deleted it
+    for key, eid in st["entries"].items():
+        if key not in base["entries"] or base["entries"][key] != eid:
+            entries[key] = eid              # this run set it
+    return {"entries": entries, "failed": st["failed"]}
+
+
+def _db_write(rid: str, st: dict, base: dict | None) -> None:
+    """One transaction, serialized across processes (a table lock also covers a row not there yet);
+    the row is never written over a change this run did not see, nor for a record that is gone."""
+    from . import intake_history
+    with moved_store.write() as tx:
+        tx.cur.execute("LOCK TABLE delivery.share_state IN SHARE ROW EXCLUSIVE MODE")    # the service role has no advisory locks
+        current = _state_of(_TABLE.get(tx, rid, lock=True))
+        if base is not None and current != base:
+            st = _merged(current, base, st)
+        if not st["entries"] and not st["failed"]:
+            _TABLE.delete(tx, {"record_id": rid})
+            return
+        if intake_history._repo().record(tx, rid) is None:     # pruned meanwhile: nothing would remove the row
+            return
+        failed = st["failed"] or {}
+        reason = failed.get("reason")
+        _TABLE.put(tx, {"record_id": rid, "entries": st["entries"],
+                        "failed_reason": None if reason is None else str(reason)[:300],
+                        "failed_at": None if failed.get("at") is None else str(failed["at"])})
+
+
+def forget(rids) -> int:
+    """ENTERPRISE_PG: delete the rows of the deleted records `rids`; returns how many. Files: nothing to do, the file
+    went with its folder. No row is deleted as an orphan: the records are rows there, so none has a folder."""
+    if not _in_db():
+        return 0
+    with moved_store.write() as tx:
+        return sum(_TABLE.delete(tx, {"record_id": rid}) for rid in sorted({r for r in rids if isinstance(r, str)}))
+
+
 def _read(rid: str) -> dict:
     try:
-        d = statexml.read(_path(rid), mode=0o600)
-    except Exception:  # noqa: BLE001 - a bad id or a bad file: nothing waits
+        path = _guard_path(rid)
+    except datastore_mode.DatastoreRefused:
+        raise
+    except Exception:  # noqa: BLE001 - a bad id: nothing waits
+        return {"entries": {}, "failed": None}
+    if _in_db():
+        return _db_read(rid)                # Unreachable propagates: never "nothing waits"
+    try:
+        d = statexml.read(path, mode=0o600)
+    except datastore_mode.DatastoreRefused:
+        raise
+    except Exception:  # noqa: BLE001 - a bad file: nothing waits
         return {"entries": {}, "failed": None}
     ent = d.get("entries") if isinstance(d, dict) and isinstance(d.get("entries"), dict) else {}
     failed = d.get("failed") if isinstance(d, dict) and isinstance(d.get("failed"), dict) else None
     return {"entries": ent, "failed": failed}
 
 
-def _write(rid: str, st: dict) -> None:
-    p = _path(rid)
+def _snapshot(st: dict) -> dict:
+    """A copy of the state as read, which the database write compares against."""
+    return {"entries": dict(st["entries"]), "failed": dict(st["failed"]) if st["failed"] else None}
+
+
+def _write(rid: str, st: dict, base: dict | None = None) -> None:
+    p = _guard_path(rid)
+    if _in_db():
+        _db_write(rid, st, base)
+        return
     if not st["entries"] and not st["failed"]:
         statexml.unlink(p)                  # both forms: a left-over share.json would be read back
         return
@@ -67,7 +170,7 @@ def _write(rid: str, st: dict) -> None:
 
 
 def state(rid: str) -> dict:
-    """What a record shows: {"state": "waiting" | "not_queued" | "none", "reason", "entries"}. Never raises."""
+    """What a record shows: {"state": "waiting" | "not_queued" | "none", "reason", "entries"}. Datastore refusals propagate."""
     st = _read(rid)
     if st["failed"]:
         return {"state": "not_queued", "reason": str(st["failed"].get("reason") or "not queued"),
@@ -82,10 +185,18 @@ def entry_records() -> dict[str, str]:
     from . import intake_history
     out: dict[str, str] = {}
     try:
-        for rid in intake_history._ids_newest_first():
-            for eid in _read(rid)["entries"].values():
+        ids = intake_history._ids_newest_first()
+        rows = None
+        if _in_db():
+            with moved_store.read() as tx:
+                rows = {row["record_id"]: _state_of(row) for row in _TABLE.rows(tx)}
+        for rid in ids:
+            st = _read(rid) if rows is None else rows.get(rid, {"entries": {}})
+            for eid in st["entries"].values():
                 if eid:
                     out[str(eid)] = rid
+    except moved_store.Unreachable:
+        raise                               # never an empty map
     except OSError:
         pass
     return out
@@ -152,12 +263,18 @@ def _find(cfg: dict, key: str) -> str | None:
     return None
 
 
-def _forget(cfg: dict, key: str, eid) -> None:
+def _has_revisions(cfg: dict, eid: str) -> bool:
+    """The reader still has the entry and can put a newer revision in its place."""
+    return any(str(e.get("id")) == eid and "revision" in e for e in local_reader.feedback_list(cfg)["entries"])
+
+
+def _forget(cfg: dict, key: str, eid, rid: str) -> None:
     """Delete the reader's entry for `key`; an entry that is gone already is fine."""
     eid = eid or _find(cfg, key)
     if not eid:
         return
     try:
+        _guard_path(rid)
         local_reader.feedback_delete(cfg, str(eid))
     except local_reader.LocalReaderError as e:
         if e.code != "not_found":
@@ -165,10 +282,13 @@ def _forget(cfg: dict, key: str, eid) -> None:
 
 
 def sync(rid: str, cfg: dict | None = None) -> dict:
-    """Make the reader's entries for the record match its values now; returns `state(rid)`. Never raises."""
+    """Make the reader's entries for the record match its values now; returns `state(rid)`. Datastore refusals propagate."""
     try:
+        _guard_path(rid)
         with _lock(rid):
             return _sync(rid, cfg if cfg is not None else config.load())
+    except (datastore_mode.DatastoreRefused, moved_store.Unreachable):
+        raise
     except Exception:  # noqa: BLE001 - queueing must never reach the save
         log.exception("share corrections: record %s", rid)
         return state(rid)
@@ -176,11 +296,13 @@ def sync(rid: str, cfg: dict | None = None) -> dict:
 
 def _sync(rid: str, cfg: dict) -> dict:
     from . import intake_history as ih
+    _guard_path(rid)
     try:
         rec = ih._load(rid)
     except ih.HistoryError:
         return {"state": "none", "reason": None, "entries": 0}
     st = _read(rid)
+    base = _snapshot(st)                    # as read: a write in the database applies only this run's changes
     on = want(cfg)
     wanted = _wanted(rec) if on else {}
     if wanted and not ih._photos(ih._dir(rid)):
@@ -191,7 +313,9 @@ def _sync(rid: str, cfg: dict) -> dict:
     if not wanted and not st["entries"] and not st["failed"] and not lookup:
         return state(rid)
     if wanted or lookup:
+        from . import share_corrections
         h = local_reader.health(cfg)
+        share_corrections.check_health_refusal(h)
         caps = h["capabilities"]
         if not caps.get("feedback"):
             if lookup:
@@ -199,52 +323,99 @@ def _sync(rid: str, cfg: dict) -> dict:
             if h.get("ok") or caps.get("known_from") != "none":
                 wanted = {}                 # a reader without the queue: nothing to do
             else:
-                return _fail(rid, st, "the Label Reader did not answer: " + str(h.get("error") or "no answer"))
+                return _fail(rid, st, "the Label Reader did not answer: " + str(h.get("error") or "no answer"), base)
     try:
         if lookup and caps.get("source_record"):
-            st["entries"] = {k: None for k in _wanted_keys(rec) if _find(cfg, k)}
+            for key in _wanted_keys(rec):
+                _guard_path(rid)
+                if _find(cfg, key):
+                    st["entries"][key] = None
         for key, eid in list(st["entries"].items()):
+            _guard_path(rid)
             if key not in wanted:           # no longer differs (Undo, or edited back): its entry goes
-                _forget(cfg, key, eid)
+                _forget(cfg, key, eid, rid)
                 del st["entries"][key]
         if wanted:
-            images = [p.read_bytes() for p in ih._photos(ih._dir(rid))]
+            images = []
+            for photo in ih._photos(ih._dir(rid)):
+                _guard_path(rid)
+                images.append(photo.read_bytes())
             for key, (pred, cur, source) in wanted.items():
+                _guard_path(rid)
+                old = {}
                 if st["entries"].get(key) and not caps.get("source_record"):
-                    _forget(cfg, key, st["entries"][key])       # a reader that cannot replace by record
+                    if _has_revisions(cfg, st["entries"][key]):
+                        old = {"replaces": st["entries"][key]}      # keeps its id: the recipient may have the older one
+                    else:
+                        _forget(cfg, key, st["entries"][key], rid)  # a reader that cannot replace an entry
+                _guard_path(rid)
                 out = local_reader.feedback_add(cfg, images, pred, cur, _note(rec), source=source, record=key,
-                                                caps=caps)
+                                                caps=caps, **old)
                 eid = out.get("id") if isinstance(out, dict) else None
                 st["entries"][key] = str(eid) if eid not in (None, "") else None
     except local_reader.LocalReaderError as e:
-        return _fail(rid, st, str(e))
+        if e.code == "send_running":        # its entry is in the package on its way: it cannot be taken out until that ends
+            _recheck(rid)
+        return _fail(rid, st, str(e), base)
     st["failed"] = None
-    _write(rid, st)
+    _write(rid, st, base)
     return state(rid)
 
 
-def _fail(rid: str, st: dict, reason: str) -> dict:
+def _fail(rid: str, st: dict, reason: str, base: dict | None = None) -> dict:
     import datetime
+    _guard_path(rid)
     log.warning("share corrections: record %s not queued: %s", rid, reason)
     st["failed"] = {"reason": reason[:300], "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
     try:
-        _write(rid, st)
+        _write(rid, st, base)
+    except (datastore_mode.DatastoreRefused, moved_store.Unreachable):
+        raise
     except Exception:  # noqa: BLE001
         log.exception("share corrections: cannot keep the state of record %s", rid)
     return state(rid)
 
 
+def _background_sync(rid: str) -> None:
+    try:
+        sync(rid)
+    except datastore_mode.DatastoreRefused as exc:
+        log.warning("share corrections: background sync refused (%s). %s", exc.reason, exc.action)
+    except moved_store.Unreachable as exc:
+        log.warning("share corrections: record %s not synced, the database did not answer: %s", rid, exc)
+
+
+def _recheck(rid: str) -> None:
+    """Run `sync` again a little later, once for a record however often it is asked."""
+    def again() -> None:
+        with _LOCKS_LOCK:
+            _RECHECKS.discard(rid)
+        _background_sync(rid)
+    with _LOCKS_LOCK:
+        if rid in _RECHECKS:
+            return
+        _RECHECKS.add(rid)
+    timer = threading.Timer(SENDING_RECHECK, again)
+    timer.daemon = True
+    timer.start()
+
+
 def schedule(rid) -> None:
-    """After a save: queue in the background when it applies. Never raises, never waits for the reader."""
+    """After a save: queue in the background when it applies. Refuses blocked stores before scheduling."""
     try:
         if not isinstance(rid, str):
             return
+        _guard_path(rid)
         if not (want(config.load()) or _read(rid)["entries"] or _read(rid)["failed"]):
             return
         if INLINE:
             sync(rid)
         else:
-            threading.Thread(target=sync, args=(rid,), name="share-corrections", daemon=True).start()
+            threading.Thread(target=_background_sync, args=(rid,), name="share-corrections", daemon=True).start()
+    except datastore_mode.DatastoreRefused:
+        raise
+    except moved_store.Unreachable as exc:   # after a committed save: logged, the stored state is left as it is
+        log.warning("share corrections: record %s not scheduled, the database did not answer: %s", rid, exc)
     except Exception:  # noqa: BLE001
         log.exception("share corrections: cannot schedule record %s", rid)
 

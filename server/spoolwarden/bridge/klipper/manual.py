@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ... import datastore_mode, moved_store
 from .. import xmlfile
 from ..manual import NO_REPORT_AFTER, SETTLE, ManualError
 
@@ -39,11 +40,27 @@ def _path(pid: str) -> Path:
     return printer_dir(pid) / MAP_FILE
 
 
+def _tables():
+    from ...enterprise.store.repos import intake_state_b
+    return intake_state_b
+
+
+def _entry(label: str, printer: str, by, at) -> dict:
+    return {"printer": printer, "by": by if by in ("user", "user-unverified") else None, "at": at}
+
+
 def load_map(pid: str) -> dict[str, dict]:
     """owner label -> {"printer": label, "by": "user" | "user-unverified" | None, "at": str | None}. {} when none."""
+    if moved_store.in_database("M27"):
+        with moved_store.reading() as tx:
+            row = _tables().KLIPPER_MAP.get(tx, pid)
+        return {} if row is None else {k: _entry(k, e["printer"], e.get("by"), e.get("at"))
+                                       for k, e in row["entries"].items() if k and e.get("printer")}
+    path = _path(pid)
+    datastore_mode.guard_store("M27", path)
     try:
         from defusedxml.ElementTree import fromstring
-        root = fromstring(_path(pid).read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        root = fromstring(path.read_bytes(), forbid_dtd=True, forbid_entities=True, forbid_external=True)
     except FileNotFoundError:
         return {}
     except Exception:  # noqa: BLE001 - a broken file: no map, said in the log
@@ -53,13 +70,19 @@ def load_map(pid: str) -> dict[str, dict]:
     for el in root.findall("slot") if root.tag == "slot-map" else ():
         label, printer = el.get("label", ""), el.get("printer", "")
         if label and printer:
-            by = el.get("by")
-            out[label] = {"printer": printer, "by": by if by in ("user", "user-unverified") else None,
-                          "at": el.get("at")}
+            out[label] = _entry(label, printer, el.get("by"), el.get("at"))
     return out
 
 
 def save_map(pid: str, entries: dict[str, dict]) -> None:
+    if moved_store.in_database("M27"):
+        stored = {xmlfile.clean(label): {"printer": xmlfile.clean(e["printer"]),
+                                         **({"by": e["by"], "at": xmlfile.clean(e.get("at") or "")}
+                                            if e.get("by") else {})}
+                  for label, e in entries.items()}
+        with moved_store.write() as tx:
+            _tables().KLIPPER_MAP.put(tx, {"serial": pid, "entries": stored})
+        return
     root = ET.Element("slot-map", version="1")
     for label, e in entries.items():
         attrs = {"label": xmlfile.clean(label), "printer": xmlfile.clean(e["printer"])}
@@ -68,9 +91,16 @@ def save_map(pid: str, entries: dict[str, dict]) -> None:
             attrs["at"] = xmlfile.clean(e.get("at") or "")
         ET.SubElement(root, "slot", attrs)
     path = _path(pid)
+    datastore_mode.guard_store("M27", path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    datastore_mode.guard_store("M27", path)
     tmp.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
+    try:
+        datastore_mode.guard_store("M27", path)
+    except datastore_mode.DatastoreRefused:
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.replace(path)
 
 

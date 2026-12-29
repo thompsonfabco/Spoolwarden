@@ -113,6 +113,80 @@ return out;
     assert page["cancelled"] == "dirty"
 
 
+def test_storage_second_save_survives_the_first_saves_quiet_readback(hub, tmp_path):
+    """Release the real readback after the replacement has handled another submission."""
+    page = _drive(hub, tmp_path, PRELUDE + """
+await loaded();
+await unlock();
+const original = $("#set-storage"), events = [], posts = [];
+const receipt = () => $("#set-storage > .group__foot .result");
+const message = () => text($(".result__text", receipt()));
+let release, waiting = false;
+const gate = new Promise(resolve => { release = resolve; });
+const send = window.fetch.bind(window);
+window.fetch = async (url, opts) => {
+  if (url !== "/setup/api/settings/storage") return send(url, opts);
+  const method = opts.method, refresh = method === "GET" && $("#set-storage") !== original;
+  events.push(method);
+  const response = await send(url, opts);
+  events.push(method + " " + response.status);
+  if (method === "POST") posts.push(response.status);
+  if (refresh) { waiting = true; await gate; }
+  return response;
+};
+for (const name of ["click", "submit"]) {
+  document.addEventListener(name, e => {
+    if (e.target.matches(name === "click" ? "#set-storage [type=submit]" : "#set-storage"))
+      events.push(name + ($("#set-storage") === original ? " original" : " replacement"));
+  }, true);
+}
+await until(() => $('[aria-label^="Move Rack 1 "]:not([aria-disabled="true"])'), "movable rack");
+$('[aria-label^="Move Rack 1 "]:not([aria-disabled="true"])').click();
+await until(() => original.dataset.state === "dirty", "dirty Storage");
+$("#set-storage [type=submit]").click();
+await until(() => waiting && message(), "saved replacement and pending readback");
+const replacement = $("#set-storage"), saved = message(), clean = replacement.dataset.state || null;
+const second = $("#set-storage [type=submit]");
+const busy = second.getAttribute("aria-busy") === "true";
+second.click();
+const immediate = receipt().dataset.state;
+release();
+await until(() => $("#set-storage") !== replacement && message(), "readback replacement receipt");
+return {events, posts, saved, clean, busy, immediate, final: message(), state: receipt().dataset.state};
+""")
+    print("Storage readback", page, flush=True)
+    assert page["saved"] == T("settings_storage_saved") and page["clean"] is None
+    assert not page["busy"] and page["posts"] == [200]
+    assert [e for e in page["events"] if e.startswith(("click", "submit"))] == [
+        "click original", "submit original", "click replacement", "submit replacement"]
+    assert page["immediate"] == "neutral"
+    assert page["final"] == T("common_nothing_changed")
+    assert page["state"] == "neutral"
+
+
+def test_general_saves_both_changed_keys_in_one_request(hub, monkeypatch, tmp_path):
+    seen = []
+    real = setup_helper.OPS["general_group"]
+    monkeypatch.setitem(setup_helper.OPS, "general_group", lambda req: (seen.append(dict(req["values"])), real(req))[1])
+    monkeypatch.setitem(setup_helper.OPS, "general", lambda req: seen.append(req["key"]))
+    page = _drive(hub, tmp_path, PRELUDE + """
+await loaded();
+await unlock();
+const original = $("#set-general");
+const level = original.elements.log_level.value === "warning" ? "info" : "warning";
+type(original, "server_name", "Garage hub");
+type(original, "log_level", level);
+original.requestSubmit();
+await until(() => $("#set-general") !== original && text($("#set-general .group__foot .result__text")), "grouped save");
+const refreshed = $("#set-general");
+return {level, name: refreshed.elements.server_name.value, saved: refreshed.elements.log_level.value,
+        dirty: refreshed.dataset.state === "dirty", receipt: $(".group__foot .result", refreshed).dataset.state};
+""")
+    assert seen == [{"server_name": "Garage hub", "log_level": page["level"]}]
+    assert page["name"] == "Garage hub" and page["saved"] == page["level"]
+    assert not page["dirty"] and page["receipt"] == "ok"
+
+
 def test_a_refused_key_shows_its_reason_at_its_own_field_and_changes_nothing(hub, monkeypatch, tmp_path):
     seen: list = []
     real = setup_helper.OPS["general_group"]
@@ -379,7 +453,7 @@ def test_network_shows_hub_port_and_change_port_dialog_submits_to_helper(hub, mo
     monkeypatch.setattr(hubport, "listening", lambda port: port == 8442)
     monkeypatch.setattr(hubport, "_probe", lambda family, port: "ok")
     calls: list[dict] = []
-    monkeypatch.setitem(setup_helper.OPS, "port_change", lambda req: calls.append(dict(req)) or {"name": "port_change"})
+    monkeypatch.setitem(setup_helper.OPS, "port_change", lambda req: calls.append(dict(req)) or {"name": "port_change", "job_id": "a" * 32})
     page = _drive(hub, tmp_path, PRELUDE + """
 await loaded();
 await unlock();
@@ -388,7 +462,7 @@ let disconnected = false;
 const oldJob = { name: "port_change", running: false, exit: 0, next: 10, text: "An earlier port change", lost: false };
 window.fetch = (u, init) => {
   fetches.push(new URL(u, location.href).origin);
-  if (String(u).endsWith("/setup/api/job")) {
+  if (new URL(u, location.href).pathname === "/setup/api/job" && new URL(u, location.href).searchParams.has("job_id")) {
     if (disconnected) return Promise.reject(new TypeError("old port disconnected"));
     return Promise.resolve(Response.json(oldJob));
   }
@@ -416,9 +490,11 @@ out.updatedTitle = text($(".dialog__title", dlg));
 $('[data-action="confirm"]', dlg).click();
 await until(() => !$("dialog[open]"), "dialog to close");
 out.status = await until(() => text($('.settings__port-row ~ .result .result__text', net)), "port moving result");
-out.next = new URL($('.settings__port-row ~ .result .result__text a', net).href).port;
+out.active = !!$('.settings__port-row ~ .result .result__text a', net);
 disconnected = true;
 out.lost = await until(() => text($('.settings__port-row ~ .result[data-state="warn"] .result__text', net)), "lost contact");
+const fallback = await until(() => $('.settings__port-row ~ .result .result__text a', net), "unverified destination");
+out.recovery = { href: fallback.href, label: text(fallback) };
 out.sameOrigin = fetches.every((origin) => origin === location.origin);
 return out;
 """)
@@ -426,12 +502,15 @@ return out;
     assert "8710" in page["initialTitle"] and "8443" in page["updatedTitle"]
     assert page["stillOpen"] and "8442" in page["portError"] and "already in use" in page["portError"]
     assert "8443" in page["status"]
-    assert page["next"] == "8443" and page["sameOrigin"]
-    assert T("job_lost_touch") in page["lost"] and T("common_open_hub_page") in page["lost"]
+    assert not page["active"] and page["sameOrigin"]
+    assert page["recovery"]["href"].endswith(":8443/setup#settings/network")
+    assert "unverified" in page["recovery"]["label"].lower()
+    assert page["recovery"]["label"] == T("port_unverified_link", address=page["recovery"]["href"])
+    assert T("job_lost_touch") in page["lost"]
     assert [call["port"] for call in calls] == [8443]
 
 
-def test_port_move_navigates_on_disconnect_only_after_the_job_has_started():
+def test_port_move_offers_unverified_link_on_loss_and_navigates_only_after_verified_recovery():
     from test_hub_page_audit import _missing, _node
 
     node = _node()
@@ -441,41 +520,51 @@ def test_port_move_navigates_on_disconnect_only_after_the_job_has_started():
     wait = source[source.index("function waitNewPort("):source.index("function openPortDialog(")]
     script = wait + """
 const prior = { name: "port_change", running: false, exit: 0, next: 20, text: "earlier move" };
-const started = { ...prior, running: true, exit: null, next: 10, text: "starting" };
+const started = { ...prior, job_id: "a".repeat(32), running: true, exit: null, next: 10, text: "starting" };
+const ready = { ...started, running: false, lost: false, exit: 0, ready_port: 8443 };
 const loss = Object.assign(new Error("old listener disconnected"), { unreachable: true });
-const failed = { ...prior, exit: 1, next: 40, text: "restart failed" };
+const failed = { ...prior, job_id: started.job_id, exit: 1, next: 40, text: "restart failed" };
 async function scenario(replies) {
   const timers = [], navigate = [], results = [], requests = [];
   Object.assign(globalThis, {
     location: { href: "https://kit.local:8710/setup#settings/network", origin: "https://kit.local:8710", replace: (url) => navigate.push(url) },
     h: (tag, attrs) => ({ tag, ...attrs }),
-    SW: { t: (key) => key },
+    SW: { t: (key, vars) => key === "port_unverified_link" ? process.argv[1].replace("{address}", vars.address) : key },
     say: (box, value, state) => results.push({ value, state }),
     followApply() {},
     setTimeout: (fn) => timers.push(fn),
     api: async (path) => { requests.push(path); const r = replies.shift(); if (r instanceof Error) throw r; return r; },
   });
-  waitNewPort(8443, {}, prior);
+  waitNewPort(8443, {}, started.job_id);
   await new Promise(setImmediate);
   while (timers.length && replies.length) await timers.shift()();
   return { navigate, results, requests };
 }
 (async () => console.log(JSON.stringify({
+  recovered: await scenario([started, loss, ready]),
   lostAfterStart: await scenario([started, loss]),
   ambiguous: await scenario([prior, loss]),
   failed: await scenario([started, failed]),
 })))();
 """
-    run = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([node, "-e", script, T("port_unverified_link")], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     target = "https://kit.local:8443/setup#settings/network"
-    assert out["lostAfterStart"]["navigate"] == [target]
-    assert [r["state"] for r in out["lostAfterStart"]["results"]] == ["run"]
-    assert out["ambiguous"]["navigate"] == [] and out["ambiguous"]["results"][-1]["state"] == "warn"
-    assert out["ambiguous"]["results"][-1]["value"][-1]["href"] == target
+    for key in ("lostAfterStart", "ambiguous"):
+        assert out[key]["navigate"] == []
+        assert out[key]["results"][-1]["state"] == "warn"
+        assert "href" not in json.dumps(out[key]["results"][0])
+        link, = [item for item in out[key]["results"][-1]["value"] if isinstance(item, dict) and item.get("href")]
+        assert link["tag"] == "a" and link["href"] == target
+        assert "unverified" in link["textContent"].lower()
+        assert link["textContent"] == T("port_unverified_link", address=target)
+        assert target in link["textContent"] and link["rel"] == "noreferrer noopener"
+    assert out["recovered"]["navigate"] == [target]
     assert out["failed"]["navigate"] == [] and out["failed"]["results"][-1] == {"value": "job_failed", "state": False}
-    assert all(row["requests"] == ["job", "job"] for row in out.values())
+    specific = "job?job_id=" + "a" * 32
+    for name, row in out.items():
+        assert row["requests"] == [specific] * (3 if name == "recovered" else 2)
 
 
 def test_security_comes_after_network_and_the_moved_fields_save_through_their_old_keys(hub, monkeypatch, tmp_path):
@@ -494,12 +583,12 @@ await unlock();
 const out = {};
 const order = [...document.querySelectorAll(".settings__group")].map((g) => g.dataset.id);
 out.after = order[order.indexOf("network") + 1];
-out.network = ["web.lan", "setup.hosts", "web.printer_changes", "passphrase"].filter((n) => $("#set-network").elements[n]);
+out.network = ["web.lan", "setup.hosts", "web.public_changes", "passphrase"].filter((n) => $("#set-network").elements[n]);
 const sec = $("#set-security");
-out.fields = ["web.lan", "setup.hosts", "web.printer_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
+out.fields = ["web.lan", "setup.hosts", "web.public_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
 type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12");
 type(sec, "setup.hosts", "hub.example  shop.example");
-const chk = sec.elements["web.printer_changes"];
+const chk = sec.elements["web.public_changes"];
 out.was = chk.checked;
 chk.checked = !chk.checked;
 chk.dispatchEvent(new Event("change", { bubbles: true }));
@@ -511,9 +600,9 @@ out.left = $("#set-security").elements.passphrase.value;
 return out;
 """)
     assert page["after"] == "security" and page["network"] == []
-    assert page["fields"] == ["web.lan", "setup.hosts", "web.printer_changes", "passphrase", "again"]
+    assert page["fields"] == ["web.lan", "setup.hosts", "web.public_changes", "passphrase", "again"]
     # the keys saved as they are first, then the ones that apply, each with its old key and shape
-    assert seen == [{"setup.hosts": ["hub.example", "shop.example"], "web.printer_changes": not page["was"]},
+    assert seen == [{"setup.hosts": ["hub.example", "shop.example"], "web.public_changes": not page["was"]},
                     {"web.lan": ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]}], seen
     assert said == ["a long passphrase 1"]
     assert page["left"] == ""

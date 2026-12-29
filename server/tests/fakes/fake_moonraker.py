@@ -29,10 +29,13 @@ import re
 import time
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from .whole_body import WholeBody
 
 
 def free_port() -> int:
@@ -53,7 +56,8 @@ class FakeMoonraker:
                                        "toolhead": {"extruder": "extruder"},
                                        "extruder": {"temperature": 25.0, "target": 0.0},
                                        "heater_bed": {"temperature": 24.0, "target": 0.0},
-                                       "virtual_sdcard": {"progress": 0.0}}
+                                       "virtual_sdcard": {"progress": 0.0},
+                                       "idle_timeout": {"state": "Ready"}}
         self.klippy_state, self.state_message, self.hostname = "ready", "Printer is ready", "fakeprinter"
         self.subscribe_refused = False      # as Moonraker answers a subscribe with Klipper's host disconnected
         self.spool_id: int | None = None
@@ -226,13 +230,11 @@ class FakeMoonraker:
 
         @guard
         async def restart(request):
-            await request.body()    # read it: replying with a body unread makes Windows reset the connection
             fake.actions.append("restart")
             return ok("ok")
 
         @guard
         async def server_restart(request):
-            await request.body()
             fake.actions.append("server_restart")
             return ok("ok")
 
@@ -286,7 +288,7 @@ class FakeMoonraker:
             Route("/printer/restart", restart, methods=["POST"]),
             Route("/server/restart", server_restart, methods=["POST"]),
             WebSocketRoute("/websocket", ws_endpoint),
-        ])
+        ], middleware=[Middleware(WholeBody)])
 
     def serve(self):
         """Run on 127.0.0.1:<free port> in a thread; returns (host, port, stop)."""

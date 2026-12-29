@@ -33,7 +33,7 @@ import logging
 import time
 from pathlib import Path
 
-from . import config, demo, library, local_reader, locks, modules, read_confidence, tagsources
+from . import config, datastore_mode, demo, library, local_reader, locks, modules, moved_store, read_confidence, tagsources
 from .envnames import env_for_old
 from .inventory_client import InventoryClient
 from .inventory_port import inventory_provider
@@ -42,6 +42,7 @@ from .profiles import builds, lines, statexml
 log = logging.getLogger(__name__)  # this module's logger
 
 MAX_PHOTOS, MAX_PHOTO_BYTES = 8, 3 * 1024 * 1024
+MAX_UPLOAD_BYTES = MAX_PHOTOS * MAX_PHOTO_BYTES + 256 * 1024   # a whole photo form: a full set and its fields
 KEEP_FAILED_SECONDS = 24 * 3600
 
 RULES = """You read filament spool labels from photos for a home 3D-printing inventory (Spoolman).
@@ -175,13 +176,33 @@ def _old_stamps(rows: list) -> bytes:
     return json.dumps([e if "ticket" in e else e["t"] for e in rows]).encode("utf-8")
 
 
+def _repo():
+    """The intake tables (ENTERPRISE_PG), loaded when first used."""
+    from .enterprise.store.repos import intake_state_a
+    return intake_state_a
+
+
+def _stamps_in_database() -> bool:
+    return moved_store.in_database("S10")
+
+
+def _guard_stamps(path: Path) -> None:
+    """The XML counter and its rollback mirror are one store."""
+    datastore_mode.guard_store("S10", statexml.xml_path(path))
+    datastore_mode.guard_store("S10", path)
+
+
 def _read_stamps(path: Path):
     """What reads.xml holds (reads.json, a JSON list, is moved to it on the way), or None."""
+    _guard_stamps(path)
     return statexml.read_list(Path(path), mode=0o644, state_owned=True)
 
 
 def reads_today(path: Path) -> int:
     """The reads taken in the last 24 h (`doctor`'s count and the tests'), in either format of the reads file."""
+    if _stamps_in_database():
+        with moved_store.reading() as tx:
+            return _repo().stamps_since(tx, time.time() - 86400)
     return sum(1 for e in _stamps(_read_stamps(path)) if e["t"] > time.time() - 86400)
 
 
@@ -210,12 +231,16 @@ class ReadCap:
     def _save(self, stamps: list[dict]) -> None:
         """Written as reads.xml (atomic, 0644, the state's owner), so a crash never resets the cap. The kit's own file:
         the web unit takes its reads through the kit API (/api/intake/cap/take)."""
+        _guard_stamps(self.path)
         statexml.write_list(self.path, [{k: e[k] for k in ("t", "ticket", "device") if k in e} for e in stamps],
                             0o644, state_owned=True, old_format=_old_stamps)
 
     def take(self, device: str | None = None) -> str:
         """Use one read; returns the ticket that may give it back (`refund`)."""
         demo.stop()                     # no read is made in the demo: none is counted in the real cap file
+        if _stamps_in_database():
+            return self._take_in_database(device)
+        _guard_stamps(self.path)
         with self._lock:
             now = time.time()
             stamps = self._load(now)
@@ -232,6 +257,12 @@ class ReadCap:
         demo.stop()
         if not isinstance(ticket, str) or not ticket:
             raise RefundRefused("a refund needs the ticket its take returned")
+        if _stamps_in_database():
+            with self._lock, moved_store.transaction("S10") as tx:
+                if _repo().refund_stamp(tx, _hash(ticket), device, time.time() - TICKET_TTL):
+                    return
+            raise self._no_refund()
+        _guard_stamps(self.path)
         with self._lock:
             stamps = self._load(time.time())
             h = _hash(ticket)
@@ -240,14 +271,30 @@ class ReadCap:
                     del stamps[i]
                     self._save(stamps)
                     return
-        raise RefundRefused(f"no live read to refund for this ticket (unknown, used, from another device, "
-                            f"or older than {TICKET_TTL} s)")
+        raise self._no_refund()
+
+    def _take_in_database(self, device: str | None) -> str:
+        with self._lock, moved_store.transaction("S10") as tx:
+            now = time.time()
+            _repo().drop_stamps(tx, now - 86400)
+            if _repo().stamps_since(tx, now - 86400) >= self.per_day:
+                raise CapReached(f"daily limit of {self.per_day} label reads reached (reads_per_day)")
+            ticket = secrets.token_urlsafe(16)
+            _repo().add_stamp(tx, now, _hash(ticket), device)
+            return ticket
+
+    @staticmethod
+    def _no_refund() -> RefundRefused:
+        return RefundRefused(f"no live read to refund for this ticket (unknown, used, from another device, "
+                             f"or older than {TICKET_TTL} s)")
 
 
 def refund_quietly(cap, ticket, device=None) -> None:
     """A refund on a failure path: logged when refused, never hiding the error being handled."""
     try:
         cap.refund(ticket, device)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as e:  # noqa: BLE001 - best effort; the original error is the one to report
         log.warning("cap refund failed: %s", e)
 
@@ -268,6 +315,15 @@ def load_orders(cfg: dict) -> list[dict] | None:
     return [o for o in items if isinstance(o, dict)] if isinstance(items, list) else []
 
 
+def available_orders(cfg: dict) -> list[dict] | None:
+    """Only offer an orders block for an enabled, present file. `orders.file` is a client's input file, not a store of
+    the Hub: no datastore guard in any mode."""
+    path = (cfg.get("orders") or {}).get("file")
+    if not path or "orders" not in modules.enabled(cfg):
+        return None
+    return load_orders(cfg) if Path(path).is_file() else None
+
+
 def read_context(cfg: dict, sm: InventoryClient, station=None, *, app_tag: bool = False, orders_from=None) -> dict:
     """The reader context of one label read, for `read_labels(**read_context(...))`; the kit server's
     /api/intake/read and the web app's read both use it. `orders`: the order history, only when the `orders`
@@ -277,8 +333,7 @@ def read_context(cfg: dict, sm: InventoryClient, station=None, *, app_tag: bool 
     if orders_from is not None:      # the web unit: the kit's order history through its API (it reads no kit file)
         orders = orders_from()
     else:
-        path = (cfg.get("orders") or {}).get("file")
-        orders = load_orders(cfg) if path and Path(path).is_file() else None
+        orders = available_orders(cfg)
     station_state = None
     if station is not None and getattr(station, "url", None):
         from .station_client import StationUnreachable
@@ -308,28 +363,57 @@ def _orders_text(orders: list[dict]) -> str:
 
 # ---------- failed reads kept for retry ----------
 
+def _web_failed_dir() -> str | None:
+    """The web unit's failed folder; None in every other process."""
+    return env_for_old("FK_FAILED_DIR") or os.environ.get("FK_FAILED_DIR")
+
+
 def _failed_dir() -> Path:
     """The kit's own (state/failed), or the web unit's (FK_FAILED_DIR, in its own folder: it writes no kit folder)."""
-    failed = env_for_old("FK_FAILED_DIR") or os.environ.get("FK_FAILED_DIR")
+    failed = _web_failed_dir()
     return Path(failed) if failed else config.paths().state / "failed"
+
+
+def _failed_in_database() -> bool:
+    return moved_store.in_database("S13")
+
+
+def _web_unit() -> bool:
+    """The web unit has its own failed folder and no database write role: in ENTERPRISE_PG it keeps no failed read."""
+    return bool(_web_failed_dir())
+
+
+def _guard_failed(folder: Path) -> Path:
+    if _failed_in_database():
+        return folder                       # the store is the table: in_database has guarded it
+    datastore_mode.guard_store("S13", folder.parent)
+    datastore_mode.guard_store("S13", folder)
+    return folder
 
 
 def _write_new(path: Path, data: bytes) -> None:
     """Write a file, never through a link someone planted at `path`."""
+    _guard_failed(path.parent)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
 
 
 def _sweep_failed() -> None:
+    if _failed_in_database():
+        if not _web_unit():
+            with moved_store.transaction("S13") as tx:
+                _repo().sweep_failed(tx, "hub", time.time() - KEEP_FAILED_SECONDS)
+        return
     root = _failed_dir()
+    datastore_mode.guard_store("S13", root)
     if not root.is_dir():
         return
     cutoff = time.time() - KEEP_FAILED_SECONDS
     for d in root.iterdir():
         try:
             if d.is_dir() and d.stat().st_mtime < cutoff:
-                shutil.rmtree(d, ignore_errors=True)
+                shutil.rmtree(_guard_failed(d), ignore_errors=True)
         except OSError:
             pass
 
@@ -342,7 +426,7 @@ def _kept_meta(d: Path) -> dict:
     damaged note never stops the retry, which then runs without the hint)."""
     for name in (META, OLD_META):
         try:
-            raw = (d / name).read_bytes()
+            raw = (_guard_failed(d) / name).read_bytes()
         except OSError:
             continue
         try:
@@ -356,7 +440,12 @@ def _kept_meta(d: Path) -> dict:
 
 
 def _keep(read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> None:
-    d = _failed_dir() / read_id
+    if _failed_in_database():
+        if not _web_unit():
+            with moved_store.transaction("S13") as tx:
+                _repo().keep_failed(tx, "hub", read_id, images, hint, tag_uid)
+        return
+    d = _guard_failed(_failed_dir() / read_id)
     d.mkdir(parents=True, exist_ok=True)
     for i, data in enumerate(images):
         _write_new(d / f"photo{i}.jpg", data)
@@ -366,16 +455,25 @@ def _keep(read_id: str, images: list[bytes], hint: str, tag_uid: str | None) -> 
 
 
 def _forget(read_id: str) -> None:
-    shutil.rmtree(_failed_dir() / read_id, ignore_errors=True)
+    if _failed_in_database():
+        if not _web_unit():
+            try:
+                with moved_store.transaction("S13") as tx:
+                    _repo().forget_failed(tx, "hub", read_id)
+            except moved_store.Unreachable as e:     # as a folder that cannot be removed: the sweep takes it later
+                log.warning("a read's kept photos were not removed: %s", e)
+        return
+    shutil.rmtree(_guard_failed(_failed_dir() / read_id), ignore_errors=True)
 
 
 # ---------- the readers: Claude (cloud) and the local reader (local_reader.py) ----------
 
 def _api_key() -> str:
+    from .cli import context
     try:
-        key = (config.paths().etc / "anthropic_key").read_text(encoding="utf-8").strip()
-    except OSError:
-        key = ""
+        key = context.read_key()
+    except (OSError, ValueError):        # no answer, or the stored key does not open: not the same as no key
+        raise ReadError("bad_key", "the Anthropic API key could not be read") from None
     if not key:
         raise ReadError("bad_key", "no Anthropic API key is set on the server")
     return key
@@ -566,8 +664,14 @@ def _call(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: str | No
         refund = None
         try:
             if charge is not None:
+                if client is None and not moved_store.in_database("S08"):
+                    datastore_mode.guard_store("S08", config.paths().etc / "anthropic_key")
                 refund = charge()
             raw = _cloud(cfg, fils, vendors, images, hint, tag, when, client, orders)
+        except datastore_mode.DatastoreRefused:
+            if refund is not None:
+                refund()
+            raise
         except CapReached:
             log.debug("intake: cloud reader cap reached (kept_local=%s, last=%s)",
                       kept is not None, reader == order[-1])
@@ -645,6 +749,8 @@ def _add_lines(items: list[dict], by_id: dict) -> None:
                               store=store, lines=ls)
             it.update(line=p["line"], bambu_parent=p["bambu_parent"], parent_source=p["parent_source"],
                       line_exists=p["exists"])
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as e:  # noqa: BLE001 - the label read itself succeeded
         log.warning("label read: no line proposal (%s: %s)", e.__class__.__name__, e)
         for it in items:
@@ -665,6 +771,8 @@ def _fallback_line(it: dict, lib) -> str:
         return ""
     try:
         product = lines.product_of(_as_filament(it), lib)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - same reason as the proposal failing
         return ""
     return "" if product == (it.get("name") or "").strip() else product
@@ -681,8 +789,13 @@ def read_labels(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: st
     tag when it is fresh and unknown (`tagsources.fresh_unknown_tag`); `tag_uid` (from the app) wins over it.
     `readers` / `charge`: as `_call` (the reader order, and the daily cap taken only for a cloud read)."""
     demo.stop()                          # before anything is swept or kept under state/failed
-    _sweep_failed()
     rid = read_id or secrets.token_hex(6)
+    _guard_failed(_failed_dir() / rid)
+    if stash:
+        from . import intake_history
+        if intake_history.keep():
+            intake_history._guard_pending(intake_history._pending(rid))
+    _sweep_failed()
     try:
         out = _call(sm, images, hint, tag_uid, client, orders=orders, station_state=station_state,
                     fresh_tag=fresh_tag, readers=readers, charge=charge)
@@ -691,11 +804,10 @@ def read_labels(sm: InventoryClient, images: list[bytes], hint: str, tag_uid: st
         _keep(rid, images, hint, tag_uid or (fresh_tag or {}).get("nfc_id"))
         e.read_id = rid
         raise
-    _forget(rid)
     out["read_id"] = rid
     if stash:
-        from . import intake_history
         intake_history.stash_read(rid, images, out, hint, tag_uid or (fresh_tag or {}).get("nfc_id"))
+    _forget(rid)
     return out
 
 
@@ -703,8 +815,18 @@ def is_kept(read_id: str) -> bool:
     """True when a failed read's photos are still kept (expired reads are swept first)."""
     if not isinstance(read_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", read_id):
         return False
+    d = _guard_failed(_failed_dir() / read_id)
     _sweep_failed()
-    return (_failed_dir() / read_id).is_dir()
+    if _failed_in_database():
+        return _kept_in_database(read_id) is not None
+    return _guard_failed(d).is_dir()
+
+
+def _kept_in_database(read_id: str) -> tuple[dict, list[bytes]] | None:
+    if _web_unit():
+        return None
+    with moved_store.reading() as tx:
+        return _repo().failed_read(tx, "hub", read_id)
 
 
 def retry(read_id: str, sm: InventoryClient, client=None, *, orders: list[dict] | None = None, charge=None) -> dict:
@@ -712,8 +834,17 @@ def retry(read_id: str, sm: InventoryClient, client=None, *, orders: list[dict] 
     demo.stop()
     if not is_kept(read_id):
         raise ReadError("not_found", "those photos are no longer kept (24 h); send them again")
-    d = _failed_dir() / read_id
-    images = [p.read_bytes() for p in sorted(d.glob("photo*.jpg"), key=lambda p: int(p.stem[5:]))]
-    meta = _kept_meta(d)
+    if _failed_in_database():
+        kept = _kept_in_database(read_id)
+        if kept is None:                    # swept or read since `is_kept`
+            raise ReadError("not_found", "those photos are no longer kept (24 h); send them again")
+        meta, images = kept
+    else:
+        d = _guard_failed(_failed_dir() / read_id)
+        images = []
+        for p in sorted(d.glob("photo*.jpg"), key=lambda p: int(p.stem[5:])):
+            _guard_failed(d)
+            images.append(p.read_bytes())
+        meta = _kept_meta(d)
     return read_labels(sm, images, meta.get("hint") or "", meta.get("tag_uid"), client=client, read_id=read_id,
                        orders=orders, charge=charge)

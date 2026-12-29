@@ -6,6 +6,7 @@ import hashlib
 import io
 import secrets
 import shutil
+import time
 import tarfile
 import zipfile
 from contextlib import contextmanager
@@ -125,7 +126,7 @@ def _fresh_owner_db(pg_cluster):
         admin.execute(
             sql.SQL(
                 "GRANT CONNECT ON DATABASE {} TO sw_service_r, sw_service_w, sw_web_r, "
-                "sw_helper_r, sw_helper_w, sw_backup"
+                "sw_helper_r, sw_helper_w, sw_backup, sw_inventory_r, sw_inventory_w"
             ).format(sql.Identifier(db_name))
         )
     # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
@@ -167,7 +168,7 @@ def _fresh_owner_db(pg_cluster):
 
 
 def test_schema_xml_requirement_and_parser():
-    assert migrate.schema_requirement() == (39, 4)
+    assert migrate.schema_requirement() == (89, 4)
     assert migrate.parse_schema_xml(b'<schema version="5" compatible_from="4"/>') == (5, 4)
 
     for bad in (
@@ -734,7 +735,7 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
             cur.execute("UPDATE ops.workshop_fact SET person='second',department='wrong',evidence=3,"
                         "provenance='checkout' WHERE kind='usage.recorded'")
         inspect = pg_role_conn("postgres", dbname=db_name, autocommit=True)
-        journal = "SELECT to_jsonb(e) FROM audit.event e ORDER BY id"
+        journal = "SELECT to_jsonb(e) - 'unchained_security' FROM audit.event e ORDER BY id"  # the rows without the later marker
         before = inspect.execute(journal).fetchall()
         assert len(before) == 14
         assert inspect.execute("SELECT person,evidence,department FROM ops.workshop_fact WHERE event_id=4").fetchone() == (
@@ -751,3 +752,25 @@ def test_populated_workshop_upgrade_repairs_only_provable_attribution(pg_cluster
         assert all(facts[event_id] == (None, None, None, None) for event_id in (6, 8, 9, 12, 13, 15))
         assert migrate.run_migrations(owner, pre_dump=False) == _LATEST
         inspect.close()
+
+
+def test_pg_a_slow_dump_before_a_migration_keeps_the_session(pg_cluster, pg_template_db, monkeypatch):
+    """The owner role's idle limit is 60 s; here it is half a second, and the dump takes three times that."""
+    with _fresh_owner_db(pg_cluster) as (_db_name, db):
+        assert migrate.run_migrations(db, to_version=38, render=False, pre_dump=False) == 38
+        db.execute("SET idle_in_transaction_session_timeout = '500ms'")
+        dumped = []
+        monkeypatch.setattr(migrate, "_take_pre_migrate_dump", lambda *v: (time.sleep(1.5), dumped.append(v)))
+        assert migrate.run_migrations(db) == _LATEST
+        assert dumped == [(38, _LATEST)]
+
+
+def test_pg_a_server_that_refuses_md5_is_set_up(pg_cluster, pg_template_db):
+    """A server in FIPS mode refuses md5(); here the right to call it is taken away."""
+    import psycopg
+
+    with _fresh_owner_db(pg_cluster) as (db_name, db):
+        with psycopg.connect(host=pg_cluster.connect_host, port=pg_cluster.port, dbname=db_name, user="postgres",
+                             autocommit=True) as admin:
+            admin.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.md5(text), pg_catalog.md5(bytea) FROM PUBLIC")
+        assert migrate.run_migrations(db, pre_dump=False) == _LATEST

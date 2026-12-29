@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, Response
 from .. import alerts_api, audit_read, config, csv_io, inventory, pairing, storage, storage_api
 from ..bridge import registry
 from ..core.constants import BodyLimit
+from ..spool_reuse import known_reused
 from .context import AppContext, get_ctx
 from .middleware import (
     _AUDIT_EVENT_PREFIXES,
@@ -32,6 +33,12 @@ from .routes_core import _number
 log = logging.getLogger("spoolwarden.api")
 
 
+def _ent_auth(on) -> bool:
+    """Enterprise audit scope applies: the startup module set, or the database mode per request."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in on)
+
+
 async def pair(request: Request):
     code = (await _json(request)).get("code")
     try:
@@ -48,10 +55,10 @@ async def pair(request: Request):
 
 
 async def unpair(request: Request):
-    device = request.state.device
-    if device.startswith(("user:", "service:")):
-        # a signed-in user or a service account is no paired device: there is nothing to revoke, and no claim that it was
-        log.info("unpair caller=%s result=not-a-paired-device", device)
+    # Only native token authentication sets this ID. A provider's display identity is not a pairing.
+    device = getattr(request.state, "paired_device_id", None)
+    if not device:
+        log.info("unpair result=not-a-paired-device")
         return JSONResponse({"revoked": False, "error": "not_a_paired_device"}, status_code=409)
     revoked = await run_in_threadpool(pairing.revoke, device)
     log.info("unpair device_id=%s result=%s", device, "ok" if revoked else "already-gone")
@@ -146,6 +153,8 @@ async def spool_get(request: Request):
         spool = inventory_provider(ctx.sm).get_spool(request.path_params["id"])
         if labels._generation(None) != authority or getattr(spool, "authority", authority) != authority:
             return _err(409, "changed_since", "Inventory generation changed.")
+        if getattr(request, "query_params", {}).get("label") == "number" and known_reused(spool, strict=True):
+            return _err(404, "number_reused", labels.TEXT_NUMBER_REUSED.format(number=spool["id"]))
         return JSONResponse({"spool": spool, "view": inventory.spool_view(spool),
                              "label_ref": labels.reference(authority, "s", spool["id"], spool.get("registered"))})
     return await run_in_threadpool(read)
@@ -210,13 +219,13 @@ async def export_csv(request: Request):
     kw: dict = {"printer": printer, "sm": ctx.sm, "printers_mgr": ctx.printers}
     if days is not None:
         kw["days"] = days
-    if set_name == "activity" and "enterprise" in ctx.on:
+    if set_name == "activity" and _ent_auth(ctx.on):
         if not await run_in_threadpool(_can_read_audit, request):
             kw["exclude_prefixes"] = _AUDIT_EVENT_PREFIXES
     try:
         kw["audit"] = audit_read.decide(
             getattr(request.state, "user", None),
-            module_on="enterprise" in ctx.on,
+            module_on=_ent_auth(ctx.on),
             caller=await run_in_threadpool(_feed_caller, request),
         )
         data = await run_in_threadpool(functools.partial(csv_io.export_csv, set_name, **kw))
@@ -241,16 +250,28 @@ async def _import_csv(request: Request, kind: str):
     except UnicodeDecodeError:
         raise BadRequest("the CSV file must be UTF-8 text") from None
     dry_run = request.query_params.get("dry_run", "1").lower() not in ("0", "false", "no")
+    again = request.query_params.get("again", "").lower() in ("1", "true", "yes")
+    from_cli = kind == "spools" and request.query_params.get("client") == "cli"   # `import spools`, which handed it over
     try:
         if kind == "spools":
             res = await run_in_threadpool(
-                functools.partial(csv_io.import_spools, ctx.sm, raw_text, dry_run=dry_run, rules=ctx.rules())
+                functools.partial(csv_io.import_spools, ctx.sm, raw_text, dry_run=dry_run, rules=ctx.rules(),
+                                  import_id=request.query_params.get("import_id"), again=again,
+                                  hint="csv_again_cli" if from_cli else "csv_again_api")
             )
         else:
             res = await run_in_threadpool(
                 functools.partial(csv_io.import_locations, raw_text, dry_run=dry_run, sm=ctx.sm)
             )
-    except csv_io.CsvError as e:
+    except Exception as e:
+        if from_cli:    # the command prints what went wrong and what to do, so the Hub words both
+            from .. import history_cli
+            told = await run_in_threadpool(history_cli.import_refusal, raw_text, e, again)
+            if told is not None:
+                what, fix, doc = told
+                return _err(409, "import_failed", what, fix=fix, **doc)
+        if not isinstance(e, csv_io.CsvError):
+            raise
         return _err(e.status, e.code, str(e))
     return JSONResponse(res)
 

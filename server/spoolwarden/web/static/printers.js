@@ -186,7 +186,7 @@ export function printersTab() {
 export function alertsPanel(addToHome) {
   const ok = "serviceWorker" in navigator && "PushManager" in window;
   const line = h("p", { class: "alerts__state" }), testBox = h("p", { class: "result", role: "status" });
-  const said = (e) => Object.assign(e, { text: () => says(e) });
+  const said = (e) => { const words = says(e); return Object.assign(e, { text: () => words }); };   // worded once: says() reads e.text
   const setState = (word, text) => line.replaceChildren(SW.status(word, text ? { text } : {}));
   const b64 = (s) => {
     const pad = "=".repeat((4 - (s.length % 4)) % 4);
@@ -199,7 +199,16 @@ export function alertsPanel(addToHome) {
     const reg = await ownReg(), subscription = (await reg?.pushManager.getSubscription())?.toJSON();
     if (!subscription) return;
     const update = (body) => pj("push/preferences", { subscription, ...body });
-    const policy = await update({});
+    const mine = painted;
+    let policy;
+    try { policy = await update({}); } catch (e) {
+      // only the Hub's own "not known" turns the switch off; no answer or a failing Hub says nothing about it
+      if (e.data?.code !== "unknown_subscription") throw e;
+      if (mine !== painted) return;
+      slot.replaceChildren(makeToggle(false));
+      if (window.Notification?.permission !== "denied") setState("off", SW.t("settings_alerts_forgotten"));
+      return;
+    }
     policyBox.replaceChildren(SW_ALERTS.schedulePanel("alert_push_schedule", policy.schedule, (schedule) => update({ schedule })));
     for (const ref of policy.conditions) {
       const result = h("span", { role: "status" });
@@ -210,7 +219,9 @@ export function alertsPanel(addToHome) {
         } })), result));
     }
   }
+  let painted = 0;      // an answer about an earlier state of the switch changes nothing
   const paint = (on) => {
+    painted++;
     showPolicy(on).catch((e) => { policyBox.textContent = says(e); });
     if (!ok) setState("note", SW.t("settings_alerts_unsupported", { product: SW.t("app_name") }));
     else if (window.Notification && Notification.permission === "denied") setState("needs_look", SW.t("settings_alerts_blocked"));
@@ -221,22 +232,62 @@ export function alertsPanel(addToHome) {
     if ((await Notification.requestPermission()) !== "granted") { paint(false); throw said(new Error(SW.t("settings_alerts_blocked"))); }
     const reg = await navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE });
     await navigator.serviceWorker.ready;
-    const key = (await pj("push/key")).key;
-    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key) });
-    await pj("push/subscribe", { subscription: sub.toJSON(), lang: window.SW_LANG ? window.SW_LANG.code() : undefined });
+    const key = b64((await pj("push/key")).key);
+    const old = await reg.pushManager.getSubscription(), made = old?.options?.applicationServerKey;
+    // the browser refuses a second key while a subscription made with another one is still there
+    if (made && new Uint8Array(made).join() !== key.join()) {
+      await pj("push/unsubscribe", { subscription: old.toJSON() }).catch(() => {});
+      await old.unsubscribe();
+    }
+    const send = async () => {
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      await pj("push/subscribe", { subscription: sub.toJSON(), lang: window.SW_LANG ? window.SW_LANG.code() : undefined });
+    };
+    try { await send(); } catch (e) {
+      if (e.error !== "Subscription is unavailable.") throw e;
+      await (await reg.pushManager.getSubscription())?.unsubscribe();    // a new subscription has a new address
+      await send();
+    }
   }
   async function unsubscribe() {
     const reg = await ownReg(), sub = reg && (await reg.pushManager.getSubscription());
-    if (sub) { await pj("push/unsubscribe", { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    if (sub) { await pj("push/unsubscribe", { subscription: sub.toJSON() }); await sub.unsubscribe(); }
   }
   paint(false);
   if (!ok) return h("div", { class: "alerts" }, line, addToHome ? SW.btn(SW.t("nav_more_home_screen"), { run: addToHome, action: "home" }) : null);
   const makeToggle = (checked) => SW.toggle({ label: SW.t("settings_alerts_toggle"), checked, apply: async (on) => {
     try { if (on) await subscribe(); else await unsubscribe(); } catch (e) { paint(!on); throw said(e); }
+    mark(false);
     paint(on); return on ? SW.t("settings_alerts_on") : SW.t("status_off");
   } });
   const slot = h("div", {}, makeToggle(false));
-  ownReg().then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => { if (sub) { slot.replaceChildren(makeToggle(true)); paint(true); } }).catch(() => {});
+  // a subscription of an earlier key gets no alerts: the Hub and the browser drop it, and the page says to switch on again
+  const stale = async (sub) => {
+    const made = sub.options && sub.options.applicationServerKey;
+    if (!made) return false;
+    let key;
+    try { key = b64((await pj("push/key")).key); } catch { return false; }
+    const had = new Uint8Array(made);
+    return had.length !== key.length || had.some((x, i) => x !== key[i]);
+  };
+  // a dropped subscription leaves this mark, so the page says why it is off until the switch is used
+  const FORGOTTEN = "spoolwarden.push_forgotten";
+  const mark = (on) => { try { if (on) localStorage.setItem(FORGOTTEN, "1"); else localStorage.removeItem(FORGOTTEN); } catch (e) { /* not kept */ } };
+  const marked = () => { try { return !!localStorage.getItem(FORGOTTEN); } catch (e) { return false; } };
+  const sayForgotten = () => {      // painted 1: nobody has used the switch meanwhile
+    if (painted === 1 && window.Notification?.permission !== "denied") setState("off", SW.t("settings_alerts_forgotten"));
+  };
+  ownReg().then((reg) => reg && reg.pushManager.getSubscription()).then(async (sub) => {
+    if (!sub) { if (marked()) sayForgotten(); return; }
+    if (await stale(sub)) {
+      mark(true);
+      await pj("push/unsubscribe", { subscription: sub.toJSON() }).catch(() => {});
+      await sub.unsubscribe();
+      sayForgotten();
+      return;
+    }
+    slot.replaceChildren(makeToggle(true)); paint(true);
+  }).catch(() => {});
   const test = needsHub(SW.btn(SW.t("settings_alerts_test"), { action: "test", run: async () => {
     SW.busy(test, SW.t("common_working"));
     try { await pj("push/test", {}); SW.result(testBox, "ok", SW.t("settings_alerts_sent")); }

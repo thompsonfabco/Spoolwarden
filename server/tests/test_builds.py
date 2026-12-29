@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import random
+import shutil
 import time
 import zipfile
 from pathlib import Path
@@ -15,6 +17,7 @@ from spoolwarden import config, library, pairing, profiles
 from spoolwarden.profiles import inapp as inapp_mod
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.registry import Printer
+from spoolwarden.cli.common import _attempt_failed
 from spoolwarden.profiles import builds, errors, generate as G
 
 import test_generate as TG
@@ -113,6 +116,118 @@ def test_tree_hash_matches_pc_sync(tmp_path):
     assert builds.tree_hash(tmp_path / "nope") == mod.tree_hash(tmp_path / "nope")
 
 
+def test_pc_sync_hashes_only_the_names_the_hub_accepts(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def refused(name):
+        try:
+            builds._safe_rel(name)
+        except builds.BadZip:
+            return True
+        return False
+
+    bad = ["dir./a.json", "dir /a.json", "a\\b.json", "a:b.json", "C:/a.json", "x/q?.info", 'a".json', "a<.json",
+           "a>.json", "a|.json", "a*.json", "a\x01.json", "a\x7f.json", "\udcff.json", "\u00fc" * 126 + ".json",
+           "/".join(["d" * 200] * 3) + ".json"]
+    good = ["a.json", "base/b.info", "CON.json", "stem .json", "x/y/\u00fc.json", "a" * 250 + ".json",
+            "/".join(["d" * 100] * 5) + "/a.json"]
+    for name in good:
+        assert not mod.hub_refuses(name) and not refused(name), name
+    for name in bad:
+        assert mod.hub_refuses(name), name
+        if "\udcff" not in name:  # the Hub never gets a name that is not text
+            assert refused(name), name
+    if os.name == "nt":  # the folder part below needs a file system that keeps a trailing dot
+        return
+    root = tmp_path / "t"
+    for rel in ("a.json", "base/b.info", "dir./c.json", "q?.json"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"{}")
+    assert [rel for rel, _ in mod.preset_files(root)] == ["a.json", "base/b.info"]
+    assert mod.left_out(root) == ["dir./c.json", "q?.json"]
+    assert mod.tree_hash(root) == formula(root, ["a.json", "base/b.info"])
+    zpath = tmp_path / "up.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root):
+            zf.write(path, rel)
+    builds._extract(zpath, tmp_path / "hub")
+    assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
+
+
+def test_pc_sync_sends_one_of_two_names_the_hub_takes_for_the_same(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tmp_path / "t"
+    root.mkdir()
+    for name in ("Stra\u00dfe.json", "Strasse.json"):
+        (root / name).write_bytes(b"{}")
+    zpath = tmp_path / "up.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root):
+            zf.write(path, rel)
+    builds._extract(zpath, tmp_path / "hub")  # refuses the zip when both are in it
+    assert builds.tree_hash(tmp_path / "hub") == mod.tree_hash(root)
+
+
+def _pc_sync_as_the_hub(mod, root, tmp_path, generated=frozenset()):
+    """The names PC Sync sends from `root`, after the Hub took their zip and hashed it as PC Sync does."""
+    zpath = tmp_path / "up.zip"  # the upload as PC Sync names its entries
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for rel, path in mod.preset_files(root, generated=generated):
+            zf.write(path, rel)
+    hub = tmp_path / "hub"  # where the Hub puts it
+    shutil.rmtree(hub, ignore_errors=True)
+    builds._extract(zpath, hub, strict_json=False)
+    assert builds.tree_hash(hub) == mod.tree_hash(root, generated)
+    return [rel for rel, _ in mod.preset_files(root, generated=generated)]
+
+
+@pytest.mark.parametrize("json_name,info_name", [("A @bambu Lab", "A @Bambu Lab"), ("My pla", "My PLA")])
+@pytest.mark.parametrize("kit", [True, False])
+def test_pc_sync_sends_a_json_and_an_info_that_differ_only_in_case(tmp_path, json_name, info_name, kit):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tmp_path / "t"
+    root.mkdir()
+    (root / f"{json_name}.json").write_bytes(b"{}")
+    (root / f"{info_name}.info").write_bytes(b"x")
+    sent = _pc_sync_as_the_hub(mod, root, tmp_path, frozenset({info_name}) if kit else frozenset())
+    assert sorted(sent) == sorted([f"{json_name}.json", f"{info_name}.info"])
+
+
+def test_pc_sync_leaves_out_only_what_the_hub_would_not_take(tmp_path):
+    spec = importlib.util.spec_from_file_location("sw_sync_treehash", REPO / "pc-sync" / "sw_sync" / "treehash.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    atoms = ["\u00df", "\u1e9e", "ss", "SS", "\u0130", "i\u0307", "\u0131", "I", "i", "\u03a3", "\u03c3", "\u03c2",
+             "\u00e9", "e\u0301", "\u00c9", "a", "A"]  # letters the two sides could compare differently
+    rnd = random.Random(606)  # the same folders in every run
+    left_out = 0  # files left out over all folders: the folders must hold rivals
+    for tree in range(80):
+        root = tmp_path / f"t{tree}"
+        for _ in range(rnd.randint(8, 30)):
+            parts = ["".join(rnd.choice(atoms) for _ in range(rnd.randint(1, 2))) for _ in range(rnd.randint(1, 2))]
+            stem, kinds = "/".join(parts), rnd.choice([(".json",), (".info",), (".json", ".info")])
+            (root / stem).parent.mkdir(parents=True, exist_ok=True)
+            for suffix in kinds:
+                (root / (stem + suffix)).write_bytes(str(rnd.random()).encode())
+        stems = sorted({p.relative_to(root).with_suffix("").as_posix() for p in root.rglob("*") if p.is_file()})
+        generated = frozenset(rnd.sample(stems, len(stems) // 3))
+        sent = _pc_sync_as_the_hub(mod, root, tmp_path, generated)
+        for rel in mod.left_out(root, generated=generated):
+            with zipfile.ZipFile(tmp_path / "one.zip", "w") as zf:
+                for name in [*sent, rel]:
+                    zf.writestr(name, "{}")
+            with pytest.raises(builds.BadZip):
+                builds._extract(tmp_path / "one.zip", tmp_path / "no", strict_json=False)
+            left_out += 1
+    assert left_out > 20  # fewer on Windows, where names differing only in case are one file
+
+
 # ---------- uploads ----------
 
 def test_upload_live_stores_and_hashes(env):
@@ -206,6 +321,25 @@ def test_second_pc_refused(env):
     assert builds.owner() == "b"
 
 
+def test_an_owner_unpaired_during_its_upload_cannot_finish_it_or_record_an_install(env, monkeypatch):
+    pair("a")
+    builds.store_upload("live", io.BytesIO(zip_of({"base/x.json": "{}"})), device_id="a", user_id="1")
+    real = builds._receive
+
+    def unpair_while_receiving(src, path, cap):     # the owner is unpaired after its upload began
+        real(src, path, cap)
+        assert pairing.revoke("a")
+
+    monkeypatch.setattr(builds, "_receive", unpair_while_receiving)
+    with pytest.raises(builds.ProfileError) as e:
+        builds.store_upload("live", io.BytesIO(zip_of({"base/y.json": "{}"})), device_id="a", user_id="1")
+    assert e.value.status == 403 and e.value.code == "unpaired"
+    assert builds.owner() is None
+    with pytest.raises(builds.ProfileError) as e:
+        builds.record_installed("20990101-000000", "a")
+    assert e.value.code == "unpaired"
+
+
 # ---------- builds ----------
 
 def test_no_system_presets_fails_cleanly(env):
@@ -234,6 +368,15 @@ def test_good_build(env):
     # the saved lines carry the build's filament_id
     lid = statexml.read(profiles_dir() / "lines.json", keep_version=True)["lines"][0]["filament_id"]
     assert manifest["lines"]["sunlu--pla-plus-2-0"]["filament_id"] == lid
+
+
+def test_build_says_which_filament_gets_no_preset_for_want_of_a_maker(env):
+    env.filaments = env.filaments + [{**env.filaments[0], "id": 41, "vendor": None, "extra": {}}]
+    synced(env)
+    r = builds.run_build(env, now=TG.NOW)
+    assert r["ok"] is True
+    assert [x for x in r["problems"] if "no maker" in x] == [
+        "filament 41: no maker, so no Bambu Studio or Orca Slicer preset; give it a maker in the inventory"], r["problems"]
 
 
 def test_build_problems_include_store_problems(env):
@@ -600,6 +743,10 @@ def test_build_waits_for_live_after_an_install_then_runs_without_false_edits(env
     assert r["error"] == builds.WAIT_LIVE == "waiting for the PC's next sync"
     assert builds.current()["stamp"] == b2                                   # nothing new, nothing failed
     assert builds.status()["last_attempt"]["error"] == builds.WAIT_LIVE
+    # marked as a wait for the Hub page and the app; `error` keeps its words for the readers that know no `wait`
+    for view in (builds.status(), builds.state_view("a")):
+        assert view["last_attempt"]["wait"] == "presets_wait_next_sync" and view["last_attempt"]["error"] == builds.WAIT_LIVE
+    assert _attempt_failed(builds.status()) is None
     assert builds.state_view("a")["rebuild_requested"] is not None          # the request stays pending
     before = (profiles_dir() / "rebuild-request").read_bytes()
     # the PC's next sync uploads the post-install live folder: the request is renewed, the build runs
@@ -651,6 +798,89 @@ def test_status_says_the_pc_must_sync_while_waiting_on_live(env, capsys):
     assert cli.main(["presets", "status"]) == 0
     out = capsys.readouterr().out
     assert "Waiting for the PC's next sync" in out and "the Slicer Sync runs every 10 minutes" in out
+
+
+def _waiting_for_next_sync(sm_env) -> str:
+    """A build that waits for PC "a"'s next sync; the stamp installed there."""
+    synced(sm_env)
+    b = builds.run_build(sm_env, now=TG.NOW)["stamp"]
+    builds.store_upload("live", io.BytesIO(_live_zip_of(b)), device_id="a", user_id="1")
+    tick()
+    builds.record_installed(b, "a")
+    assert builds.run_build(sm_env, now=TG.NOW + 1)["error"] == builds.WAIT_LIVE
+    return b
+
+
+def _said(capsys) -> tuple[str, list]:
+    """`presets status` and the Overview's build row."""
+    from spoolwarden import cli, status
+    capsys.readouterr()
+    assert cli.main(["presets", "status"]) == 0
+    out = capsys.readouterr().out
+    return out, [r for r in status.profile_rows() if r.key == "slicer-presets.build"]
+
+
+def test_a_wait_with_the_pc_unpaired_asks_to_set_up_slicer_sync(env, capsys):
+    from spoolwarden import status
+    from spoolwarden.web import presets as web_presets
+    b = _waiting_for_next_sync(env)
+    assert pairing.revoke("a")
+    for view in (builds.status(), builds.state_view("a")):
+        assert (view["last_attempt"]["wait"], view["last_attempt"]["error"]) == ("presets_wait_pc_built", builds.NO_SYSTEM)
+    assert web_presets.status(env)["build_wait"] == "presets_wait_pc_built"
+    out, (row,) = _said(capsys)
+    assert "Set up Slicer Sync" in out and "next sync" not in out
+    assert row.state == status.INFO and "Set up Slicer Sync" in row.text and b in row.text
+    assert "No Bambu Studio presets" not in out + row.text      # there is a build in use
+
+
+def test_presets_build_with_no_pc_left_says_to_set_up_slicer_sync(env, capsys, monkeypatch):
+    from spoolwarden import cli
+    _waiting_for_next_sync(env)
+    assert pairing.revoke("a")
+    monkeypatch.setattr(builds, "run_build", lambda sm: {"ok": False, "error": builds.WAIT_LIVE, "waiting": True})
+    capsys.readouterr()
+    assert cli.main(["presets", "build"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Set up Slicer Sync" in out and "Fix: sudo spoolwarden pair --slicer-sync" in out
+    assert "next sync" not in out and "No Bambu Studio presets" not in out
+
+
+def test_a_wait_for_a_pc_silent_for_seven_days_names_it_and_since_when(env, capsys, monkeypatch):
+    from spoolwarden import status
+    from spoolwarden.web import presets as web_presets
+    b = _waiting_for_next_sync(env)
+    start = time.time()
+    monkeypatch.setattr(builds.time, "time", lambda: start + 6 * 86400)
+    assert builds.status()["last_attempt"]["wait"] == "presets_wait_next_sync"
+    assert _said(capsys)[1][0].state == status.OK
+    monkeypatch.setattr(builds.time, "time", lambda: start + 8 * 86400)
+    la = builds.status()["last_attempt"]
+    assert (la["wait"], la["wait_pc"], la["error"]) == ("presets_wait_stale", "pc", builds.WAIT_LIVE)
+    day = time.strftime("%Y-%m-%d", time.localtime(start))
+    words = f"Waiting for pc: it has not synced since {day}."
+    out, (row,) = _said(capsys)
+    assert words in out and "every 10 minutes" not in out
+    # the row that shared status, reports and alerts get keeps the PC's name back
+    assert row.state == status.INFO and f"Waiting for your PC: it has not synced since {day}." in row.text
+    assert "for pc:" not in row.text and b in row.text
+    (named,) = [r for r in status.profile_rows(names=True) if r.key == "slicer-presets.build"]
+    assert words in named.text and words in status.named_sync_wait().text
+    web = web_presets.status(env)
+    assert (web["build_wait"], web["build_wait_pc"], web["build_wait_since"]) == ("presets_wait_stale", "pc", la["wait_since"])
+    assert _attempt_failed(builds.status()) is None
+    # the PC asking the Hub again ends it, without a new upload
+    devs = [{**d, "last_seen": start + 8 * 86400} for d in pairing._devices_seen()]
+    pairing._write("devices.json", devs)
+    assert builds.status()["last_attempt"]["wait"] == "presets_wait_next_sync"
+    builds._set_state(last_attempt={"at": TG.NOW, "ok": False, "error": "disk full"})
+    assert "wait" not in builds.status()["last_attempt"] and _said(capsys)[1][0].state == status.FAIL
+
+
+def test_a_real_build_failure_is_not_marked_as_a_wait(env):
+    builds._set_state(last_attempt={"at": TG.NOW, "ok": False, "error": "disk full"})
+    assert "wait" not in builds.status()["last_attempt"]
+    assert _attempt_failed(builds.status()) == "disk full"
 
 
 def test_live_upload_without_a_waiting_build_requests_nothing(env):

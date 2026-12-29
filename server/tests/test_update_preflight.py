@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from spoolwarden import release, update_preflight as pre, work_admission as work
+from spoolwarden import elapsed, release, update_preflight as pre, work_admission as work
 
 
 @pytest.fixture
@@ -56,6 +56,7 @@ def test_either_native_writer_is_excluded_during_maintenance(state):
                 res = client.put("/api/v1/spool/3/use", json={"use_length": 1000})
                 assert res.status_code == 503
                 assert "maintenance" in res.json()["message"]
+                assert res.json()["code"] == "inventory_maintenance"
             assert client.put("/api/v1/spool/3/use", json={"use_length": 1000}).status_code == 200
 
 
@@ -107,6 +108,69 @@ def test_direct_source_refresh_rejects_merged_field_only_activity(state, monkeyp
         work.check_idle({pid: printer})
 
 
+class Clock:
+    """The Hub's date and time and the clock that no setting moves, for `work_admission`."""
+
+    def __init__(self, monkeypatch):
+        self.now, self.shift = 1000.0, 0.0      # seconds passed, and what the date and time were set forward (below 0: back)
+        monkeypatch.setattr(work, "time", SimpleNamespace(time=self.time, monotonic=lambda: self.now, sleep=self.sleep))
+        monkeypatch.setattr(elapsed, "seconds", lambda: self.now)
+        monkeypatch.setattr(work, "_SOURCE", {})
+
+    def time(self):
+        return self.now + self.shift
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.mark.parametrize("age,shift,fresh", [
+    (100, 0, True), (130, 0, False),
+    (130, -60, False),          # on the Hub's date and time alone the state would look 70 s old
+    (60, -50, True), (30, -100, True),
+    (5, 3600, False),           # set forward: nobody knows whether a command came after the state
+])
+def test_a_set_clock_never_makes_a_printer_state_look_younger(state, monkeypatch, age, shift, fresh):
+    printer, clock = SimpleNamespace(family="bambu", configured=True), Clock(monkeypatch)
+    work.observe("p", "bambu", "IDLE")
+    clock.now += age
+    clock.shift = shift
+    work.publish({"p": {**work.source("p"), "online": True}}, clock.time())
+    if fresh:
+        work.check_idle({"p": printer})
+    else:
+        with pytest.raises(work.WorkBusy):
+            work.check_idle({"p": printer})
+
+
+def test_a_state_from_before_the_clock_was_set_back_does_not_confirm_a_later_request(state, monkeypatch):
+    printer, clock = SimpleNamespace(family="bambu", configured=True), Clock(monkeypatch)
+    work.observe("p", "bambu", "IDLE")
+    clock.now, clock.shift = clock.now + 10, -600.0
+    asked = []
+
+    def watcher(seconds):       # what the Hub's watcher does while the request waits; the printer answers when it is asked
+        clock.now += seconds
+        if work.request_time() > work.source("p")["observed"]:
+            asked.append(clock.now)
+            work.observe("p", "bambu", "IDLE")
+        work.publish({"p": {**work.source("p"), "online": True}}, clock.time())
+    work.time.sleep = watcher
+    work.refresh({"p": printer})
+    assert len(asked) == 1
+    work.check_idle({"p": printer})
+
+
+def test_the_receipt_that_gives_way_is_the_oldest_whatever_the_clock_says(monkeypatch):
+    clock = Clock(monkeypatch)
+    for i in range(256):
+        clock.now += 1
+        clock.shift = -5000.0 if i > 100 else 0.0
+        work.observe(f"p{i}", "bambu", "IDLE")
+    work.observe("new", "bambu", "IDLE")
+    assert work.source("p0") == {} and work.source("p101") and set(work.source("new")) == {"family", "observed", "state"}
+
+
 def test_native_rollback_guard_does_not_require_any_telemetry(state):
     from spoolwarden.inventory_backends import NATIVE_URL
     cfg = {"inventory_backend": "native", "spoolman_url": NATIVE_URL}
@@ -122,3 +186,16 @@ def test_migrated_moonraker_rollback_floor_only_applies_to_configured_listener(s
     assert "Moonraker compatibility listener" in pre.site(migrated, older=True, target="0.7.6")
     assert pre.site(native, older=True, target="0.7.6") is None
     assert pre.site(migrated, older=True, target="0.7.7") is None
+
+
+def test_going_back_keeps_sensor_observations_from_0_8_2_on(state):
+    from spoolwarden import telemetry
+    from spoolwarden.telemetry_history import TelemetryHistory
+
+    registry = telemetry.build_registry((telemetry.MetricSpec("environment.humidity", "%", 0, 100),))
+    TelemetryHistory(registry).record_observation("environment.humidity", "station:s1", 50, {"quality": "valid"},
+                                                  epoch="0" * 36, sequence=1)
+    for target in ("0.8.2", "0.8.3"):
+        assert pre.site({}, older=True, target=target) is None
+    for target in ("0.8.1", "0.7.7", None):
+        assert "sensor observations" in pre.site({}, older=True, target=target)

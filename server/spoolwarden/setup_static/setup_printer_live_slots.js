@@ -30,7 +30,8 @@ export function createSlotActions(c) {
     } catch (e) {
       if (e.locked) throw e;
       const raw = e.data && e.data.error && e.data.error !== "bad origin" ? e.data.error : "";
-      if (e.status === 409) SW.toast(raw && !/^[a-z0-9_]+$/.test(raw) ? hubText(raw) : t("live_undo_refused"), "warn");
+      if (SW.isUnconfirmed(e)) SW.toast(SW.unconfirmedText(e), "warn");    // it may be undone: never "could not"
+      else if (e.status === 409) SW.toast(raw && !/^[a-z0-9_]+$/.test(raw) ? hubText(raw) : t("live_undo_refused"), "warn");
       else SW.toast(t("live_undo_failed", { reason: hubText(e.message) }), "bad");
     }
   });
@@ -122,6 +123,9 @@ export function createSlotActions(c) {
       run: () => { if (!chosen) { SW.result(note, "warn", t("live_pick_none")); return false; } return chosen; } });
     return picked || null;
   }
+  // what a load would set: the preset (or that there is none) and the nozzle size it is chosen for
+  const presetLines = (plan) => [plan.preset && plan.preset.name ? t("printer_load_preset", { name: plan.preset.name }) : t("printer_load_no_preset"),
+    plan.nozzle_assumed ? t("printer_load_nozzle_assumed", { mm: plan.nozzle_mm ?? 0.4 }) : plan.nozzle_mm ? t("printer_load_nozzle", { mm: plan.nozzle_mm }) : null];
   const slotLoad = (sl, button) => runSlot(sl, async (line) => {
     const sp = await pickSpool(sl, button);
     if (!sp) return;
@@ -130,7 +134,7 @@ export function createSlotActions(c) {
     if (line) SW.result(line, null);
     const moved = (plan.moved_back || []).filter((m) => m.id !== sp.id).map((m) => (m.location ? t("spool_load_plan_goes_back", { id: m.id ?? "?", slot: sl.label, location: m.location }) : t("spool_load_plan_goes_back_noplace", { id: m.id ?? "?", slot: sl.label })));
     const done = await SW.ask({ kind: "confirm", title: t("spool_load_title", { slot: sl.label }), opener: button, confirm: t("common_load"),
-      text: t("live_plan", { name: spoolName(sp), slot: sl.label }), body: [plan.preset && plan.preset.name ? t("printer_load_preset", { name: plan.preset.name }) : null, ...moved.map((m) => plE("p", "", m)), ...(plan.problems || []).map((x) => plE("p", "", x))],
+      text: t("live_plan", { name: spoolName(sp), slot: sl.label }), body: [...presetLines(plan).filter(Boolean).map((ln) => plE("p", "", ln)), ...moved.map((m) => plE("p", "", m)), ...(plan.problems || []).map((x) => plE("p", "", x))],
       run: () => slotPost(sl, "load", { spool_id: sp.id, dry_run: false }) });
     if (!done) return;
     slotToast(done.pending ? t("live_load_waiting", { slot: sl.label }) : t(done.confirmed ? "live_load_done" : "live_load_sent", { name: spoolName(sp), slot: sl.label }), done);
@@ -194,10 +198,10 @@ export function createSlotActions(c) {
         const mk = (what, key_, run, cls) => { const b = SW.btn(t(key_), { action: what, cls, name: t(`live_${what}_slot`, { slot: sl.label }), run: () => run(b) }); b.dataset.key = `${what}:${sl.label}`; return b; };
         const load = mk("load", "common_load", (b) => slotLoad(sl, b)), unload = sp ? mk("unload", "common_unload", (b) => slotUnload(sl, b)) : null, clear = mk("clear", "live_clear", (b) => slotClear(sl, b));
         if (!up()) for (const b of [load, unload, clear]) if (b) SW.disable(b, t("slot_load_disabled"));
-        const what = waiting && !sp && !sl.type ? null : sl.present === false ? plE("span", "muted", t("common_empty")) : [sp ? spoolName(sp) : sl.type || t("printer_slot_unknown"), " ", plE("span", "mono muted", hex)];
+        const what = waiting && !sp && !sl.type ? null : sl.present === false ? plE("span", "muted", t("common_empty")) : [sp ? spoolName(sp) : sl.type || t(sl.present == null && !hex ? "slot_unknown" : "printer_slot_unknown"), " ", plE("span", "mono muted", hex)];
         return hx("li", { class: "slot-strip__row plive__slot", data: { state: waiting ? "waiting" : sl.active ? "active" : null, slot: sl.label } },
           plE("span", "slot-strip__label mono", sl.label), SW.swatch(hex, { empty: sl.present === false && !waiting }),
-          plE("span", "slot-strip__name plive__what", what, waiting ? plE("span", "plive__waiting", t("slot_waiting"), waiting.spool_id != null ? [" ", plE("span", "mono", "#" + waiting.spool_id)] : "") : null),
+          plE("span", "slot-strip__name plive__what", what, sl.sensor_empty ? plE("span", "muted", " · " + t("slot_sensor_empty")) : null, waiting ? plE("span", "plive__waiting", t("slot_waiting"), waiting.spool_id != null ? [" ", plE("span", "mono", "#" + waiting.spool_id)] : "") : null),
           plE("span", "slot-strip__level", grams != null ? plE("span", "mono", t("printer_slot_left", { left: grams })) : null),
           plE("span", "slot-strip__use", sl.active ? t("slot_in_use") : ""), plE("span", "actions plive__actions", load, unload, clear), lineOf(sl.label));
       })));
@@ -229,7 +233,7 @@ export function createSlotActions(c) {
         return;
       }
       const moved = (p_.moved_back || []).filter((m) => m.id !== chosen.id).map((m) => (m.location ? t("spool_load_plan_goes_back", { id: m.id ?? "?", slot: target, location: m.location }) : t("spool_load_plan_goes_back_noplace", { id: m.id ?? "?", slot: target })));
-      planBox.replaceChildren(...[t("live_plan", { name: spoolName(chosen), slot: target }), p_.preset && p_.preset.name ? t("printer_load_preset", { name: p_.preset.name }) : null, ...moved, ...(p_.problems || [])].filter(Boolean).map((ln) => plE("p", "", ln)));
+      planBox.replaceChildren(...[t("live_plan", { name: spoolName(chosen), slot: target }), ...presetLines(p_), ...moved, ...(p_.problems || [])].filter(Boolean).map((ln) => plE("p", "", ln)));
     };
     const selectTarget = async (target, clearError = true) => {
       selectedSlot = target; plan = null;
@@ -254,8 +258,8 @@ export function createSlotActions(c) {
       const slots = allSlots(), rows_ = [];
       if (canAuto()) rows_.push(hx("button", { class: "btn plive__pick", type: "button", "aria-pressed": "false", data: { slot: "auto" }, on: { click: () => selectTarget("auto", true) } }, plE("span", "", t("live_auto_option")), " ", plE("span", "muted", t("live_auto_hint"))));
       for (const sl of slots) {
-        const sp = sl.spool, what = sp ? spoolName(sp) : sl.pending ? t("slot_waiting") : sl.present === false ? t("common_empty") : (sl.type || t("printer_slot_unknown"));
-        rows_.push(hx("button", { class: "btn plive__pick", type: "button", "aria-pressed": "false", data: { slot: sl.label }, on: { click: () => selectTarget(sl.label, true) } }, plE("span", "mono", sl.label), " ", what, sl.active ? " · " + t("slot_in_use") : null));
+        const sp = sl.spool, what = sp ? spoolName(sp) : sl.pending ? t("slot_waiting") : sl.present === false ? t("common_empty") : (sl.type || t(sl.present == null && !plhexOf(sl) ? "slot_unknown" : "printer_slot_unknown"));
+        rows_.push(hx("button", { class: "btn plive__pick", type: "button", "aria-pressed": "false", data: { slot: sl.label }, on: { click: () => selectTarget(sl.label, true) } }, plE("span", "mono", sl.label), " ", what, sl.sensor_empty ? " · " + t("slot_sensor_empty") : null, sl.active ? " · " + t("slot_in_use") : null));
       }
       slotList.replaceChildren(...rows_);
       if (!canAuto() && !slots.length) { SW.result(errLine, "bad", t("spool_load_no_slots")); return null; }
@@ -287,10 +291,26 @@ export function createSlotActions(c) {
     const moved = res.moved.map((m) => (m.location ? t("spool_load_plan_goes_back", { id: m.id ?? "?", slot: label, location: m.location }) : t("spool_load_plan_goes_back_noplace", { id: m.id ?? "?", slot: label })));
     slotToast(text, res.done); slotSay(label, "ok", [text, ...moved, ...(res.done.problems || [])]); refresh();
   });
+  // "in no total" after the note: the Hub says that the printer reported this print more than once, or may have.
   function usageNote(e) {
+    const said = usageSaid(e);
+    return e.why === "print_repeated" && e.error && e.error !== "deduction_uncertain" ? [said, t("printer_usage_note_not_counted")].filter(Boolean).join(" · ") : said;
+  }
+  // A Klipper job the Hub has no amount for: Moonraker takes usage off by itself, and may not have (its own restart).
+  function amountUnknown(e) {
+    return String(e.id).startsWith("k-") && e.grams == null && e.spool_id != null && !e.error && !e.observe && !e.undone;
+  }
+  function usageSaid(e) {
     if (e.undone) return t("printer_usage_note_undone");
+    if (e.error === "settlement_interrupted") return t("printer_usage_note_interrupted");
+    if (e.error === "settlement_failed") return t("printer_usage_note_failed");
+    if (e.error === "settlement_unsaved") return t("printer_usage_note_unsaved");
+    if (e.error === "deduction_uncertain" && e.why === "other_spool") return t("printer_usage_note_other_spool");
+    if (e.error === "deduction_uncertain" && e.why === "print_repeated") return t("printer_usage_note_print_repeated");
+    if (e.error === "deduction_uncertain") return t(e.attempt == null ? "printer_usage_note_waiting" : "printer_usage_note_uncertain");
     if (e.observe) return t("printer_usage_note_logged");
-    if (e.spool_id == null) return t("printer_usage_note_no_spool");
+    if (amountUnknown(e)) return t("printer_usage_note_amount_unknown", { id: e.spool_id });
+    if (e.spool_id == null && !e.error) return t("printer_usage_note_no_spool");
     if (e.error) { const k = "printer_usage_reason_" + e.error; return t("printer_usage_note_not_taken", { reason: SW.t(k) !== k ? t(k) : String(e.error).replace(/_/g, " ") }); }
     return "";
   }
@@ -299,10 +319,29 @@ export function createSlotActions(c) {
     if (said) SW.result(line, "ok", said);
     const counted = !e.undone && !e.observe && e.spool_id != null && !e.error && !String(e.id).startsWith("k-");
     const b = counted ? SW.btn(t("common_undo"), { action: "undo", name: t("printer_used_undo_name", { grams: e.grams ?? "?", job: e.job || t("printer_used_job_default") }), run: () => undo(e, b) }) : null;
-    const from = e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolName(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
+    const gone = /_changed$/.test(e.error || ""), from = gone || amountUnknown(e) ? "" : e.spool ? t("printer_used_from_spool", { id: e.spool.id, name: spoolName(e.spool) }) : e.spool === null && e.spool_id != null ? t("printer_used_spool_gone") : "";
     return hx("li", { class: "plive__used", data: { state: e.undone ? "undone" : null, entry: e.id } },
-      plE("span", "plive__grams mono", t("common_grams", { grams: e.grams ?? "?" })), plE("span", "plive__what", [e.job || t("printer_used_job_default"), e.slot].filter(Boolean).join(" · ")),
-      plE("span", "plive__when mono muted", plstamp(e.at)), plE("span", "plive__from muted", [from, usageNote(e)].filter(Boolean).join(" · ")), b, line);
+      plE("span", "plive__grams mono", amountUnknown(e) ? "–" : t("common_grams", { grams: e.grams ?? "?" })), plE("span", "plive__what", [e.job || t("printer_used_job_default"), e.slot].filter(Boolean).join(" · ")),
+      plE("span", "plive__when mono muted", plstamp(e.at)), plE("span", "plive__from muted", [from, usageNote(e)].filter(Boolean).join(" · ")), b,
+      e.attempt == null || e.undone ? null : hx("div", { class: "plive__settle" }, settleButton(e, true), settleButton(e, false)), line);
+  }
+  // "Taken off" / "Not taken off": the owner's word on a deduction the Hub cannot judge.
+  function settleButton(e, taken) {
+    const word = t(taken ? "printer_usage_settle_taken" : "printer_usage_settle_not_taken");
+    const b = SW.btn(word, { action: taken ? "settle-taken" : "settle-not-taken", run: () => settle(e, taken, b),
+      name: t("printer_usage_settle_name", { answer: word, grams: e.grams ?? "?", job: e.job || t("printer_used_job_default") }) });
+    return b;
+  }
+  async function settle(e, taken, button) {
+    await unlocked(async () => {
+      const words = { grams: e.grams ?? "?", id: e.spool_id ?? "?", job: e.job || "?", slot: e.slot || "?", time: plstamp(e.at) };
+      const r = await SW.ask({ kind: "confirm", title: t("printer_usage_settle_title"), opener: button, cancel: t("common_cancel"),
+        confirm: t(taken ? "printer_usage_settle_taken_confirm" : "printer_usage_settle_not_taken_confirm"),
+        text: t(taken ? "printer_usage_settle_taken_body" : "printer_usage_settle_not_taken_body", words),
+        run: () => call(`usage/${enc(e.id)}/settle`, { code: theCode(), taken_off: taken, attempt: e.attempt }) });
+      if (r && r.entry && !r.entry.error) S.undone.set(e.id, t(taken ? "printer_usage_settled_taken" : "printer_usage_settled_now", words));
+      loadUsage();                      // also after a refusal: another page may have answered
+    });
   }
   async function undo(e, button) {
     await unlocked(async () => {
@@ -316,7 +355,7 @@ export function createSlotActions(c) {
   async function loadUsage() {
     try {
       const r = await call(path("usage?days=7"));
-      S.usage = [...(r.entries || [])].sort((a, b) => String(b.at || "").localeCompare(String(a.at || ""))).slice(0, 20);
+      S.usage = [...(r.entries || [])].sort((a, b) => (b.attempt != null) - (a.attempt != null) || String(b.at || "").localeCompare(String(a.at || ""))).slice(0, 20);
     } catch (e) { SW.result(usageMsg, "bad", e.message); return; }
     SW.result(usageMsg, null);
     usageBox.replaceChildren(S.usage.length ? hx("ul", { class: "plive__usage" }, S.usage.map(usageRow)) : plE("p", "muted", t("printer_usage_empty")));

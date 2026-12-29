@@ -11,6 +11,7 @@ The web process never talks to a printer. Everything goes to the kit server's ow
     POST printers/{id}/command          {action: pause|resume|stop|light_on|light_off[, confirm]}; stop needs
                                         confirm: true
     GET  printers/{id}/usage            filament usage log;  POST printers/{id}/usage/{entry}/undo
+    POST printers/{id}/usage/{entry}/settle   {taken_off, attempt}: the owner's word on an uncertain deduction
     POST printers/{id}/map              re-map the printer's slots;  GET printers/{id}/map  its progress
     POST printers/{id}/report           the printer report: an XML file with no owner data, to share
     GET  printers/{id}/manual-map       Map by loading filament: the session's state (the kit's, shared with the
@@ -60,7 +61,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .. import demo
-from .errors import Problem
+from .errors import Problem, UnknownSubscription
 from .slots import LABEL, SlotError
 
 log = logging.getLogger(__name__)
@@ -87,7 +88,7 @@ MANAGE_FIELDS = ("id", "name", "model", "model_name", "family", "ip", "host", "c
 EDIT_KEYS = ("name", "address", "port", "access_code", "api_key", "unpin")
 ADD_KEYS = ("family", "serial", "access_code", "name", "host", "port", "address", "api_key")
 PUBLIC_CHANGES_OFF = ("Printer changes from the public address are off. Open this page on the home network, or turn "
-                      "on \"Allow printer changes from the public address\" on the Hub page (Settings, General).")
+                      "on \"Allow changes from the public address\" on the Hub page (Settings, Security).")
 TAGGED_FIELDS = ("id", "vendor", "name", "location", "remaining_g")
 # The kit's refusals in the Android app's words (PrinterHelp.message); a not_found keeps the kit's own text, which
 # names what is missing (printer, slot or spool).
@@ -126,7 +127,8 @@ class PrintersApp:
         if push_on:
             from . import push   # the only import of push.py: with web.push off none of it runs
             self.push = push
-            self.push_store = push.Store(push.state_dir() / "push.xml", legacy=push.state_dir() / "push.json")
+            self.push_store = push.Subscriptions(  # push.xml, or the Hub's in ENTERPRISE_PG
+                push.Store(push.state_dir() / "push.xml", legacy=push.state_dir() / "push.json"), lambda: self.kit)
             self.sender = push.webpush_sender(intake.origin)
             self.watcher = push.Feed(self.kit, self.push_store, self.sender, intake.base + "/")   # the Hub's alert events
             self.watcher.start()
@@ -148,6 +150,7 @@ class PrintersApp:
             ("/{id}/command", g(self.command), ["POST"]),
             ("/{id}/usage", g(self.usage), ["GET"]),
             ("/{id}/usage/{entry}/undo", g(self.undo), ["POST"]),
+            ("/{id}/usage/{entry}/settle", g(self.settle), ["POST"]),
             ("/{id}/map", g(self.map_start), ["POST"]),
             ("/{id}/map", g(self.map_get), ["GET"]),
             ("/{id}/report", g(self.map_report), ["POST"]),
@@ -184,10 +187,12 @@ class PrintersApp:
             try:
                 return await fn(request)
             except SlotError as e:
-                if kit_refusal:
+                if kit_refusal or e.is_datastore_refusal:
                     return self.intake._kit_refusal(e)
                 st = e.http
-                body = {"error": REFUSALS.get(e.code or "", str(e))}
+                from ..profiles import builds
+                why = e.code == "no_preset" and builds.SLOT_NEEDS_STUDIO in str(e)     # the Hub's own reason
+                body = {"error": str(e) if why else REFUSALS.get(e.code or "", str(e))}
                 if e.code:
                     body["code"] = e.code
                 if e.field:
@@ -252,15 +257,23 @@ class PrintersApp:
         return await self._kit_call(self.kit.post, f"/api/printers/{serial}/command", {"action": action})
 
     async def undo(self, request: Request):
+        return await self._entry_post(request, lambda entry: self.kit.post(f"/api/usage/{entry}/undo", {}))
+
+    async def settle(self, request: Request):
+        body = await self._body(request)
+        answer = {k: body.get(k) for k in ("taken_off", "attempt")}
+        return await self._entry_post(request, lambda entry: self.kit.post(f"/api/usage/{entry}/settle", answer))
+
+    async def _entry_post(self, request: Request, send):
         serial, entry = self._serial(request), request.path_params["entry"]
         if not ENTRY.fullmatch(entry):
             raise Problem("no such usage entry")
 
-        def run():   # only this printer's own entries (the kit's undo route takes any id)
+        def run():   # only this printer's own entries (the kit's routes take any id)
             mine = self.kit.get(f"/api/printers/{serial}/usage?days=366").get("entries") or []
             if not any(isinstance(e, dict) and e.get("id") == entry for e in mine):
                 raise Problem("that usage entry is not this printer's")
-            return self.kit.post(f"/api/usage/{entry}/undo", {})
+            return send(entry)
         return await self._kit_call(run)
 
     @staticmethod
@@ -488,9 +501,26 @@ class PrintersApp:
             msg = "retry: 30000\ndata: " + _dump({"error": BUSY}) + "\n\n"
             return Response(msg, media_type="text/event-stream", headers=heads)
 
+        holds = self._sign_in_holds(request)
+
         async def alive():
-            return not await request.is_disconnected()
+            return not await request.is_disconnected() and await holds()
         return StreamingResponse(self.events(serial, alive), media_type="text/event-stream", headers=heads)
+
+    def _sign_in_holds(self, request: Request):
+        """What an open stream awaits between its parts: False once the sign-in that opened it has ended. Asked at most
+        every camera.STILL_SECONDS; always True where no sign-in is asked for."""
+        from ..bridge import camera
+
+        asked = time.monotonic()
+
+        async def holds() -> bool:
+            nonlocal asked
+            if getattr(getattr(request, "state", None), "user", None) is None or time.monotonic() - asked < camera.STILL_SECONDS:
+                return True
+            asked = time.monotonic()
+            return await camera._still_holds(lambda: self.intake._session_user(request) is not None)
+        return holds
 
     # ---------- camera ----------
     async def mjpeg(self, request: Request):
@@ -509,10 +539,12 @@ class PrintersApp:
             self.cameras -= 1
             up.close()      # the kit hub counts the viewer out when this connection ends
 
+        holds = self._sign_in_holds(request)
+
         async def body():
             while True:
                 chunk = await anyio.to_thread.run_sync(read, 65536)
-                if not chunk:
+                if not chunk or not await holds():
                     break
                 yield chunk
         return _Relay(body(), release, media_type="multipart/x-mixed-replace; boundary=frame",
@@ -542,6 +574,15 @@ class PrintersApp:
             return JSONResponse({"error": demo.NOT_IN_DEMO, "code": demo.NOT_IN_DEMO_CODE}, 409)
         return None
 
+    @staticmethod
+    def _person(request: Request) -> str | None:
+        """The signed-in person's own session token, which the Hub verifies to reach only their subscriptions
+        (ENTERPRISE_PG); None on a page without sign-in."""
+        if getattr(request.state, "user", None) is None:
+            return None
+        from ..enterprise.sessions import session_token
+        return session_token(request.cookies) or None
+
     def _sendable(self) -> None:
         if not self.push.available():
             raise Problem(self.push.NOT_INSTALLED)
@@ -561,7 +602,13 @@ class PrintersApp:
         except ValueError as e:
             raise Problem(str(e)) from None
         info["lang"] = b.get("lang")             # the phone's language, for the words of its alerts
-        await anyio.to_thread.run_sync(self.push_store.add, info)
+        person = self._person(request)
+        try:
+            await anyio.to_thread.run_sync(lambda: self.push_store.add(info, person=person))
+        except SlotError:
+            raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
+        except ValueError as e:
+            raise Problem(str(e)) from None
         return {"ok": True}
 
     async def push_preferences(self, request: Request):
@@ -571,16 +618,25 @@ class PrintersApp:
         try:
             info = self.push.check_subscription(body.get("subscription"))
             updates = {k: body[k] for k in ("schedule", "action", "fingerprint") if k in body}
-            return await anyio.to_thread.run_sync(self.push_store.preferences, info, updates)
+            person = self._person(request)
+            return await anyio.to_thread.run_sync(lambda: self.push_store.preferences(info, updates, person=person))
+        except SlotError:
+            raise                               # the Hub's answer (ENTERPRISE_PG), shown by `guard` as it is
+        except UnknownSubscription as e:        # the same `code` as the Hub's, so the page can tell it apart
+            raise SlotError(str(e), code=e.code, http=400) from None
         except ValueError as e:
             raise Problem(str(e)) from None
 
     async def push_unsubscribe(self, request: Request):
         if (stop := self._in_demo()) is not None:
             return stop
-        ep = (await self._body(request)).get("endpoint")
-        if isinstance(ep, str):
-            await anyio.to_thread.run_sync(self.push_store.remove, ep)
+        b = await self._body(request)
+        try:
+            info = self.push.check_subscription(b.get("subscription"))
+        except ValueError:
+            return {"ok": True}                 # an old cached page sends the endpoint alone: nothing is removed
+        person = self._person(request)
+        await anyio.to_thread.run_sync(lambda: self.push_store.unsubscribe(info, person=person))
         return {"ok": True}
 
     async def push_test(self, request: Request):
@@ -590,13 +646,18 @@ class PrintersApp:
         now = time.monotonic()
         if now - self.last_test < self.push.TEST_EVERY:
             raise Problem(f"wait {self.push.TEST_EVERY:.0f} s between test alerts")
-        if not await anyio.to_thread.run_sync(self.push_store.subs):
+        person = self._person(request)
+        own = await anyio.to_thread.run_sync(lambda: self.push_store.subs(person=person))
+        if not own:
             return JSONResponse({"error": "No phone is subscribed to alerts yet; turn notifications on first.",
                                  "code": "no_subscriptions"}, 409)
         self.last_test = now
+        # ENTERPRISE_PG: only the asking person's phones; push.xml has no owners, so every phone as before
+        mine = ({ep: s["info"]["keys"] for ep, s in own.items()}
+                if self.push_store.which() is self.push_store.hub else None)
         r = await anyio.to_thread.run_sync(lambda: self.push.send_all(
             self.push_store, "Printers test", "Notifications are working.", "test", sender=self.sender,
-            url=self.intake.base + "/", budget=self.push.TEST_BUDGET))
+            url=self.intake.base + "/", budget=self.push.TEST_BUDGET, recipients=mine))
         if r["removed"] and not r["sent"] and not r["failed"]:
             raise Problem(f"the test alert was not delivered: {r['removed']} subscription(s) no longer exist and were "
                           "removed; turn notifications on again in this browser.")

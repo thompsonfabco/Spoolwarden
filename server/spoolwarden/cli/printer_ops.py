@@ -4,9 +4,10 @@ from __future__ import annotations
 import asyncio
 import re
 import urllib.parse
+from functools import partial
 from types import SimpleNamespace
 
-from .. import address_texts, hostaddr, klipper_cli, output
+from .. import address_texts, datastore_mode, hostaddr, klipper_cli, output
 from ..bridge import registry
 from ..core.constants import Timeouts
 from . import common, context, printer_map
@@ -98,6 +99,8 @@ def _found_printers(klipper: bool) -> tuple[str, int] | None:
         with output.wait(_addr_say("cli_printer_add_looking")):
             hub.page._manager("klipper")
             r = asyncio.run(hub.route("/printers/scan")(SimpleNamespace(path_params={}, headers={}, client=None), {}))
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001
         r = {"found": []}
     printers = registry.load()
@@ -299,16 +302,22 @@ def cmd_printer_forget(arg: str, yes: bool = False) -> int:
 
 
 def cmd_printer_rename(arg: str, name: str) -> int:
+    from ..setup_console import printers_tab
+
     row = _printer_named(arg)
     if row is None:
         return output.USAGE
     hub = context._hub()
-    _, rc = hub.call(hub.route("/printers/{serial}/rename"), row["serial"], {"name": name})
+    result, rc = hub.call(partial(printers_tab.rename_printer, hub.page), row["serial"], {"name": name})
     if rc is not None:
         return rc
-    new = registry.display_name(_entry(row))
-    output.emit({"ok": True, "serial": row["serial"], "name": new})
-    output.result(f"Renamed {row['name']} to {new}.")
+    output.emit({"ok": True, "serial": row["serial"], "name": result.current})
+    if not result.changed:
+        output.result("Unchanged.")
+    elif result.previous == result.current:
+        output.result(f"Rename completed for {result.current}.")
+    else:
+        output.result(f"Renamed {result.previous} to {result.current}.")
     return 0
 
 

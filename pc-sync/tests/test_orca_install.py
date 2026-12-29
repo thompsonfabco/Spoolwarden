@@ -278,7 +278,7 @@ def test_failed_orca_backup_keeps_every_bambu_backup(tmp_path, monkeypatch):
     real = installer.shutil.copytree
 
     def fail_for_orca(src, dst, *a, **kw):
-        if Path(src) == e.orca.user_filament:
+        if Path(str(src).removeprefix("\\\\?\\")) == e.orca.user_filament:  # copytree gets the long-path form
             raise OSError(28, "No space left on device")
         return real(src, dst, *a, **kw)
 

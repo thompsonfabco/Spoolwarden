@@ -117,7 +117,8 @@ def test_f052_on_a_host_with_systemd_creds_every_unit_loads_the_key_as_an_encryp
     assert apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     units = _dropins(kit)
     # every unit that reads or writes enterprise secrets (backup unit dumps PG as sw_backup and needs no master key)
-    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service"}
+    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
+                          "filament-kit-build.service"}
     for unit, text in units.items():
         assert text is not None, unit
         assert (f"LoadCredentialEncrypted=enterprise_master_key:{secrets_store.credential_path()}\n" in text
@@ -193,8 +194,10 @@ def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, mo
 def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
+        "spoolwarden-archive-expire.service": "removes old conversion archives (root): reads no secret",
         "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
-        "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
+        "spoolwarden-datastore-check.service": "the database mode check (root): reads the record and probes "
+                                                "read-only; no master key needed",
         "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",
         "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
                                        "decrypted by root itself with systemd-creds, as the root command line",
@@ -544,7 +547,7 @@ PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
                    "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
-                   "get_providers"}
+                   "get_providers", "datastore_mode", "datastore_status", "moved_store", "status"}
 _VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
 BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
@@ -571,29 +574,51 @@ ATTRIBUTES = {
     "apply": {"_unit_files"},
     "backup_crypt": {"WRONG_MESSAGE", "WrongPasswordOrDamaged", "encrypt_stream"},
     # backup_io: the wrapper; each is a descriptor-anchored call, a stream helper or a re-exported class or constant
-    "bio": {"BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
-            "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
+    "bio": {"hold",     # locks the upload copy in use (backup_io.hold)
+            "BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
+            "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZIP_STORED", "ZipInfo", "ask_hidden", "chmod_folder", "make_native_folder", "remove_made_folder",
             # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
             # could not keep an active break-glass
-            "read_dir_files", "carry_dir_files", "break_glass_dropped",
+            "read_dir_files", "carry_dir_files", "break_glass_dropped", "audit_restore_guard", "_RestoreSlot",
+            # the restore's own apply is let through the hold that guard sets
+            "lend_restore_hold",
             # Fixed Hub locks, archive member mapping, restored epoch rotation, and isolated dump sidecar check.
             "inventory_snapshot", "telemetry_snapshot", "inventory_epoch_member", "rotate_restored_inventory",
             "enterprise_archive_status", "disarm_restored_webhooks", "disarm_webhook_copy",
             "production_artifact_snapshot", "verify_isolated_production_blobs",
             "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file",
-            "enterprise_dump", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element",
+            "enterprise_dump", "enterprise_dump_holds_inventory", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element", "enterprise_seal_dump", "free_bytes",
             "enterprise_restore", "enterprise_restore_next_step", "enterprise_restore_unfinished", "env", "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on",
             "folder_owner_mode", "fstat", "id_name", "indent", "is_dir", "is_encrypted", "is_file", "is_root",
             "list_dir_files", "list_regular", "listdir_fd", "lstat", "make_dirs", "member", "names", "open_read",
             "open_read_at", "open_scratch_read", "open_tar", "open_trunc", "open_zip", "parse_statexml", "parse_xml",
             "perms_lookup", "pin_copy", "plain_chmod_chown", "plain_open_file", "plain_put_spoolman_db", "plain_walk",
-            "put_spoolman_db", "read_bytes", "read_named_file", "read_nofollow", "remove_legacy_enterprise_sessions",
-            "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir",
-            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "take_note", "tar_writer", "temp_file",
+            "put_spoolman_db", "read_bytes", "read_named_file", "read_nofollow", "refusal_naming_backup", "remove_legacy_enterprise_sessions",
+            "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir", "owned_scratch_dir", "remove_dead_scratch", "note_reserved", "remove_dead_dumps",
+            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "sync_file", "WrittenFile", "file_replaced_text", "sync_handle", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
-            "xattrs_fd", "zip_writer"},
-    "config": {"GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "load", "paths"},
+            "xattrs_fd", "zip_writer",
+             "CopyFailed", "copy_for_root",
+             # a restore when it is really needed: the mount table, the nightly file's first bytes and the copy of
+             # damaged present data, each reading and writing by descriptor or a fixed system file
+             "as_is_place", "copy_as_is", "finish_as_is", "mounted_folders", "starts_gzip",
+             "refuse_linked_data"},
+    # SPLIT_MARKER is a file name, used by backup/policy.py to sort the marker file; it opens nothing
+    "config": {"FROM_FOLDER", "GET_COMMAND", "PRINT_ADMISSION_ANCHOR", "PRINT_MANAGEMENT_MARKER", "SPLIT_MARKER", "START_COPY", "load",
+               "load_bootstrap", "paths",
+               # the settings' save lock, held over the swap of their folder; it opens the lock file and nothing else
+               "editing"},
     "conninfo": {"database_xml_path"},
+    # the store guard reads the mode record and checks for a seal; it opens no store and writes nothing
+    "datastore_mode": {"guard_store", "DatastoreRefused", "REASONS",
+                       # D517: these read the mode record (and, for database_authoritative, the settings files)
+                       # or look for a seal; they open no store and write nothing. So does in_database below.
+                       "ENTERPRISE_PG", "database_authoritative", "is_sealed", "read_mode", "windows",
+                       "SEAL_SUFFIX",       # a string: tells a seal from the files a sealed folder holds
+                       # reads the mode record, looks for database.xml and reads the settings; writes nothing
+                       "enterprise_auth_forced"},
+    # reads the mode record and the move's run file for the words of a refusal; opens no store and writes nothing
+    "datastore_status": {"refusal_fields"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},
@@ -603,18 +628,21 @@ ATTRIBUTES = {
     "json": {"loads"},
     "logging": {"getLogger"},
     "modules": {"MODULES", "enabled", "_not_a_remote_url"},
+    "moved_store": {"in_database"},     # answers where a class of records lives; opens no file
     "nofollow": {"lstat_at", "open_node", "skipped"},
     "output": {"CANCELLED"},
     "pwd": {"getpwnam"},
     "re": {"compile", "escape", "fullmatch", "sub"},
-    "release": {"ReleaseError", "parse_version"},
+    "release": {"ReleaseError", "parse_version", "unpublished"},
     "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
-                "supported"},
+                "supported",
+                "LockWaitExpired"},     # an exception class: a save lock held too long rolls the swap back
     "secrets": {"token_hex"},
     "sessions": {"clear_seals", "revoke_all_sessions"},
     "siem": {"audit_state", "notice_restore"},
     "socket": {"gethostname"},
     "stat": {"S_IMODE", "S_ISDIR", "S_ISREG"},
+    "status": {"as_found"},    # sets one environment variable for the status it runs; no file
     "sys": {"argv", "exit", "stderr"},
     "time": {"localtime", "strftime", "time"},
 }
@@ -633,8 +661,9 @@ def _real(alias: str):
     from spoolwarden.enterprise import sessions, siem
     from spoolwarden.enterprise.store import admin_ops, conninfo
     from spoolwarden.plugins.print_management import admission_anchor
+    from spoolwarden import status
     inner = {"admin_ops": admin_ops, "admission_anchor": admission_anchor, "apply": apply, "conninfo": conninfo,
-             "json": json, "sessions": sessions, "siem": siem, "socket": socket}
+             "json": json, "sessions": sessions, "siem": siem, "socket": socket, "status": status}
     if not WINDOWS:
         import grp
         import pwd
@@ -653,6 +682,24 @@ def _fs_methods() -> set[str]:
                         "chown", "link", "truncate", "unpack_archive", "copytree", "rmtree", "mkdtemp", "mkstemp"}
 
 
+def _bound_names(tree: ast.AST) -> list[str]:
+    """Each name `tree` binds, once for each binding: assignments, definitions, parameters, captures and imports."""
+    names: list[str] = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            names.append(n.id)
+        elif isinstance(n, ast.arg):
+            names.append(n.arg)
+        elif isinstance(n, ast.alias):
+            names.append(n.asname or n.name.split(".")[0])
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs,
+                            ast.MatchStar)) and n.name:
+            names.append(n.name)
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            names.append(n.rest)
+    return names
+
+
 def _violations(source: str) -> list[str]:
     import inspect
     tree = ast.parse(source)
@@ -668,6 +715,12 @@ def _violations(source: str) -> list[str]:
                             if a.name not in ("NAME", "DAILY", "HOST_FILES_GLOB", "JOB_UPLOAD")}
             else:
                 aliases |= {a.asname or a.name for a in node.names}
+    bound = _bound_names(tree)      # every name the file gives a meaning, once for each time
+    own_logging = bound.count("logging") != sum(a.name == "logging" and not a.asname       # not the logging module
+                                                for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names)
+    loggers = set() if own_logging else {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)  # module loggers
+               and ast.unparse(n.value.func) == "logging.getLogger"
+               for t in n.targets if isinstance(t, ast.Name) and bound.count(t.id) == 1}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
             m = node.value.id
@@ -702,6 +755,7 @@ def _violations(source: str) -> list[str]:
                     name = a.asname or a.name
                     if node.level == 2 and (mod, a.name, name) in {
                         ("inventory_database", "verify_snapshot", "verify_snapshot"),  # checks an open connection
+                        ("inventory_database", "SIDECARS", "SIDECARS"),      # the names SQLite adds beside a database
                         ("inventory_backends", "NATIVE_UNIT", "NATIVE_UNIT"),          # fixed unit name
                         ("rule_journal", "FILE", "RULE_JOURNAL"),                      # fixed state file name
                         ("hub_ready", "COMMAND", "HUB_READY"),                         # an argv the restore's runner runs
@@ -724,7 +778,8 @@ def _violations(source: str) -> list[str]:
             base = root.id if isinstance(root, ast.Name) else ""
             if base in RESTRICTED and isinstance(node.value, ast.Name) and node.attr not in RESTRICTED[base]:
                 bad.append(f"{line}: {base}.{node.attr}")
-            if node.attr in fs and base not in WRAPPERS:
+            logs = node.attr == "info" and isinstance(node.value, ast.Name) and base in loggers  # not 3.14's Path.info
+            if node.attr in fs and base not in WRAPPERS and not logs:
                 bad.append(f"{line}: .{node.attr} on {ast.unparse(node.value)}")
             if node.attr in ("__dict__", "__builtins__", "__globals__", "__import__"):
                 bad.append(f"{line}: .{node.attr}")
@@ -736,6 +791,25 @@ def _violations(source: str) -> list[str]:
 
 BACKUP_DIR = ROOT / "server" / "spoolwarden" / "backup"
 BACKUP_SRC = BACKUP_DIR / "archive.py"
+
+
+@pytest.mark.parametrize("other", [
+    "",
+    "log = Path('x')",
+    "def f(log):\n    pass",
+    "f = lambda log: 1",
+    "match 1:\n    case log:\n        pass",
+    "match {}:\n    case {**log}:\n        pass",
+    "from pathlib import Path as log",
+    "class logging:\n    pass",
+    "def f(logging):\n    pass",
+], ids=["a logger", "assigned", "parameter", "lambda", "capture", "rest", "alias", "own logging", "logging shadowed"])
+def test_p1_a_loggers_info_is_allowed_only_on_a_name_with_no_other_meaning(monkeypatch, other):
+    methods = _fs_methods() | {"info"}      # Path.info is new in 3.14: judged the same way on every interpreter
+    monkeypatch.setitem(globals(), "_fs_methods", lambda: methods)
+    source = f"import logging\nlog = logging.getLogger('x')\n{other}\nlog.info('a')\n"
+    reported = [line for line in _violations(source) if ".info on" in line]
+    assert bool(reported) == bool(other), reported
 
 
 def test_p1_backup_py_reaches_files_only_through_its_wrappers():

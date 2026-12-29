@@ -185,7 +185,7 @@ release):
 | `--hub <name or IP>` | For `--mode weigh-station`: the address of the computer the Hub runs on. |
 | `--modules a,b` | A custom set of Features, for example `--modules server,printers`. What they need is added. |
 | `--set key=value` | A setting a Feature in `--modules` needs, for example `--set web.public_url=https://my-server.local/filament`. |
-| `--version 0.3.0` | `get.sh` only: that release instead of the newest. |
+| `--version 0.3.0` | `get.sh` only: that release instead of the newest. A Hub that keeps its data in PostgreSQL refuses a release older than its database allows, also when that release's `install.sh` is started by hand; the `install.sh` inside releases published before this check cannot know it. |
 
 Giving `--mode`, `--modules`, `--set` or `--hub` also skips the Guided Setup question.
 
@@ -201,25 +201,37 @@ The installer finishes with a status list, a QR code to download the app (Androi
 
 ```
 ==> Status
-OK   service filament-kit active
-OK   Spoolwarden API answering at https://127.0.0.1:443/api/info
-OK   inventory service answering (v1.0)
-OK   certificate present, fingerprint 7616...2eb8
---   display name: my-server
---   paired devices: 0
+Spoolwarden 0.9.0 · my-server · server
+
+Getting started: 0 of 9 done
+  ◆ next          Name this Hub
+                  sudo spoolwarden config
+  ○ not yet       Check storage locations
 ...
---   PC sync: not set up (see README: Pair your PC)
+
+Hub
+  ● OK            service filament-kit active
+  ● OK            Spoolwarden API answering at https://127.0.0.1:443/api/info
+  ● OK            inventory service answering (v0.27.0)
+  ● OK            certificate present, fingerprint 2466 c8e5 ...
+  ◆ note          display name: my-server
+Devices
+  ◆ note          paired devices: 0
+Slicer presets
+  ◆ note          Slicer Sync: not set up (see README: Pair your PC)
+
+7 OK · 6 notes
 
 ==> Android app: scan this code with the phone's camera to download it
 (a large QR code)
-It downloads filament-kit.apk from this server (https://192.0.2.10/app.apk); the browser warns about the
+It downloads spoolwarden.apk from this server (https://192.0.2.10/app.apk); the browser warns about the
 kit's own certificate: continue, then open the file to install the app.
 Press Enter when the app is installed and you're ready to pair (or s to skip)
 
 ==> Pair a phone: open the Spoolwarden app and scan this code
 (a large QR code)
 
-Certificate fingerprint (the phone asks for two groups of it):
+Certificate fingerprint, all on the phone ("It matches" / "It does not match"):
   7616 34e9 ...
 Pairing code: 123456
 Expires at 10:07:30 (in 9 min)
@@ -232,8 +244,8 @@ Open https://my-server.local/setup  (setup code: 1234-5678)
 The addresses show no port because this Hub is on 443; a Hub on 8710 shows `:8710` in them. With Guided Setup the end is
 shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`, and no QR codes.
 
-- **No line should start with `FAIL`.** Lines starting with `--` are information. On a new install,
-  `library not downloaded`, `no build yet` and `PC sync: not set up` are expected.
+- **No row should read `▲ needs a look`.** Rows marked `◆ note` are information. On a new install,
+  `Filament Catalog not downloaded`, `no build yet` and `Slicer Sync: not set up` are expected.
 - The **first QR code** downloads the app to the phone (it only appears when this Hub has the app). Scan
   it with the phone's camera. The installer then waits. Press **Enter** when the app is installed to see the
   **pairing QR code and pairing code**: scan that one **inside the app**, not with the camera. Or type **s** to skip
@@ -242,7 +254,7 @@ shorter: `Done.`, then `Open https://my-server.local/  (setup code: 1234-5678)`,
   nothing waits; pair later with `sudo spoolwarden pair`.
 - Typing a secret (the Access Code, the Anthropic key, the web passphrase) shows a `*` for each character.
 - **The Hub page and the web app**, where your spool list lives, open in any web browser at home at the address on the
-  `Done` line. Port 7912 is not a web page: it is the Klipper and Spoolman-compatible API port.
+  `Done` line. Port 7912 is the Klipper and Spoolman-compatible API port: a browser that opens it gets one short page with the way to the Hub.
 
 You can run the installer again at any time. It never deletes your spools or settings.
 
@@ -267,13 +279,13 @@ Weigh Station, Tag Reader tokens, and switching Features on or off.
    chose to trust that computer after the code worked (the user guide's Hub page section says how, and how to revoke).
 
 **Who can reach it.** Only devices on your home network: IPv4 addresses that start with 192.168 or 10 by default
-(addresses that start with 172.16 need `web.lan` in the settings), and the Hub itself. Open it by the Hub's own name or address, or by a local name your own DNS gives it (one word, or one ending in .local, .lan, .home.arpa, or the network's own domain that the Hub's DNS settings name). Any other name is refused unless you add it in Settings (Security: Names for this page), since a public name pointing here is how DNS rebinding would reach the page. It is not
+(addresses that start with 172.16 need to be added to the [home network ranges](user-guide.md#the-home-network-ranges-weblan) on the Hub page), and the Hub itself. Open it by the Hub's own name or address, or by a local name your own DNS gives it (one word, or one ending in .local, .lan, .home.arpa, or the network's own domain that the Hub's DNS settings name). Any other name is refused unless you add it in Settings (Security: Names for this page), since a public name pointing here is how DNS rebinding would reach the page. It is not
 available from the internet, even when you turned on remote access.
 
 **Security settings.** The ranges and names above, the web passphrase and trusted computers are set in Settings >
 Security on the Hub page. What each one does and what off means: [Security settings](security-settings.md).
 
-**A wrong code.** Five wrong codes from one device in 10 minutes lock that device out for a while. If wrong codes
+**A wrong code.** Five wrong codes from one device in 10 minutes (**Settings > Security** changes the number) lock that device out for a while. If wrong codes
 come in from many devices (30 in 10 minutes), everyone waits: 10 minutes, doubling each time up to 24 hours. Make
 a new code, which also clears the lock: `sudo spoolwarden setup-code --new`. The old code stops working; computers
 you trusted stay trusted (the command says so and how many), unless you add `--revoke-trusted`.
@@ -303,7 +315,7 @@ The Hub page contains **Overview**, **Features**, **Printers**, **Devices**, **S
 - **Overview.** The installed version and Setup, with a note and a link to **Updates** when a newer release exists. Under
   it are the same checks as `sudo spoolwarden status`, each marked **OK**, **needs a look** or **note**, with a
   `Fix:` line for the ones that need a look and a **Make the fields** button where the inventory is missing fields the
-  Hub needs. **Still to do** lists what is missing: a setup code, printers, a paired phone, the Anthropic key (when the Label Reader's Cloud engine is on), the web passphrase (when Web access is on), each with a link to its tab. Addresses and
+  Hub needs. While the **Getting started** list shows there, it names the steps left; **Still to do** lists what is missing: a setup code, printers, a paired phone, the Anthropic key (when the Label Reader's Cloud engine is on), the web passphrase (when Web access is on), each with a link to its tab. Addresses and
   serial numbers are hidden. Type the setup code to see them, and the Weigh Station's
   pairing when the Weigh Station is on this computer (without the code it says "not checked").
 - **Devices.** From v0.5.0, with Web access on, it also shows the address of the web app (`<address>/intake`),
@@ -406,7 +418,8 @@ Every command is in the [user guide](user-guide.md#everyday-commands).
 <a id="running-the-server-in-wsl"></a>
 ## Running the Hub in WSL
 
-Ubuntu inside **WSL** on a Windows PC works, with one catch: WSL's default network mode (**NAT**) hides the Linux
+The Hub runs on Ubuntu; there is no Hub for Windows. The Hub in Ubuntu inside Windows (**WSL**) is possible but
+not supported: it is good for trying out. Phones and printers reach it only with extra network settings, because WSL's default network mode (**NAT**) hides the Linux
 side behind the PC. Printers' announcements don't reach it, so none are found, and your phone and Slicer Sync
 can't connect to it either. Two networking options:
 
@@ -429,6 +442,8 @@ Either way, the PC must stay on and awake for the Hub to answer.
 
 ## Common problems
 
+- **The Hub does not start after an Ubuntu upgrade** (for example 24.04 to 26.04): run the installer once more,
+  **without options**: `curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh` (or `sudo ./install.sh` in the unpacked folder). It keeps your Features and data. Do not repeat `--mode`, `--modules`, `--set` or `--restore` from the first install. Make a backup before the upgrade.
 - **`Ubuntu 24.04 or newer is required`**: the computer runs another system or an older Ubuntu. Upgrade it, or
   use another computer.
 - **`curl: (22) The requested URL returned error: 404`** from the one command: check that the address was copied
@@ -467,7 +482,10 @@ sudo spoolwarden uninstall
 
 This runs the uninstaller of the release copy Spoolwarden kept in `/opt/filament-kit/releases/`. It removes the
 programs and keeps your spools, settings and backups, so a later install picks up where you left off.
-`sudo spoolwarden uninstall --purge` deletes those too; it asks you to type `purge` first. If there is no kept
+`sudo spoolwarden uninstall --purge` deletes those too; it asks you to type `purge` first. A Hub on PostgreSQL, or
+one whose database record cannot be read, or one with an activated conversion left in its cluster, refuses this until you name a proof:
+`sudo spoolwarden uninstall --purge --backup FILE`, with `--backup-password-file FILE` for an encrypted backup, see
+[Proof before a purge](enterprise.md#proof-before-a-purge), which also says what to do where no new proof can be made. If there is no kept
 copy, it says where to download the release file; unpack it (`tar xzf spoolwarden-<version>.tar.gz`) and run
 `sudo ./uninstall.sh` (or with `--purge`) in its folder instead. If you turned on remote
 access, nginx and certbot stay installed; remove them with `apt` if nothing else uses them.

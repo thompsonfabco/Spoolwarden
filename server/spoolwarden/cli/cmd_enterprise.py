@@ -5,15 +5,18 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import time
 
-from .. import config, demo, modules, output
+from .. import backup, backup_crypt, backup_io as bio, config, datastore_mode, datastore_status, demo, enterprise_removal, hostlayout, modules, output, safe_fs
 from . import context, enterprise_ops
 from .common import _err_line
 from .enterprise_ops import (
-    _BREAK_GLASS_CLEAR_HINT,
     _enterprise_audit,
     _enterprise_create_admin,
-    _enterprise_db_reachable,
     _enterprise_db_unavailable,
     _enterprise_devices,
     _enterprise_egress,
@@ -29,59 +32,37 @@ from .registry import ArgSpec, CommandSpec, add_yes_arg
 
 
 def _disable_login(args) -> int:
-    from ..enterprise.store import break_glass
+    from ..enterprise import db_cli
 
-    if not _enterprise_module_on():
+    if not db_cli.recovery_applies():
         return _enterprise_off_refusal("disable")
-    stop = context._confirm("Disable login requirement for the Hub?", "disabling enterprise login", yes=getattr(args, "yes", False))
-    if stop is not None:
-        return stop
-    uid = str(getattr(os, "getuid", lambda: "")())
-    who = os.environ.get("SUDO_USER") or uid or "root"
-    break_glass.set_login_off(reason="disable_login", actor=who)
-    db_reachable = _enterprise_db_reachable()
-    if not db_reachable:
-        output.note("Enterprise database is unreachable; break-glass file written to pause login enforcement.")
-    _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login", "db_reachable": "true" if db_reachable else "false"})
-    output.emit({"multiuser_login": False, "break_glass": True, "db_reachable": db_reachable})
-    output.result("Enterprise login requirement disabled (break-glass)." if db_reachable else "Enterprise login enforcement paused via break-glass (database unreachable).")
-    output.out(_BREAK_GLASS_CLEAR_HINT)
-    return 0
+    return db_cli.refuse_login_override(_err_line)
 
 
 def _emergency_unlock(args, sessions, users) -> int:
-    from ..enterprise.store import break_glass
+    from ..enterprise import db_cli
     from ..enterprise.store.errors import StoreUnavailable
 
-    if not _enterprise_module_on():
+    if not db_cli.recovery_applies():
         return _enterprise_off_refusal("unlock")
-    stop = context._confirm("Unlock all lockouts, revoke active sessions, and disable login requirement?", "emergency unlock", yes=getattr(args, "yes", False))
+    stop = context._confirm("Clear all lockouts and revoke active sessions? Sign-in stays unchanged.",
+                            "emergency unlock", yes=getattr(args, "yes", False))
     if stop is not None:
         return stop
-    uid = str(getattr(os, "getuid", lambda: "")())
-    who = os.environ.get("SUDO_USER") or uid or "root"
-    break_glass.set_login_off(reason="emergency_unlock", actor=who)
-    db_reachable = True
     try:
-        if hasattr(sessions, "revoke_all_sessions"):
-            sessions.revoke_all_sessions()
-        else:
-            for sess in sessions.list_sessions():
-                sessions.revoke_session(sess["id"])
+        sessions.revoke_all_sessions()
         sessions.clear_seals()
-        if hasattr(users, "clear_user_fails"):
-            users.clear_user_fails()
-        if hasattr(sessions, "clear_rate_limits"):
-            sessions.clear_rate_limits()
-    except StoreUnavailable:
-        db_reachable = False
-        output.note("Enterprise database is unreachable; break-glass file written. Sessions and lockout counters were not cleared in the database.")
-    _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock", "db_reachable": "true" if db_reachable else "false"})
-    if db_reachable:
-        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
-    output.emit({"unlocked": True, "break_glass": True, "db_reachable": db_reachable})
-    output.result("Emergency unlock complete." if db_reachable else "Emergency unlock complete (break-glass active; database unreachable).")
-    output.out(_BREAK_GLASS_CLEAR_HINT)
+        users.clear_user_fails()
+        sessions.clear_rate_limits()
+    except StoreUnavailable as exc:
+        _enterprise_audit("enterprise.break_glass", {"action": "emergency_unlock", "db_reachable": "false"})
+        return _enterprise_db_unavailable(exc)
+    _enterprise_audit("enterprise.break_glass", {"action": "emergency_unlock", "db_reachable": "true"})
+    _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
+    hint = "To reset a local password, run sudo spoolwarden enterprise reset-password <username>"
+    output.emit({"unlocked": True, "break_glass": False, "db_reachable": True, "message": hint})
+    output.result("Sessions revoked and lockouts cleared. Sign-in is unchanged.")
+    output.out(hint)
     return 0
 
 
@@ -153,6 +134,23 @@ def _mfa_enrol_code(args, users) -> int:
     return 0
 
 
+def _restart_web_for_its_key() -> bool:
+    """The web unit reads its key when it starts, so a new master key reaches it with a restart. True when that
+    restart had not finished within the wait."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or not shutil.which("systemctl"):
+        return False
+    try:
+        subprocess.run(["systemctl", "try-restart", "filament-kit-web.service"], check=True,
+                       timeout=hostlayout.UNIT_START_TIMEOUT_S)
+    except subprocess.TimeoutExpired:       # systemd goes on with it
+        output.error(hostlayout.still_starting(hostlayout.WEB_UNIT))
+        return True
+    except (OSError, subprocess.SubprocessError):
+        if os.path.exists(f"{hostlayout.SYSTEMD_DIR}/{hostlayout.WEB_UNIT}"):     # else: no web feature, no unit
+            _err_line("Restart filament-kit-web.service so that it gets its new key.")
+    return False
+
+
 def _rotate_master_key(args, users) -> int:
     from ..enterprise import secrets_store
     from ..enterprise.store import get as get_store
@@ -162,15 +160,25 @@ def _rotate_master_key(args, users) -> int:
         return stop
     committed = False
     try:
-        with get_store("helper").write.helper() as tx:
-            count = users.rotate_secrets_master_key(tx=tx)
-            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
-        committed = True
-    finally:
-        secrets_store.finish_key_rotation(committed=committed)
+        if secrets_store.key_unusable():
+            secrets_store.check_may_make_key()      # names the way on
+        # a rotation that was cut off is ended first, on its own: inside the next transaction it would wait for it
+        secrets_store.finish_key_rotation(committed=False)
+        secrets_store.check_may_make_key()
+        try:
+            with get_store("helper").write.helper() as tx:
+                count = users.rotate_secrets_master_key(tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+            committed = True
+        finally:
+            secrets_store.finish_key_rotation(committed=committed)
+    except secrets_store.SecretsError as e:
+        _err_line(f"{e}; the key was not rotated. See: sudo spoolwarden status")
+        return output.FAILED
+    late = _restart_web_for_its_key()
     output.emit({"rotated": True, "secrets_count": count})
     output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
-    return 0
+    return output.FAILED if late else 0
 
 
 def _clear_allowlist(args, policy) -> int:
@@ -201,9 +209,15 @@ def _ldap_sync(args, policy) -> int:
     from ..enterprise import scheduler
 
     if getattr(args, "scheduled", False):
-        if "enterprise" not in modules.enabled(config.load()):
+        try:
+            if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
+                return 0
+            checked = scheduler._sync_ldap_users(policy.load_policy())
+        except Exception as exc:    # noqa: BLE001 - only an older schema is taken up: an update is between its steps
+            if not _schema_behind(exc):
+                raise
+            output.result("LDAP sync: not run, the database is waiting for the update to finish.")
             return 0
-        checked = scheduler._sync_ldap_users(policy.load_policy())
         output.emit({"checked": checked})
         return 0
     if not _enterprise_module_on():
@@ -227,6 +241,16 @@ def _ldap_sync(args, policy) -> int:
     return 0
 
 
+def _schema_behind(exc: BaseException) -> bool:
+    """Whether `exc`, or what it was raised from, says the database's schema is older than this program needs."""
+    while exc is not None:
+        actual, required = getattr(exc, "actual", None), getattr(exc, "required", None)    # the two schema versions
+        if actual is not None and required is not None and actual < required:
+            return True
+        exc = exc.__cause__
+    return False
+
+
 def _ldap_claim(args, users) -> int:
     from ..enterprise.store import admin_ops
 
@@ -246,17 +270,16 @@ def _ldap_claim(args, users) -> int:
 
 
 def _setup_code_fallback(args, policy) -> int:
-    if not _enterprise_module_on():
-        return _enterprise_module_off_refusal()
-    on = args.state == "on"
-    if on:
-        stop = context._confirm("Let the setup code stand in for an administrator login under multi-user login?", "turning the setup code fallback on", yes=getattr(args, "yes", False))
-        if stop is not None:
-            return stop
-    policy.set_setup_code_fallback_break_glass(on)
-    _enterprise_audit("enterprise.setup_code_fallback", {"state": "on" if on else "off"})
-    output.emit({"setup_code_fallback": on})
-    output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
+    from ..enterprise import db_cli
+
+    if args.state == "on":
+        if not db_cli.recovery_applies():
+            return _enterprise_module_off_refusal()
+        return db_cli.refuse_login_override(_err_line)
+    policy.set_setup_code_fallback_break_glass(False)
+    _enterprise_audit("enterprise.setup_code_fallback", {"state": "off"})
+    output.emit({"setup_code_fallback": False})
+    output.result("Setup code fallback off.")
     return 0
 
 
@@ -389,6 +412,439 @@ def _cmd_passkey(args, action: str) -> int:
             raise
 
 
+def _remove_journal_path() -> Path:
+    """Path of the durable removal journal beside the datastore-mode record."""
+    return datastore_mode.record_path().parent / _REMOVE_JOURNAL_NAME
+
+
+def _write_remove_journal(data: dict[str, str]) -> Path:
+    """Atomically persist the Enterprise removal journal."""
+    return enterprise_removal.write(_remove_journal_path(), data)
+
+
+def _clear_remove_journal() -> None:
+    """Remove the completed removal journal; one that stays is said."""
+    journal = _remove_journal_path()
+    why = enterprise_removal.clear(journal)
+    if why:
+        _err_line(f"Note: {enterprise_removal.stays(journal, why)}.")
+
+
+def _stop_and_disable_enterprise_units(run=None) -> list[str]:
+    """Stop and disable the Enterprise timer units; returns any errors encountered."""
+    runner = run or (lambda cmd: subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False))
+    errors: list[str] = []
+    ent_mod = modules.MODULES.get("enterprise")
+    units = ent_mod.units if ent_mod is not None else ()
+    for unit in units:
+        if not shutil.which("systemctl") and run is None:
+            continue
+        res = runner(["systemctl", "disable", "--now", unit])
+        if res.returncode not in (0, 5):
+            errors.append(f"{unit}: {(res.stderr or res.stdout or '').strip() or f'exit {res.returncode}'}")
+    return errors
+
+
+def _verify_encrypted_db_backup(backup_path: Path, password: str) -> str:
+    """Decrypt and verify an encrypted backup archive, requiring an Enterprise database dump.
+
+    Returns the SHA-256 hex digest of the encrypted backup file.
+    """
+    if not backup_path.name.endswith(".enc"):
+        raise backup.BackupError("the backup for Enterprise removal must be encrypted (.zip.enc)")
+    with bio.scratch_dir(backup_path.parent, ".ent-remove-verify-") as scratch:
+        plain = scratch / "plain.zip"
+        try:
+            bio.decrypt_file(backup_path, plain, password)
+        except backup_crypt.WrongPasswordOrDamaged as exc:
+            raise backup.BackupError(f"backup decryption verification failed ({exc})") from None
+        manifest = backup.verify(plain, with_host_files=True)
+        if manifest.enterprise_db is None:
+            raise backup.BackupError("the verified backup does not include the Enterprise database dump")
+    return bio.sha256_file(backup_path)
+
+
+def _removed_copy_path(backups_dir: Path, removal_id: str) -> Path:
+    """The name in `backups_dir` for the moved `database.xml`."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    return backups_dir / f"{_REMOVE_BACKUP_NAME_PREFIX}{stamp}-{removal_id}.xml"
+
+
+def _move_database_xml(src: Path, dest: Path, expected_sha256: str) -> Path:
+    """Copy `database.xml` safely to `dest`, verify its digest, then remove `src`."""
+    data = bio.read_bytes(src, _REMOVE_MAX_CONFIG_BYTES + 1)
+    if len(data) > _REMOVE_MAX_CONFIG_BYTES:
+        raise OSError("database.xml exceeds maximum expected size")
+    import hashlib
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise OSError("database.xml changed before it could be moved")
+    bio.write_file(dest, data, 0o600, owner_root=True)
+    if bio.sha256_file(dest) != expected_sha256:
+        bio.unlink(dest)
+        raise OSError("copied database.xml digest did not match the original")
+    src.unlink()
+    if hasattr(safe_fs, "fsync_dir"):
+        try:
+            safe_fs.fsync_dir(src.parent)
+        except OSError:
+            pass
+    return dest
+
+
+def _remove_enterprise_refusal(code: str, message: str) -> int:
+    output.emit({"ok": False, "error": code, "message": message})
+    _err_line(message)
+    return 1
+
+
+def _remove_enterprise_check_eligible() -> tuple[datastore_mode.ModeState, Path, bytes] | int:
+    """Validate that this Hub is an eligible saved-off LEGACY_SPLIT installation."""
+    datastore_mode.forget_cache()
+    state = datastore_mode.read_mode()
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        return _remove_enterprise_refusal("enterprise_pg_bound", _REMOVE_REVERSE_EXPORT_REF)
+    if state.mode == datastore_mode.HOME:
+        return _remove_enterprise_refusal(
+            "not_split",
+            "Enterprise is not installed as a split Hub (mode is HOME); nothing was changed.",
+        )
+    if state.mode != datastore_mode.LEGACY_SPLIT:
+        reason = f" ({state.reason})" if state.reason else ""
+        return _remove_enterprise_refusal(
+            "invalid_mode",
+            f"Cannot remove Enterprise while database mode is {state.mode}{reason}; nothing was changed.",
+        )
+    try:
+        cfg = config.load()
+    except (OSError, ValueError) as exc:
+        return _remove_enterprise_refusal(
+            "settings_unreadable",
+            f"Hub settings cannot be read ({type(exc).__name__}); nothing was changed.",
+        )
+    if "enterprise" in modules.enabled(cfg):
+        return _remove_enterprise_refusal(
+            "enterprise_enabled",
+            "Enterprise is still enabled in the Hub settings. Turn it off first, then run "
+            "`sudo spoolwarden enterprise remove`; nothing was changed.",
+        )
+    try:
+        seals = datastore_mode.find_seals()
+    except OSError as exc:
+        return _remove_enterprise_refusal(
+            "seal_scan_failed",
+            f"Could not scan for store seals ({exc.strerror or exc}); nothing was changed.",
+        )
+    if seals:
+        return _remove_enterprise_refusal(
+            "sealed_source",
+            "Sealed stores were found on this Hub; Enterprise cannot be removed as a split installation. "
+            "Use the reverse export and uninstall flow (section 5.6).",
+        )
+    from ..enterprise.store import cluster
+
+    db_xml = cluster.database_xml_path()
+    if not os.path.lexists(db_xml) or os.path.islink(db_xml) or not db_xml.is_file():
+        return _remove_enterprise_refusal(
+            "missing_database_xml",
+            f"Enterprise database configuration ({db_xml}) is missing or not a plain file; nothing was changed.",
+        )
+    try:
+        raw = bio.read_bytes(db_xml, _REMOVE_MAX_CONFIG_BYTES + 1)
+    except OSError as exc:
+        return _remove_enterprise_refusal(
+            "database_xml_unreadable",
+            f"Enterprise database configuration ({db_xml}) cannot be read ({exc.strerror or exc}); nothing was changed.",
+        )
+    if len(raw) > _REMOVE_MAX_CONFIG_BYTES:
+        return _remove_enterprise_refusal("invalid_database_xml", "Enterprise database configuration is unexpectedly large; nothing was changed.")
+    return state, db_xml, raw
+
+
+def _stop_started_cluster(started: bool, info) -> None:
+    """Stop a cluster this command started, when it gives up before anything else is changed; the journal written for
+    the start goes with it."""
+    from ..enterprise.store import cluster
+
+    if started and info is not None:
+        try:
+            cluster.stop_cluster(major=info.major)
+        except Exception as exc:  # noqa: BLE001
+            _err_line(f"The PostgreSQL cluster this command started could not be stopped ({type(exc).__name__}: {exc}).")
+        else:
+            _clear_remove_journal()
+
+
+def _remove_enterprise_prepare_cluster(db_xml: Path, removal_id: str) -> tuple[object | None, bool] | int:
+    """Ensure a stopped local Enterprise cluster is running and check for a cutover row."""
+    from ..enterprise.store import cluster
+
+    started = False
+    info = None
+    try:
+        answer, _note = datastore_mode.probe_database(db_xml)
+        # A row or an unreadable table is already final. Anything else from a local cluster is asked again once it runs.
+        if answer not in (datastore_mode.DB_ROW, datastore_mode.DB_UNREADABLE):
+            db_cfg = cluster.read_database_config(db_xml)
+            if db_cfg is None or db_cfg.get("mode", "local") == "local":
+                info = cluster.cluster_info()
+                if info is not None and not info.running:
+                    try:    # before the start: a stop from here on is seen, and the cluster stopped, at the next start
+                        _write_remove_journal(_cluster_start_journal(db_xml, info.major, removal_id))
+                    except OSError as exc:
+                        return _remove_enterprise_refusal(
+                            "journal_write_failed",
+                            f"The removal journal could not be written ({exc}); nothing was changed.")
+                    started = True    # a start that fails part way is stopped too
+                    cluster.start_cluster(major=info.major)
+                answer, _note = datastore_mode.probe_database(db_xml)
+    except Exception as exc:  # noqa: BLE001
+        _stop_started_cluster(started, info)
+        return _remove_enterprise_refusal(
+            "database_check_failed",
+            f"The Enterprise database could not be checked ({type(exc).__name__}: {exc}); nothing was changed.",
+        )
+    except BaseException:
+        _stop_started_cluster(started, info)
+        raise
+    if answer == datastore_mode.DB_NO_ROW:
+        return info, started
+    _stop_started_cluster(started, info)
+    if answer == datastore_mode.DB_ROW:
+        return _remove_enterprise_refusal("cutover_row", _REMOVE_REVERSE_EXPORT_REF)
+    if answer == datastore_mode.DB_UNREADABLE:
+        return _remove_enterprise_refusal(
+            "cutover_unreadable",
+            "Could not verify whether PostgreSQL contains a cutover row; nothing was changed.",
+        )
+    return _remove_enterprise_refusal(
+        "database_no_answer",
+        "PostgreSQL did not answer, so it is unknown whether Hub data is in use; nothing was changed. "
+        "Start the database and run this command again.",
+    )
+
+
+def _cluster_start_journal(db_xml: Path, major: int, removal_id: str) -> dict[str, str]:
+    """The journal as it is before this command starts a stopped cluster."""
+    import hashlib
+
+    state = datastore_mode.read_mode()
+    raw_xml = bio.read_bytes(db_xml, _REMOVE_MAX_CONFIG_BYTES + 1)
+    return {"id": removal_id, "stage": enterprise_removal.CLUSTER_STAGE, "prior_mode": state.mode,
+            "prior_generation": str(state.record.generation if state.record is not None else 0),
+            "source_db_xml": str(db_xml), "db_xml_sha256": hashlib.sha256(raw_xml).hexdigest(),
+            "cluster_major": str(major), "cluster_was_running": "false",
+            "start_conf": enterprise_removal.start_conf_mode(major)}
+
+
+def _remove_unfinished_refusal() -> int | None:
+    """A new run never starts over a journal an earlier one left."""
+    journal = _remove_journal_path()
+    if not os.path.lexists(journal):
+        return None
+    return _remove_enterprise_refusal(
+        "removal_unfinished",
+        f"An earlier Enterprise removal is unfinished ({journal}); this run did not start. "
+        "Run `sudo spoolwarden datastore check-start`, which completes it, undoes it or says what to do.",
+    )
+
+
+def _remove_password() -> str | int:
+    password = backup.read_password()
+    if not password:
+        return _remove_enterprise_refusal(
+            "backup_password_missing",
+            "A backup password is required to take an encrypted database-inclusive backup before removing Enterprise. "
+            "Set one with `sudo spoolwarden backup password`; nothing was changed.",
+        )
+    return password
+
+
+def _remove_put_back(found: dict[str, str]) -> list[str]:
+    """Put back what this run changed; the journal stays when something could not be."""
+    problems = (enterprise_removal.put_back(found) if "stage" in found
+                else enterprise_removal.restore_services(found))
+    if not problems:
+        _clear_remove_journal()
+    return problems
+
+
+def _remove_failed(code: str, message: str, found: dict[str, str]) -> int:
+    """Answer a failure after putting the Hub back as it was found, saying what was not."""
+    problems = _remove_put_back(found)
+    if not problems:
+        return _remove_enterprise_refusal(code, f"{message}. Everything was put back as it was found.")
+    journal = _remove_journal_path()
+    again = (f" Fix that, then run `sudo spoolwarden datastore check-start`. "
+             f"{enterprise_removal.delete_when(journal, found)}") if os.path.lexists(journal) else ""
+    return _remove_enterprise_refusal(code, f"{message}. Not put back: {'; '.join(problems)}.{again}")
+
+
+def _remove_abort(found: dict[str, str]) -> None:
+    """Ctrl+C or an unforeseen error: put back, unless the removal is final (check-start finishes that)."""
+    datastore_mode.forget_cache()
+    if (datastore_mode.read_mode().mode == datastore_mode.HOME
+            or enterprise_removal.load(_remove_journal_path())[0].get("stage") == enterprise_removal.FINAL):
+        return
+    for problem in _remove_put_back(found):
+        _err_line(f"Not put back: {problem}")
+
+
+def _remove_enterprise_locked(args) -> int:
+    """Repeat every check under the transition lock, then remove Enterprise."""
+    enterprise_removal.sweep_leftovers(_remove_journal_path())
+    refused = _remove_unfinished_refusal()
+    if refused is not None:
+        return refused
+    eligible = _remove_enterprise_check_eligible()
+    if isinstance(eligible, int):
+        return eligible
+    state, db_xml, raw_xml = eligible
+    password = _remove_password()
+    if isinstance(password, int):
+        return password
+    removal_id = secrets.token_hex(6)    # tells this removal's journal, copy and event from any other's
+    cluster_state = _remove_enterprise_prepare_cluster(db_xml, removal_id)
+    if isinstance(cluster_state, int):
+        return cluster_state
+    info, started_cluster = cluster_state
+
+    # what was found, so that any failure from here can put it back
+    found = {"id": removal_id,
+             "cluster_was_running": "true" if info is not None and info.running and not started_cluster else "false"}
+    try:
+        return _remove_steps(state, db_xml, raw_xml, password, info, started_cluster, found)
+    except BaseException:
+        _remove_abort(found)
+        raise
+
+
+def _remove_steps(state, db_xml: Path, raw_xml: bytes, password: str, info, started_cluster: bool,
+                  found: dict[str, str]) -> int:
+    """Back up, record the journal, stop, move and recompute. `found` grows into the journal."""
+    import hashlib
+    from ..enterprise.store import cluster
+
+    if info is not None:
+        found["cluster_major"] = str(info.major)
+        found["start_conf"] = enterprise_removal.start_conf_mode(info.major)
+    try:
+        enabled, active = enterprise_removal.unit_state()
+        found["units_enabled"], found["units_active"] = " ".join(enabled), " ".join(active)
+        backups_dir = backup.backups_dir()
+        backup_path = backup.create(dest=backups_dir, database=True, actor="cli", password=password)
+        backup_sha = _verify_encrypted_db_backup(backup_path, password)
+    except Exception as exc:  # noqa: BLE001
+        return _remove_failed("backup_failed", f"Backup creation or verification failed ({exc}); "
+                              "Enterprise was not removed and nothing was moved", found)
+
+    try:
+        st = os.stat(db_xml)
+        journal_data = dict(
+            found,
+            prior_mode=state.mode,
+            prior_generation=str(state.record.generation if state.record is not None else 0),
+            source_db_xml=str(db_xml),
+            dest_db_xml=str(_removed_copy_path(backups_dir, found["id"])),
+            db_xml_sha256=hashlib.sha256(raw_xml).hexdigest(),
+            db_xml_mode=format(st.st_mode & 0o7777, "o"),
+            db_xml_uid=str(st.st_uid),
+            db_xml_gid=str(st.st_gid),
+            backup_path=str(backup_path),
+            backup_sha256=backup_sha,
+            stage="prepared",
+        )
+        found.update(journal_data)
+        _write_remove_journal(found)
+    except OSError as exc:
+        return _remove_failed("journal_write_failed", f"The removal journal could not be written ({exc}); "
+                              "database.xml was not moved", found)
+
+    try:
+        unit_errors = _stop_and_disable_enterprise_units()
+    except (OSError, subprocess.SubprocessError) as exc:
+        unit_errors = [f"{type(exc).__name__}: {exc}"]
+    if unit_errors:
+        return _remove_failed("unit_stop_failed", f"Could not stop Enterprise units ({'; '.join(unit_errors)}); "
+                              "database.xml was not moved", found)
+
+    if info is not None:
+        try:
+            cluster.stop_cluster(major=info.major)
+            cluster.set_start_conf(info.major, "manual")
+        except Exception as exc:  # noqa: BLE001
+            return _remove_failed("cluster_stop_failed", "Could not stop the Enterprise cluster "
+                                  f"({type(exc).__name__}: {exc}); database.xml was not moved", found)
+
+    dest_xml = Path(found["dest_db_xml"])
+    try:
+        _move_database_xml(db_xml, dest_xml, found["db_xml_sha256"])
+    except OSError as exc:
+        return _remove_failed("move_failed", f"Could not move {db_xml} into {backups_dir} ({exc.strerror or exc})",
+                              found)
+
+    try:    # the last check is done: from this note on the removal only goes forward
+        found["stage"] = enterprise_removal.FINAL
+        _write_remove_journal(found)
+    except OSError as exc:
+        return _remove_failed("journal_write_failed", f"The removal journal could not be written ({exc})", found)
+    journal = _remove_journal_path()
+    try:    # the event first, then the journal: a stop in between is completed, with one event, at the next start
+        failed = enterprise_removal.complete(datastore_mode.record_path(), journal, found, _enterprise_audit)
+    except (OSError, datastore_mode.DatastoreRefused) as exc:
+        return _remove_enterprise_refusal(
+            "recompute_failed",
+            f"Enterprise is being removed and this can no longer be taken back, but the database mode could not be "
+            f"written ({exc}). Fix that, then run `sudo spoolwarden datastore check-start` (the next start does it "
+            f"too): it finishes the removal. Keep the journal {journal}.")
+    mode = datastore_mode.HOME    # `complete` wrote it
+    output.emit({
+        "removed": True,
+        "record_open": bool(failed),
+        "mode": mode,
+        "backup": str(backup_path),
+        "backup_sha256": backup_sha,
+        "moved_database_xml": str(dest_xml),
+    })
+    output.result(
+        f"Enterprise removed. Mode is now HOME. Verified backup: {backup_path}. "
+        f"Moved database configuration: {dest_xml}."
+    )
+    if failed:
+        _err_line(enterprise_removal.open_record(journal, failed))
+        return 1
+    if os.path.lexists(journal):
+        _clear_remove_journal()
+    return 0
+
+
+def _remove_enterprise(args) -> int:
+    """Remove Enterprise from an eligible saved-off LEGACY_SPLIT Hub: ask first, then check and act under the
+    transition lock."""
+    try:
+        refused = _remove_unfinished_refusal()
+        if refused is not None:
+            return refused
+        eligible = _remove_enterprise_check_eligible()
+        if isinstance(eligible, int):
+            return eligible
+        password = _remove_password()
+        if isinstance(password, int):
+            return password
+        stop = context._confirm(
+            "Remove Enterprise from this split Hub after taking and verifying an encrypted database-inclusive backup?",
+            "removing Enterprise",
+            yes=getattr(args, "yes", False),
+        )
+        if stop is not None:
+            return stop
+        with datastore_mode.transition_lock():
+            return _remove_enterprise_locked(args)
+    except datastore_mode.TransitionBusy as exc:
+        return _remove_enterprise_refusal("transition_busy", f"{exc}. {datastore_status.refusal_fields(exc)['action']}")
+    except datastore_mode.DatastoreRefused as exc:
+        return _remove_enterprise_refusal("datastore_refused", f"{exc}. {datastore_status.refusal_fields(exc)['action']}")
+
+
 def _cmd_enterprise_core(args) -> int:
     from ..enterprise import policy, sessions, users
 
@@ -399,7 +855,7 @@ def _cmd_enterprise_core(args) -> int:
         return _enterprise_status(policy, sessions, users)
     if not context._is_root():
         return output.need_sudo(context._sudo_command(f"sudo spoolwarden enterprise {sub}"))
-    if sub in ("key-export", "key-import", "key-mode"):
+    if sub in ("key-export", "key-import", "key-mode", "key-start-anew"):
         return _enterprise_key(args, sub)
     dispatch = {
         "create-admin": lambda: _enterprise_create_admin(args, users),
@@ -416,6 +872,7 @@ def _cmd_enterprise_core(args) -> int:
         "egress": lambda: _enterprise_egress(args, policy),
         "ldap-sync": lambda: _ldap_sync(args, policy),
         "ldap-claim": lambda: _ldap_claim(args, users),
+        "remove": lambda: _remove_enterprise(args),
     }
     fn = dispatch.get(sub)
     return fn() if fn is not None else output.USAGE
@@ -463,33 +920,42 @@ def _configure_enterprise_db(parser: argparse.ArgumentParser) -> None:
             choice_p.set_defaults(_spec=CommandSpec(path=("enterprise", "db"), handler=lambda a, **_kw: cmd_enterprise(a)))
 
 
-_YES = ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question this command asks"})
+_YES = ArgSpec(("-y", "--yes"), {"action": "store_true", "help": "answer yes to the question this command asks"})    # shared yes flag
+_REMOVE_JOURNAL_NAME = datastore_mode._REMOVE_JOURNAL_NAME    # durable journal written before anything is changed
+_REMOVE_BACKUP_NAME_PREFIX = enterprise_removal.BACKUP_NAME_PREFIX    # prefix of the moved database.xml
+_REMOVE_MAX_CONFIG_BYTES = enterprise_removal.MAX_CONFIG_BYTES    # upper bound when reading database.xml
+_REMOVE_REVERSE_EXPORT_REF = (                            # refusal pointer for bound ENTERPRISE_PG Hubs (plan 5.6)
+    "This Hub is bound to PostgreSQL (ENTERPRISE_PG) and cannot use `enterprise remove`. "
+    "Use the reverse export and uninstall flow instead (section 5.6: `sudo spoolwarden datastore export-legacy <dir>`)."
+)
 
 
 def _ent(sub: str, help_text: str, args: tuple[ArgSpec, ...] = (), *, requires_root: bool = True) -> CommandSpec:
     return CommandSpec(path=("enterprise", sub), help=help_text, args=args, requires_root=requires_root, handler=lambda a, **_kw: cmd_enterprise(a))
 
 
-COMMANDS: tuple[CommandSpec, ...] = (
+COMMANDS: tuple[CommandSpec, ...] = (    # every `enterprise` subcommand the CLI registers
     _ent("status", "show enterprise status, login policy, user and session counts", requires_root=False),
     _ent("create-admin", "create an admin user (root; password typed twice, hidden)", (ArgSpec(("username",), {"help": "username for the new admin"}), ArgSpec(("--display-name",), {"help": "optional display name"}))),
     _ent("reset-password", "reset a local user's password (root; typed twice, hidden)", (ArgSpec(("username",), {"help": "username whose password to reset"}),)),
-    _ent("disable-login", "disable login requirement in enterprise policy (root)", (_YES,)),
-    _ent("emergency-unlock", "emergency recovery: disable login and revoke sessions (root)", (_YES,)),
-    _ent("enable-local-accounts", "break-glass: turn local account sign-in back on (root)", (_YES,)),
+    _ent("disable-login", "retired login override (refused, use reset-password)", (_YES,)),
+    _ent("emergency-unlock", "clear lockouts and revoke sessions without changing sign-in (root)", (_YES,)),
+    _ent("enable-local-accounts", "turn local account sign-in back on (root)", (_YES,)),
     _ent("reset-mfa", "clear MFA enrollment for a user (root)", (ArgSpec(("username",), {"help": "username whose MFA to reset"}),)),
     _ent("mfa-enrol-code", "issue a local user's single-use MFA enrolment code (root)", (ArgSpec(("username",), {"help": "username who will enrol an authenticator"}),)),
     _ent("rotate-master-key", "rotate the enterprise secrets master key (root)", (_YES,)),
     _ent("key-export", "write the master key wrapped under a passphrase you choose (root)", (ArgSpec(("--out",), {"required": True, "metavar": "FILE", "help": "the file to write (never an existing one)"}),)),
     _ent("key-import", "make the master key in a key-export file this Hub's (root)", (ArgSpec(("file",), {"help": "the file key-export wrote"}), _YES)),
-    _ent("key-mode", "show or choose where the master key is kept (root)", (ArgSpec(("mode",), {"nargs": "?", "choices": ("auto", "credential", "file"), "help": "auto, credential or file"}),)),
+    _ent("key-start-anew", "new master key when the old one is lost for good (root)", ()),
+    _ent("key-mode", "show or choose where the master key is kept (root)", (ArgSpec(("mode",), {"nargs": "?", "choices": ("auto", "credential", "file"), "help": "auto, credential or file"}), ArgSpec(("--status-word",), {"action": "store_true", "help": argparse.SUPPRESS}))),
     _ent("clear-allowlist", "clear the enterprise admin IP allowlist (root)", (_YES,)),
     _ent("devices", "show or set how paired devices sign in under multi-user login (root to change)", (ArgSpec(("--legacy",), {"choices": ("allow", "block"), "help": "devices paired before multi-user sign-in: allow or block"}), ArgSpec(("--role",), {"action": "append", "metavar": "KIND=ROLE", "help": "the role a kind of device gets"})), requires_root=False),
     _ent("revoke-all-sessions", "revoke all active enterprise sessions (root)", (_YES,)),
-    _ent("setup-code-fallback", "let the setup code stand in for a login once an admin exists, or stop it (root)", (ArgSpec(("state",), {"choices": ("on", "off"), "help": "on (break-glass) or off"}), _YES)),
+    _ent("setup-code-fallback", "turn off the old setup code fallback (root), on is refused", (ArgSpec(("state",), {"choices": ("on", "off"), "help": "off, or on (refused)"}), _YES)),
     _ent("ldap-sync", "run one LDAP sync pass now; --confirm applies removals the share guard stopped (root)", (ArgSpec(("--confirm",), {"action": "store_true", "help": "the directory is right: remove the accounts whose entries are gone"}), ArgSpec(("--scheduled",), {"action": "store_true", "help": "the hourly timer's run"}), _YES)),
     _ent("ldap-claim", "the LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)", (ArgSpec(("old_host",), {"help": "the old directory host name or ldap(s):// URL"}), _YES)),
     _ent("egress", "rewrite the kit service's outbound allow-list from the enterprise endpoints, or set its egress proxy (root)", (ArgSpec(("--proxy",), {"metavar": "HOST:PORT", "help": "send OIDC, ACME and SIEM traffic through this HTTP CONNECT proxy"}, group="eg"), ArgSpec(("--no-proxy",), {"action": "store_true", "help": "connect to the endpoints directly again"}, group="eg"), ArgSpec(("--scheduled",), {"action": "store_true", "help": "the hourly timer's run"}, group="eg"))),
+    _ent("remove", "remove Enterprise from a saved-off split Hub after a verified encrypted database backup (root)", (_YES,)),
     CommandSpec(
         path=("enterprise", "passkey"),
         help="manage local user passkeys (root)",

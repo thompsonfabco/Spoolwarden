@@ -28,7 +28,8 @@ enum class Stage { Capture, Reading, Review, Previewing, Preview, Adding, Done }
  * A problem shown to the person (05-android-app 6.2, 3.5). [canRetry] offers "Try again" (repeats the failed step; a
  * failed read is retried from the photos the Hub kept). [canDropTag] offers adding without the tag; [canAddByHand]
  * offers adding by hand instead; [pairAgain] sends the person to pairing, and with [expectedFingerprint] and
- * [actualFingerprint] it is a changed Hub certificate. [detail] is what the Hub said, shown as given.
+ * [actualFingerprint] it is a changed Hub certificate. [olderHub] offers discarding the draft or adding again, for a save
+ * that an older Hub cannot finish. [detail] is what the Hub said, shown as given.
  */
 data class AddError(
     val message: AddText,
@@ -39,6 +40,7 @@ data class AddError(
     val pairAgain: Boolean = false,
     val expectedFingerprint: String? = null,
     val actualFingerprint: String? = null,
+    val olderHub: Boolean = false, // the Hub that answered does not know save ids
 )
 
 /**
@@ -77,12 +79,19 @@ data class AddUiState(
     val openPanels: Set<Int>? = null,
     /** The Hub's check came back with problems or failed: the preview is not usable and Add stays off. */
     val previewFailed: Boolean = false,
+    /** The last preview's offer: the Hub takes a save with an id, and this `save_sender` goes with it. */
+    val saveReplayV1: Boolean = false,
+    val saveSender: String? = null, // whose ids these are, as the Hub said
+    /** An add was sent and has no final answer: it stays on the Preview step, unchanged, until it is sent again and answered. */
+    val waiting: Boolean = false,
     /** What the Hub refused, one entry each (the Hub's words); each has a "Fix" back to the field. */
     val problems: List<PreviewProblem> = emptyList(),
     /** The Hub's record of the add (`history_id`), for "Open in Recently added". */
     val historyId: String? = null,
     /** The tag that was sent with the add that finished (the Done step says it is linked). */
     val doneTag: String? = null,
+    /** The Hub still writes the history of the spools just added (the Done step says so). */
+    val finishing: Boolean = false,
     /** The field a "Fix" or "Show" asks the Check step to open and focus (item index, item key); cleared once done. */
     val focus: Pair<Int, String>? = null,
     /** A spool just added or put back: the Check step opens its panel (item index); cleared once done. */

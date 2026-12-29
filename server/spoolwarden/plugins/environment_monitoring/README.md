@@ -43,6 +43,8 @@ The default view remains **My records**. Re-enrolment starts a new calibration e
 under their existing owner. Disabling multi-user sign-in makes the normal Home workshop view available again;
 personal records stay in their own scopes and return when their owners sign in again.
 
-Environment management is exclusive to Hub Setup. Re-enrolment keeps the existing owner, and reassignment is
-outside the scope of the card. If a historical device has evidence under more than one scope, the Hub shows
+Environment management is exclusive to Hub Setup. Re-enrolment keeps the existing owner, and a signed-in administrator can transfer a
+workshop sensor to an active account after enabling multi-user login. Confirmation starts a new enrollment
+epoch for the recipient. Prior readings and calibration revisions stay in the workshop. Only administrators
+can see that workshop history in multi-user mode. If a historical device has evidence under more than one scope, the Hub shows
 only observations from that scope's enrolled revisions and omits per-device daily totals that could mix scopes.

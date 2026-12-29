@@ -15,10 +15,12 @@ import math
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
 
-from . import config, demo, operational_state, telemetry_pages, telemetry_projection_pages
+from . import config, datastore_mode, demo, moved_store, operational_state, safe_fs, telemetry_pages, telemetry_projection_pages
+from .enterprise.store.repos import operations_b
 from .telemetry import checked_sample
 
 FILE = "telemetry-history.json"
@@ -29,12 +31,16 @@ _SNAPSHOT_LOCK = threading.RLock()  # Coordination across Hub API and setup view
 
 
 @contextmanager
-def snapshot_lock(index_path):
+def snapshot_lock(index_path, *, code="O07"):
     """Hold across backup capture or writer publication of this index and its immutable pages."""
+    if moved_store.in_database(code):
+        yield  # the rows are the store: a transaction does this, and there are no files to hold still
+        return
     from .events.sqlite_backend import _FileLock
     from . import pairing
 
     path = Path(index_path)
+    datastore_mode.guard_store(code, path)
     pairing.make_state_dir(path.parent)
     def give(fd):
         if getattr(os, "geteuid", lambda: -1)() == 0:
@@ -42,7 +48,27 @@ def snapshot_lock(index_path):
             os.fchown(fd, owner.st_uid, owner.st_gid)
     lock = path.with_name("." + path.name + ".snapshot-lock")
     with _SNAPSHOT_LOCK, _FileLock(lock, needed=True, give=give):
+        datastore_mode.guard_store(code, path)
         yield
+
+
+def remove_left_files(path: Path | None = None) -> None:
+    """At the Hub's start: remove the temp files that a stop in the middle of a write left. Every writer of the index
+    and its pages holds the snapshot lock, so a temp file seen while it is held is in use by no process."""
+    path = path if path is not None else config.paths().state / FILE
+    names = re.compile(re.escape(path.name) + r"\..+\.tmp")  # temp names of the index, its pages and projections
+    try:
+        # look first: a start with nothing left takes no lock and makes no folder
+        if moved_store.in_database("O07") or not any(map(names.fullmatch, safe_fs.listdir(path.parent))):
+            return
+        with snapshot_lock(path):
+            for name in safe_fs.listdir(path.parent):
+                if names.fullmatch(name):
+                    safe_fs.unlink(path.with_name(name), missing_ok=True)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, datastore_mode.DatastoreRefused) as e:
+        log.warning("telemetry history: unfinished writes were not removed: %s", e)
 
 
 class TelemetryHistory:
@@ -62,6 +88,7 @@ class TelemetryHistory:
         return self.path if self.path is not None else demo.where(config.paths().state / FILE, FILE)
 
     def _snapshot(self, path):
+        datastore_mode.guard_store("O07", path)
         return operational_state.read(path, {"version": 1, "samples": []})
 
     def _index(self, path):
@@ -73,14 +100,20 @@ class TelemetryHistory:
             if not isinstance(row, dict):
                 raise ValueError("invalid telemetry row")
             # Keep disabled definitions out of active reads, but retain valid recent rows.
+            # A reading may be dated later than this clock, which ran ahead and was set back. It was accepted under
+            # the Hub's own time, so it is kept and shown; it must not stop the history.
             at = row.get("at")
-            if type(at) not in (int, float) or not 0 <= at <= now + 60:
+            if type(at) not in (int, float) or not 0 <= at < math.inf:
                 raise ValueError("invalid sample timestamp")
             if at > now - self.retention:
                 out.append(row)
         return out[-self.capacity:]
 
     def _load(self, path, now):
+        if moved_store.in_database("O07"):
+            with moved_store.read() as tx:
+                rows = operations_b.samples(tx, now - self.retention, self.capacity)
+            return self._recent(rows, now)
         pages, tail = self._index(path)
         rows = [row for ref in pages for row in telemetry_pages.read_page(path, ref)]
         return self._recent(rows + tail, now)
@@ -99,13 +132,21 @@ class TelemetryHistory:
             path = self._path()
             if real_only and demo.is_on():
                 raise ValueError("real measurements unavailable during demo")
+            if moved_store.in_database("O07"):
+                with moved_store.write() as tx:
+                    operations_b.lock_history(tx)
+                    for row in rows:
+                        operations_b.add_sample(tx, row)
+                    self._trim(tx, now)
+                return len(rows)
             with snapshot_lock(path):
                 snapshot = self._snapshot(path)
                 pages, tail = telemetry_pages.unpack(snapshot)
                 days = self._days(snapshot, now)
+                telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
                 telemetry_pages.publish(path, pages, self._recent(tail, now) + rows, self.capacity,
                                         cursors=snapshot.get("observation_cursors"), rollups=days)
-                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)
         return len(rows)
 
     def _days(self, snapshot, now):
@@ -113,12 +154,23 @@ class TelemetryHistory:
         cutoff = int((now - self.retention) // 86400)
         return {day: rows for day, rows in snapshot.get("observation_days", {}).items() if int(day) >= cutoff}
 
+    def _first_day(self, now):
+        return int((now - self.retention) // 86400)
+
+    def _trim(self, tx, now):
+        operations_b.trim_history(tx, expired=now - self.retention, capacity=self.capacity, first_day=self._first_day(now))
+
     def daily_observations(self, metric, source):
         self.registry.get(metric)
         if not source:
             raise ValueError("scoped observation source required")
         with self._lock:
-            days = self._days(self._snapshot(self._path()), time.time())
+            if moved_store.in_database("O07"):
+                with moved_store.read() as tx:
+                    stored = operations_b.day_buckets(tx, source, self._first_day(time.time()))
+                days = {str(day): {source: bucket} for day, bucket in stored}
+            else:
+                days = self._days(self._snapshot(self._path()), time.time())
         return [{"utc_day": int(day), **rows[source]} for day, rows in sorted(days.items(), key=lambda r: int(r[0]))
                 if source in rows and rows[source]["metric"] == metric]
 
@@ -133,6 +185,8 @@ class TelemetryHistory:
             if demo.is_on():
                 raise ValueError("real measurements unavailable during demo")
             path = self._path()
+            if moved_store.in_database("O07"):
+                return self._record_row(row, source, epoch, sequence, now, aggregate_value, retain_projection)
             with snapshot_lock(path):
                 snapshot = self._snapshot(path)
                 cursors = snapshot.get("observation_cursors", {})
@@ -145,21 +199,53 @@ class TelemetryHistory:
                 cursors[source] = [epoch, sequence]
                 pages, tail = telemetry_pages.unpack(snapshot)
                 days = self._days(snapshot, now)
+                telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
                 bucket = days.setdefault(str(int(now // 86400)), {}).setdefault(source, {
                     "metric": metric, "samples": 0, "valid": 0, "minimum": None, "maximum": None,
                     "first_received": now, "last_received": now})
+                write_projection = None
                 if retain_projection:
-                    telemetry_projection_pages.append(path, str(int(now // 86400)), source, bucket, row["observation"])
-                bucket["samples"] += 1
-                bucket["last_received"] = now
-                corrected = aggregate_value
-                if type(corrected) in (int, float) and math.isfinite(corrected):
-                    bucket["minimum"] = corrected if not bucket["valid"] else min(corrected, bucket["minimum"])
-                    bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
-                    bucket["valid"] += 1
+                    write_projection = telemetry_projection_pages.prepare_append(
+                        path, str(int(now // 86400)), source, bucket, row["observation"])
+                self._count(bucket, now, aggregate_value)
                 telemetry_pages.publish(path, pages, self._recent(tail, now) + [row], self.capacity,
-                                        cursors=cursors, rollups=days)
-                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+                                        cursors=cursors, rollups=days, write_projection=write_projection)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)
+        return 1
+
+    @staticmethod
+    def _count(bucket, now, corrected):
+        bucket["samples"] += 1
+        bucket["last_received"] = now
+        if type(corrected) in (int, float) and math.isfinite(corrected):
+            bucket["minimum"] = corrected if not bucket["valid"] else min(corrected, bucket["minimum"])
+            bucket["maximum"] = corrected if not bucket["valid"] else max(corrected, bucket["maximum"])
+            bucket["valid"] += 1
+
+    def _record_row(self, row, source, epoch, sequence, now, aggregate_value, retain_projection):
+        """`record_observation` in the database: cursor, sample, day and evidence in one transaction."""
+        day = int(now // 86400)
+        with moved_store.write() as tx:
+            operations_b.lock_history(tx)
+            previous = operations_b.CURSORS.get(tx, source)
+            if previous is None and len(operations_b.CURSORS.rows(tx)) >= 512:
+                raise ValueError("observation enrollment capacity reached")
+            if previous and previous["epoch"] == epoch and sequence <= previous["sequence"]:
+                return 0
+            operations_b.CURSORS.put(tx, {"source": source, "epoch": epoch, "sequence": sequence})
+            bucket = operations_b.day_bucket(tx, day, source) or {
+                "metric": row["metric"], "samples": 0, "valid": 0, "minimum": None, "maximum": None,
+                "first_received": now, "last_received": now}
+            if retain_projection:
+                observation = row["observation"]
+                kept = {k: observation[k] for k in telemetry_projection_pages.FIELDS if k in observation}
+                bucket["projection_from"] = operations_b.add_evidence(
+                    tx, day, source, kept, telemetry_projection_pages.DAY_LIMIT)
+                bucket["projection_copy"] = 1 - bucket.get("projection_copy", 1)
+            self._count(bucket, now, aggregate_value)
+            operations_b.put_day(tx, day, source, bucket)
+            operations_b.add_sample(tx, row)
+            self._trim(tx, now)
         return 1
 
     def record(self, metric, source, value):
@@ -171,6 +257,11 @@ class TelemetryHistory:
             raise ValueError("invalid telemetry limit")
         with self._lock:
             path, now = self._path(), time.time()
+            if moved_store.in_database("O07"):
+                matches = [row for row in self._load(path, now)
+                           if row.get("metric") == metric and (source is None or source == row.get("source"))
+                           and (not observations or isinstance(row.get("observation"), dict))]
+                return tuple(matches[-limit:])
             pages, tail = self._index(path)
             older = (telemetry_pages.read_page(path, ref) for ref in reversed(pages))
             remaining = self.capacity
@@ -222,7 +313,8 @@ class TelemetryHistory:
         path = self._path()
         now = time.time()
         with self._lock, snapshot_lock(path):
-            days = self._days(self._snapshot(path), now)
+            database = moved_store.in_database("O07")
+            days = {} if database else self._days(self._snapshot(path), now)
             unique = {}
             def include(row):
                 when = row.get("observed_at_estimate")
@@ -231,6 +323,14 @@ class TelemetryHistory:
                 unique[(row["receiver"], row["epoch"], row["sequence"])] = row
                 if len(unique) > telemetry_projection_pages.READ_LIMIT:
                     raise ValueError("Narrow the device or time window for environmental history")
+            if database:
+                first = max(int((start - 86400) // 86400), self._first_day(now))
+                with moved_store.read() as tx:
+                    stored = operations_b.evidence(tx, metric, sources, first, int((end + 86400) // 86400),
+                                                   telemetry_projection_pages.READ_LIMIT + 1,
+                                                   observed=(start - 86400, end), received_after=now - self.retention)
+                for row in stored:
+                    include(row)
             for day, series in days.items():
                 if int(day) < int((start - 86400) // 86400) or int(day) > int((end + 86400) // 86400):
                     continue
@@ -288,20 +388,35 @@ class TelemetryHistory:
     def prune(self):
         with self._lock:
             path = self._path()
+            if moved_store.in_database("O07"):
+                with moved_store.write() as tx:
+                    operations_b.lock_history(tx)
+                    self._trim(tx, time.time())
+                return
+            datastore_mode.guard_store("O07", path)
             if not path.exists():
                 return
             with snapshot_lock(path):
-                rows = self._load(path, time.time())
+                now = time.time()
                 snapshot = self._snapshot(path)
-                cursors = snapshot.get("observation_cursors")
-                compact = {"version": 1, "samples": rows}
-                days = self._days(snapshot, time.time())
-                if days:
-                    compact["observation_days"] = days
-                if cursors:
-                    compact["observation_cursors"] = cursors
-                operational_state.write(path, compact)
-                operational_state.safe_fs.fsync_dir(path.parent)
+                pages, tail = telemetry_pages.unpack(snapshot)
+                days = self._days(snapshot, now)
+                telemetry_projection_pages.check_retirement(path, snapshot.get("observation_days", {}), days)
+                for slot in range(telemetry_pages.SLOTS):
+                    telemetry_pages.guarded_page(path, slot)
+                kept = []
+                # Any page can have expired, not only the first: a reading dated later than the clock keeps its page only.
+                for slot, skip in pages:
+                    for at, row in enumerate(telemetry_pages.read_page(path, (slot, skip)), skip):
+                        if self._recent([row], now):
+                            kept.append([slot, at])
+                            break
+                # The rows stay in their pages: all of them in one index could exceed its size limit. A version 1 index
+                # is split into free slots. A version 2 tail is shorter than a page, so no page is written for it, and
+                # no slot of a dropped page is reused before the new index is on the disk.
+                named = telemetry_pages.publish(path, kept, self._recent(tail, now), self.capacity,
+                                                cursors=snapshot.get("observation_cursors"), rollups=days)
                 # Also collect orphan pages left by an interrupted publication.
-                telemetry_pages.discard(path, range(telemetry_pages.SLOTS))
-                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days)
+                unnamed = set(range(telemetry_pages.SLOTS)).difference(slot for slot, _ in named)
+                telemetry_pages.discard(path, unnamed, committed=True)
+                telemetry_projection_pages.retire(path, snapshot.get("observation_days", {}), days, committed=True)

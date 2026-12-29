@@ -272,7 +272,8 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
     the lines to show, ending with what each paired device needs. Raises PortError before anything is changed.
     Run as root. `run` and `root` as in apply.execute (tests)."""
     from pathlib import Path
-    from . import apply, config, modules
+    from . import apply, config, hostlayout, modules, moonraker_takeover
+    from .core.constants import FileMode
     cfg = config.load()
     current = int(cfg.get("port", FALLBACK_PORT))
     n, why = check_port(text, current=current, allow_443=True, state=state)
@@ -280,25 +281,36 @@ def change_port(text, *, run=None, root=None, state=port_state) -> list[str]:
         raise PortError(why)
     if n == NEW_INSTALL_PORT and "remote" in modules.enabled(cfg) and REMOTE_EXCLUDES_HUB_443:
         raise PortError(TEXT_REMOTE_ON_443, "choose another port, or switch Remote access off first")
-    before = copy.deepcopy(cfg)
-    cfg["port"] = n
     run = run or apply.run_checked
     base = Path(root) if root else Path("/")
     ex = apply._Exec(run, config.paths().opt / "resources", base)
     on = modules.enabled(cfg)
-    kept = {f: _read_bytes(base / f.lstrip("/")) for f in (HUB_DROPIN, apply.systemd_units.AVAHI_FILE)}      # the files as they were
+    policy = hostlayout.MOONRAKER_POLICY_FILE     # the printer port's page reads the port there while the advert is off
+    kept = {f: _read_bytes(base / f.lstrip("/"))
+            for f in (HUB_DROPIN, apply.systemd_units.AVAHI_FILE, policy)}      # the files as they were
+    before = cfg        # nothing to put back until the save below
     try:
-        config.save(cfg)
+        with config.editing():      # read again: only the port is this command's
+            before = config.load()
+            if n == NEW_INSTALL_PORT and "remote" in modules.enabled(before) and REMOTE_EXCLUDES_HUB_443:
+                raise PortError(TEXT_REMOTE_ON_443, "choose another port, or switch Remote access off first")
+            cfg = {**before, "port": n}
+            config.save(cfg)
         apply.write_hub_dropin(ex, n)
         apply.write_avahi(ex, n)
+        named = moonraker_takeover.port_in_policy(_read_bytes(base / policy.lstrip("/")), cfg)   # as it is now
+        if named is not None:
+            ex.write(policy, named, int(FileMode.PUBLIC_FILE))
         if "station" in on:
             apply.refresh_station(cfg, run=run, root=base)
         ex.cmd(["systemctl", "daemon-reload"])
         ex.cmd(["systemctl", "restart", HUB_UNIT])
         if "web" in on:
             ex.cmd(["systemctl", "restart", apply.WEB_UNIT])
+    except PortError:       # refused before anything was written
+        raise
     except Exception as e:  # noqa: BLE001 - whatever failed after the config was written (ModuleError too) is put back
-        _put_back(before, kept, ex, base)
+        _put_back(before, n, kept, ex, base)
         raise RuntimeError(f"the port was not changed: {e}. The old port {current} and its files are back") from e
     if not ex.dry:
         apply._firewall_note(cfg, set(on))
@@ -313,18 +325,23 @@ def _read_bytes(path):
         return None
 
 
-def _put_back(before: dict, kept: dict, ex, base) -> None:
+def _put_back(before: dict, port: int, kept: dict, ex, base) -> None:
     """A port change that failed part way: the config, the drop-in and the advert as they were, the units told again
-    (a failure here is only said by the original error: the files are already right)."""
-    from . import apply, config, modules
+    (a failure here is only said by the original error: the files are already right). Of the printer port's policy file
+    only the port entry goes back: the rest may have been written meanwhile."""
+    from . import apply, config, hostlayout, modules, moonraker_takeover, safe_fs
     try:
-        config.save(before)
-    except OSError:
+        config.put_back({**before, "port": port}, before)
+    except (OSError, safe_fs.LockWaitExpired):
         pass
     for dest, data in kept.items():
         path = base / dest.lstrip("/")
         try:
-            if data is None:
+            if dest == hostlayout.MOONRAKER_POLICY_FILE:
+                named = moonraker_takeover.port_in_policy(_read_bytes(path), before)
+                if named is not None:
+                    path.write_bytes(named)
+            elif data is None or (dest == apply.systemd_units.AVAHI_FILE and not apply.systemd_units.mdns_on(before)):
                 path.unlink(missing_ok=True)
             else:
                 path.write_bytes(data)

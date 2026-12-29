@@ -1,8 +1,10 @@
 """Shared principal resolver for Enterprise user sessions and bound fka_ service accounts."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+from typing import Any, Iterator
 
 from ....enterprise import store
 from ....enterprise.store.repos import production_gateway_clients
@@ -128,7 +130,8 @@ def scoped_tx(
     raise store.PermissionDenied("unsupported principal kind")
 
 
-def scoped_write_tx(
+@contextmanager
+def scoped_write(
     principal: PrincipalProof,
     *,
     action: str,
@@ -137,9 +140,9 @@ def scoped_write_tx(
     endpoint_id: str | None = None,
     project: str | None = None,
     profile: str | None = None,
-    callback,
-):
-    """Run a callback inside a write transaction scoped to user or bound service account."""
+) -> Iterator[tuple[Any, dict]]:
+    """A write transaction scoped to the user or bound service account, as (tx, actor): the session or key and the
+    right are read inside it, so a change made in it is refused once either was taken away."""
     svc = store.get("service")
     if principal.principal_kind == "user":
         with svc.write.user(principal.token_hash, expected_user_id=principal.principal_id) as (tx, _):
@@ -154,7 +157,8 @@ def scoped_write_tx(
             )
             if actor is None:
                 raise store.PermissionDenied("companion/gateway scope denied")
-            return callback(tx, actor)
+            yield tx, actor
+        return
     if principal.principal_kind == "service_account":
         with svc.write.service_account(principal.token_hash, principal.client_ip) as (tx, sa_row):
             if sa_row.service_account_id != principal.principal_id:
@@ -170,5 +174,23 @@ def scoped_write_tx(
             )
             if actor is None:
                 raise store.PermissionDenied("gateway client scope denied")
-            return callback(tx, actor)
+            yield tx, actor
+        return
     raise store.PermissionDenied("unsupported principal kind")
+
+
+def scoped_write_tx(
+    principal: PrincipalProof,
+    *,
+    action: str,
+    min_level: int = 2,
+    op: str,
+    endpoint_id: str | None = None,
+    project: str | None = None,
+    profile: str | None = None,
+    callback,
+):
+    """Run a callback inside a write transaction scoped to user or bound service account."""
+    with scoped_write(principal, action=action, min_level=min_level, op=op, endpoint_id=endpoint_id,
+                      project=project, profile=profile) as (tx, actor):
+        return callback(tx, actor)

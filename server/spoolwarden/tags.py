@@ -35,3 +35,17 @@ def stored(spool: dict) -> str | None:
     except (TypeError, ValueError):
         value = raw
     return value if isinstance(value, str) and value else None
+
+
+def canonical(text: str) -> str:
+    """`text` in the canonical form; unchanged when it is not a tag UID."""
+    try:
+        return normalize_uid(text)
+    except ValueError:
+        return text
+
+
+def holds(spool: dict, uid: str) -> bool:
+    """Whether the tag stored on the spool is `uid`, in whatever form either was written."""
+    raw = stored(spool)
+    return raw is not None and canonical(raw) == canonical(uid)

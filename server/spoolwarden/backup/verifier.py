@@ -71,7 +71,7 @@ class Manifest:
         return sorted(i.path for i in self.files if i.root == "etc/filament-kit")
 
     def host_files(self) -> list[str]:
-        """Every host-bound file under /etc/filament-kit in the archive that `--with-host-files` would write."""
+        """Every host-bound settings file in the archive that `--with-host-files` would write."""
         return sorted(self.host_etc_files)
 
     def summary(self) -> dict:
@@ -129,7 +129,8 @@ def _parse_manifest_header(zf) -> tuple[object, Manifest]:
         raise BackupError("this backup has a format this version of Spoolwarden does not know")
     kit = root.get("kit") or ""
     try:
-        release.parse_version(kit)
+        if kit or not (root.get("source") or "").startswith("daily "):    # an older release's nightly names none
+            release.parse_version(kit)
     except release.ReleaseError:
         raise BackupError("the manifest names no kit version") from None
     m = Manifest(
@@ -256,6 +257,16 @@ def _verify_member_hashes(zf, m: Manifest) -> None:
             raise BackupError(f"a file in the backup is damaged or changed ({it.root or 'spoolman'}/{it.path})")
 
 
+def _free_bytes() -> int:
+    """Free bytes where a restore writes: the backups folder and the state folder, or the nearest folder above."""
+    found = []  # free bytes of each of the two places
+    for place in (config.paths().backups, config.paths().state):
+        while not bio.exists(place) and place != place.parent:
+            place = place.parent
+        found.append(bio.free_bytes(place))
+    return min(found)
+
+
 def verify(path: Path, *, with_host_files: bool = False) -> Manifest:
     """Read and check a backup zip: its manifest, that it lists exactly what the zip holds, and every hash."""
     try:
@@ -288,17 +299,41 @@ def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
             + (m.meta_inventory.size if m.meta_inventory else 0)
             + (m.enterprise_db.size if m.enterprise_db else 0)
         )
-        if total > MAX_TOTAL:
-            raise BackupError("the backup is larger than Spoolwarden restores")
+        # MAX_TOTAL always passes; more than that only when it fits, since the print files can exceed any fixed size
+        if total > MAX_TOTAL and total > (free := _free_bytes()):
+            raise BackupError(
+                f"the backup is larger than Spoolwarden restores on this disk: it unpacks to {total / 2**30:.1f} GiB "
+                f"and {free / 2**30:.1f} GiB is free. Free more space on this machine, then try again")
         _verify_member_hashes(zf, m)
     return m
 
 
+def restore_database_xml(path: Path, m: Manifest) -> bytes | None:
+    """Only the verified host file selected for installation can change the destination. The dump sidecar
+    describes the source. Keep connection details out of the Manifest and its reports."""
+    for item in m.files:
+        if (item.root, item.path) != ("etc/filament-kit", "enterprise/database.xml"):
+            continue
+        if item.size > MAX_MANIFEST:
+            raise BackupError("the Enterprise database settings are too large to verify")
+        try:
+            with bio.open_zip(path) as zf, bio.member(zf, f"files/{item.root}/{item.path}") as src:
+                data = src.read(item.size + 1)
+        except DAMAGED:
+            raise BackupError("the Enterprise database settings could not be read") from None
+        if len(data) != item.size or hashlib.sha256(data).hexdigest() != item.sha256:
+            raise BackupError("the Enterprise database settings changed after verification")
+        return data
+    return None
+
+
 def refusal(m: Manifest) -> str | None:
     """Why this kit will not restore `m`, or None."""
-    if release.parse_version(m.kit) > release.parse_version(__version__):
+    if m.kit and release.parse_version(m.kit) > release.parse_version(__version__):
+        how = (f"it was never published; {config.FROM_FOLDER}" if release.unpublished(m.kit)
+               else f"{config.GET_COMMAND} --version {m.kit}")
         return (
             f"this backup was made by Spoolwarden {m.kit}, newer than this {__version__}: install {m.kit} first "
-            f"({config.GET_COMMAND} --version {m.kit}), then restore"
+            f"({how}), then restore"
         )
     return None

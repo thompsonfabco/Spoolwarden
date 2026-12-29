@@ -1,5 +1,5 @@
 // Work orders, rework flows, operator station tasks, shift handoffs, and scoped automation arm/disarm controls.
-import { api, h, hubText, S } from "./setup_core.js";
+import { productionApi as api, h, hubText, S } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.

@@ -18,7 +18,7 @@ import { setLangApply, registerSettingsGeneralHooks } from "./setup_settings_gen
 import { pairCard, stationAsksCard, webAppCard, readersCard, registerDevicesHooks } from "./setup_devices.js";
 import { registerPairHooks } from "./setup_devices_pair.js";
 import { printersTab, registerPrintersHooks } from "./setup_printers.js";
-import { loadTrust, trustGone, trustCard, registerTrustHooks } from "./setup_trust.js";
+import { loadTrust, trustGone, trustDoubt, trustCard, registerTrustHooks } from "./setup_trust.js";
 import { presetsTab, registerPresetsHooks } from "./setup_presets.js";
 import { logsTab, registerLogsHooks } from "./setup_logs.js";
 import { intakeTab, registerIntakeHooks } from "./setup_intake.js";
@@ -26,7 +26,7 @@ import { spoolsTab, registerSpoolsHooks } from "./setup_spools.js";
 import { fleetVisible, productionTab, productionVisible } from "./setup_production.js";
 import { analyticsTab } from "./setup_analytics.js";
 import { flashTab, registerFlashHooks } from "./setup_flash.js";
-import { enterpriseTab, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
+import { enterpriseTab, mustChangePassword, enterprisePasswordCard, mustEnrol, enterpriseEnrolCard, entStepUpDialog, enterpriseSignInCard } from "./setup_enterprise.js";
 import { registerEntAuthHooks } from "./setup_enterprise_auth.js";
 
 const SW = globalThis.SW;
@@ -35,7 +35,8 @@ const app = document.getElementById("app");
 const sections = h("div");
 let headParts = [], webMenuTrigger, shown = null, shellView = null;
 const hubWebUrl = "/intake";
-const enterpriseOn = () => !!(S && S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));      // the Enterprise module is switched on
+const enterpriseOn = () => !!(S && ((S.enterprise && S.enterprise.enabled)       // a converted Hub keeps these pages
+  || (S.modules && S.modules.some((m) => m.name === "enterprise" && m.on))));
 const hubWebMenuItem = () => ({ label: SW.t("start_open_web_app"), run: () => globalThis.open(hubWebUrl, "_blank", "noopener") });
 
 const TABS = {
@@ -69,6 +70,16 @@ const documentTitle = () => {
 
 const hubName = h("span", {}, h("span", { class: "skeleton__line", "aria-hidden": "true" })), hubVersion = h("span", { class: "topbar__version mono" });
 globalThis.hubName = hubName;
+let restartLate = false;   // the restart the page asked for has outlasted its limit
+// The top bar while the Hub does not answer: a restart the page asked for is not a Hub that is away, until its limit passes
+function hubAway() {
+  const waiting = !restartLate && !!document.querySelector(".shell[data-state=restarting]");
+  hubName.parentElement.dataset.state = waiting ? "restarting" : "error";
+  hubName.replaceChildren(...(waiting ? [SW.t("restart_title")] : [SW.shape("s-octagon"), SW.t("topbar_hub_unreachable")]));
+}
+document.addEventListener("sw:restart", (e) => { restartLate = e.detail; hubAway(); });
+let applySent = false;     // an Apply was just sent: the Hub may be restarting before the job strip has noticed it
+document.addEventListener("sw:applied", () => { applySent = true; });
 const pageTitle = h("h1", { class: "page-head__title", tabindex: "-1" });
 const page = h("section", { class: "page" }, h("header", { class: "page-head" }, h("div", { class: "page-head__text" }, pageTitle)));
 const navEl = h("nav", { class: "nav" });
@@ -101,9 +112,20 @@ function render() {
     sections.replaceChildren(draw(enterpriseSignInCard, "signin"));
     return;
   }
+  if (mustChangePassword()) {
+    pageTitle.textContent = SW.t("nav_enterprise");
+    sections.replaceChildren(draw(enterprisePasswordCard, "password"));
+    return;
+  }
+  if (mustEnrol()) {     // whatever the address says, also after a reload
+    pageTitle.textContent = SW.t("nav_enterprise");
+    sections.replaceChildren(draw(enterpriseEnrolCard, "enrol"));
+    return;
+  }
   pageTitle.textContent = SW.t(TABS[now][0]);
   const regions = TABS[now][2]().filter(Boolean).map((m, i) => draw(m, m.name || "#" + i)).filter(Boolean);
-  sections.replaceChildren(...regions);
+  // A section that keeps its element stays in the page: taking it out ends the edit in a focused field and the browser reports a change.
+  if (regions.length !== sections.children.length || regions.some((r, i) => r !== sections.children[i])) sections.replaceChildren(...regions);
   for (const r of regions) { r._keep = keep.get(r._key); carry(r); }
   summaries();
 }
@@ -139,19 +161,24 @@ function refresh(at, sent) {
       }
       if (!loaded) {
         if (seq !== refreshSeq) return activeRefresh;
-        hubName.parentElement.dataset.state = "error";
-        hubName.replaceChildren(SW.shape("s-octagon"), SW.t("topbar_hub_unreachable"));
+        const restarting = applySent && (e.unreachable || e.timeout || [502, 503, 504].includes(e.status));
+        applySent = false;
+        if (restarting) return;       // the job strip says so, or reads again once the Hub answers
+        if (e.data?.error === "admin_ip_denied") hubName.replaceChildren(SW.t("app_name"));   // the Hub answered
+        else hubAway();
         if (!at) { const box = h("div"); readFailed(box, "overview_error", e, () => refresh()); sections.replaceChildren(box); shown = null; }
         return;
       }
     }
     if (seq !== refreshSeq) return activeRefresh;
+    applySent = false;
+    if (hubName.parentElement) delete hubName.parentElement.dataset.state;
     hubName.replaceChildren(nextState.server_name);
     hubVersion.replaceChildren(SW.h("span", { class: "sr", text: SW.t("topbar_version_prefix") }), nextState.version);
     SW.configure({ hub: nextState.server_name, noCode: !nextState.code_set });
     hubReadHistorySummaries();
     startDemoBar(nextState.demo === true, page.parentElement);
-    setLangApply().catch(() => {});      // deliberate: this only sets <html lang>; the Language panels say when the list was not read
+    setLangApply().catch(() => {});      // deliberate: this only reads the list of languages (<html lang> is never changed before a new load); the Language panels say when the list was not read
     paintEnterpriseUser();
     const fleetItem = navEl.querySelector('a[href="#production"]')?.parentElement;
     if (productionVisible() && !fleetItem) {
@@ -168,7 +195,7 @@ function refresh(at, sent) {
     }
     if (shellView) shellView.paint(false);
     document.dispatchEvent(new CustomEvent("sw:state-ready"));
-    if (nextState.apply.running) followApply();
+    if (nextState.apply.running) followApply(); else hubJobs().recall(nextState.apply);
   })();
   activeRefresh = run;
   return run;
@@ -247,7 +274,7 @@ function summaries() {
   const put = (s, text) => { const el = navEl.querySelector(`a[href="#${s}"] .nav__summary`); if (el) el.textContent = text || ""; };
   if (S.summaries) { for (const s of Object.keys(TABS)) put(s, hubHistorySummary[s] ?? S.summaries[s]); return; }
   const P = S.printers.on ? S.printers.list.filter((p) => p.configured) : [];
-  const up = P.filter((p) => p.state === "connected").length;
+  const up = P.filter((p) => ["connected", "unknown_model"].includes(p.state)).length;
   put("printers", P.length ? SW.t("nav_summary_printers", { connected: up, offline: P.length - up }) : "");
   put("devices", SW.t("nav_summary_devices", { paired: S.devices.length, count: S.readers.list.length }));
 }
@@ -261,6 +288,9 @@ function settleAddress() {
   }
   if (t && !Object.hasOwn(TABS, t)) history.replaceState(null, "", MOVED[t] ? "#" + MOVED[t] + location.hash.slice(1 + t.length) : "#overview");
 }
+
+// The refusals of a browser that has still to sign in or to finish its sign-in: the page shows that card, no message
+const SIGN_IN_FIRST = ["login_required", "password_change_required", "mfa_enroll_required", "phr_enroll_required"];
 
 async function loadPluginTabs() {
   try {
@@ -284,7 +314,7 @@ async function loadPluginTabs() {
     }
   } catch (e) {
     // an unreachable Hub is already said by the top bar; any other failure leaves the plugin tabs out, which the page now says
-    if (!(e && e.unreachable)) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
+    if (!(e && (e.unreachable || SIGN_IN_FIRST.includes(e.message)))) SW.toast(SW.t("plugins_unread", { reason: hubText(e && e.message) }), "bad");
   }
 }
 
@@ -318,7 +348,7 @@ function wireHooks() {
 wireHooks();
 
 document.addEventListener("DOMContentLoaded", () => {
-  SW.configure({ base: "/setup/api/", checkPath: "code/check" });
+  SW.configure({ base: "/setup/api/", checkPath: "code/check", trustDoubt });
   settleAddress();
   const skip = h("a", { class: "skip", href: "#main" }, SW.t("common_skip_to_content"));
   const main = h("main", { class: "shell__main", id: "main", tabindex: "-1" }, page);
@@ -337,8 +367,22 @@ document.addEventListener("DOMContentLoaded", () => {
       settleAddress();
       const now = tabNow();
       if (now !== shown) globalThis.scrollTo(0, 0);
-      if (S) render(); else pageTitle.textContent = SW.t(TABS[now][0]);
+      if (S && now === "features" && shown !== now) {
+        // Another tab may have changed modules while this page was elsewhere.
+        refresh();
+      } else if (S) render();
+      else pageTitle.textContent = SW.t(TABS[now][0]);
     } });
+  // Refresh only the mounted module list. A focus event must not replace a draft or an open drawer.
+  let featureRefresh = null;
+  function resumeFeatures() {
+    if (featureRefresh || document.hidden || shown !== "features" || tabNow() !== "features" ||
+        document.querySelector("dialog[open]")) return;
+    const list = [...sections.children].find((region) => region._make === modulesCard);
+    if (list) featureRefresh = refresh(list).finally(() => { featureRefresh = null; });
+  }
+  globalThis.addEventListener("focus", resumeFeatures);
+  document.addEventListener("visibilitychange", resumeFeatures);
   mountAlerts(main);
   Promise.all([loadPluginTabs(), loadTrust()]).then(() => refresh());
 });

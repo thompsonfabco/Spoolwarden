@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .. import config, modules
+from .. import config, datastore_mode, modules
 from ..core.constants import FileMode
 from ..core.hooks import get_providers
 from .station_sync import default_resolve
@@ -96,7 +96,11 @@ def _enterprise_deps(ex: _Exec) -> None:
             + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
             "newer, or run the install command again so the base install is held to the pins, then: "
             "sudo spoolwarden modules apply")
-    if not ex.ok(enterprise_pip_command()):
+    from . import packages    # packages imports this module's requirements file
+
+    # a step that fails over a package cut in two works once that package is laid new
+    if not ex.ok(enterprise_pip_command()) and not (not ex.dry and packages.repair()
+                                                    and ex.ok(enterprise_pip_command())):
         print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
               "hash); LDAP and SAML will be unavailable until installed")
 
@@ -264,7 +268,7 @@ def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked,
     """After a policy change or an endpoint's new address: rewrite the egress drop-in and, when it changed, reload
     systemd and restart the kit service (`restart` False: the caller restarts it). True when it changed."""
     ex = _Exec(run, Path("."), Path(root))
-    on = "enterprise" in modules.enabled(config.load())
+    on = datastore_mode.postgres_bound() or "enterprise" in modules.enabled(config.load())
     changed = _write_enterprise_egress(ex, on, resolve=resolve, discover=discover)
     if _write_ldap_sync_egress(ex, on, resolve=resolve) and not changed:
         try:

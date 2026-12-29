@@ -93,6 +93,7 @@ cp "server/$pkg/enterprise/store/schema.xml" "$stage/schema.xml"     || { echo "
 cp LICENSE THIRD-PARTY.md "$stage/"    # the GPL text and the third-party notices travel with every release
 cp install/backup.sh install/spoolwarden-cli.sh install/filament-kit-wrapper.sh "$stage/install/"
 cp install/migrate_preflight.py "$stage/install/"   # the update-time migration unpacks this release and runs it with the system python3
+cp "server/$pkg/pg_release.py" "$stage/install/"    # the preflight loads it: which PostgreSQL this Ubuntu has
 cp install/systemd/*.service install/systemd/*.timer install/systemd/*.path install/systemd/*.socket "$stage/install/systemd/"
 cp install/avahi/filament-kit.service "$stage/install/avahi/"
 cp install/remote/* "$stage/install/remote/"

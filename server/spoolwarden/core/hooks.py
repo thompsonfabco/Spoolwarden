@@ -44,7 +44,17 @@ class AuthorizationProvider(Protocol):
 
 @runtime_checkable
 class StorageProvider(Protocol):
-    """Port for event store backend selection and storage health reporting."""
+    """Port for event store backend selection and storage health reporting.
+
+    The provider must agree with the database mode
+    (``spoolwarden.datastore_mode``), which root states in the mode record and every process reads. It never
+    selects a store on its own: ``backend_name`` must be one that
+    ``datastore_mode.storage_backend_allowed(mode, backend_name)`` accepts (HOME: sqlite; LEGACY_SPLIT: either;
+    ENTERPRISE_PG: postgresql; MIGRATING and RECOVERY_REQUIRED: none), and where the mode refuses a store the
+    provider raises ``datastore_mode.DatastoreRefused`` instead of falling back to another store. The shape of the
+    port is unchanged, so existing providers still conform; making each provider follow the mode is a guard change
+    of its own.
+    """
 
     backend_name: str
 

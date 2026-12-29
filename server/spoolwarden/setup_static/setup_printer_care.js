@@ -10,7 +10,7 @@ export function careItem(printer) {
     let data, days = "30";
     const read = async () => {
       const r = await fetch("/setup/api/" + path + "?days=" + days, { headers: { "X-Setup-Code": theCode() }, credentials: "same-origin" });
-      if (!r.ok) throw new Error((await r.json()).error);
+      if (!r.ok) { const d = await r.json(); throw new Error(globalThis.SW.unconfirmedText(d) || d.error); }
       return r.json();
     };
     const form = (action, defs) => {
@@ -56,7 +56,7 @@ export function careItem(printer) {
         try {
           const r = await fetch("/setup/api/" + path + "?matrix=1&offset=" + offset,
             { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
-          if (!r.ok) throw new Error((await r.json()).error);
+          if (!r.ok) { const d = await r.json(); throw new Error(globalThis.SW.unconfirmedText(d) || d.error); }
           const page = await r.json();
           for (const f of page.rows) {
             body.append(h("tr", {}, h("th", { scope: "row", textContent: "#" + f.id + " " + f.name }),

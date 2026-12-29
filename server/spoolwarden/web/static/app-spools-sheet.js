@@ -49,6 +49,7 @@ function makeWeightForm(id, { applyView, refresh, actAns, setChanged }) {
       value = wShot.value;
     }
     const mine = wRev; wWorking = true;
+    if (!dry) clear(actAns);     // an earlier "Weight updated" is not this save's
     try {
       await act(wAns, SW.t(dry ? "common_checking" : "common_working"), async () => {
         let r;

@@ -151,3 +151,19 @@ def test_x0033_the_wait_is_bounded_and_names_what_does_not_answer(monkeypatch, c
     assert hub_ready.main() == 1
     assert now[0] >= hub_ready.WAIT_SECONDS and now[0] < hub_ready.WAIT_SECONDS + 2 * hub_ready.POLL_SECONDS
     assert "Spoolwarden API answering" in capsys.readouterr().out
+
+
+def test_the_restores_own_status_is_asked_as_found(kit):  # noqa: F811
+    import os
+    seen = []
+
+    class Looks(Units):
+        def __call__(self, cmd, *a, **k):
+            if cmd[-1] == "status":
+                seen.append(os.environ.get("SPOOLWARDEN_STATUS_AS_FOUND"))
+            return super().__call__(cmd, *a, **k)
+
+    z = backup.create()
+    _wipe_and_change(kit)
+    assert backup.restore(z, yes=True, run=Looks()) == 0
+    assert seen == ["1"] and "SPOOLWARDEN_STATUS_AS_FOUND" not in os.environ

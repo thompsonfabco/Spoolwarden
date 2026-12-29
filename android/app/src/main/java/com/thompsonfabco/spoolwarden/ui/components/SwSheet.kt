@@ -20,6 +20,7 @@ import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
  * A bottom sheet: `surface` ground, `rL` top corners, the theme's scrim, no tonal tint (08-platform-mapping 10.8).
  * With [gesturesEnabled] false the sheet holds work that cannot be taken back: Back, the scrim and a swipe do nothing.
  * With [onBlockedDismiss] they call it instead (it asks "Leave without saving?"); the screen takes the sheet away itself.
+ * With [skipPartiallyExpanded] a tall sheet opens at its full height, so that its last buttons are on the screen.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -27,6 +28,7 @@ internal fun SwSheet(
     onDismiss: () -> Unit,
     gesturesEnabled: Boolean = true,
     onBlockedDismiss: (() -> Unit)? = null,
+    skipPartiallyExpanded: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = SpoolwardenTheme.colors
@@ -34,6 +36,7 @@ internal fun SwSheet(
     val blocked = rememberUpdatedState(onBlockedDismiss)
     val enabled = rememberUpdatedState(gesturesEnabled)
     val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = skipPartiallyExpanded,
         confirmValueChange = { target ->
             when {
                 target != SheetValue.Hidden -> true

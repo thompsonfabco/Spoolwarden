@@ -22,6 +22,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
+import java.security.DigestInputStream
+import java.security.MessageDigest
+
+private const val APK_DIGEST_HEADER = "X-Content-SHA256" // the Hub's SHA-256 of /app.apk
 
 internal suspend fun info(api: Api): ServerInfo = with(api) {
     val raw = call(request(ApiEndpoints.INFO, auth = false).get())
@@ -105,7 +109,8 @@ internal suspend fun pair(api: Api, code: String): String = with(api) {
 
 /**
  * Streams `/app.apk` into [to]; [to] is only replaced when the whole file arrived. [onProgress] gets (bytes so
- * far, total or -1 when the server sends no length) as the file is written.
+ * far, total or -1 when the server sends no length) as the file is written. A Hub that sends the package's SHA-256
+ * has the file checked against it; an older Hub sends none.
  */
 internal suspend fun downloadApk(api: Api, to: File, onProgress: (Long, Long) -> Unit) {
     with(api) {
@@ -116,8 +121,13 @@ internal suspend fun downloadApk(api: Api, to: File, onProgress: (Long, Long) ->
                     // an error body that cannot be read still has its status: the answer is that status, not a raw IOException
                     if (!resp.isSuccessful) throw errorFor(resp.code, try { resp.body.string() } catch (_: IOException) { "" })
                     val total = resp.body.contentLength()
-                    resp.body.byteStream().use { src ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    DigestInputStream(resp.body.byteStream(), digest).use { src ->
                         copyToDisk(src, part, check = { ensureActive() }) { done -> onProgress(done, total) }
+                    }
+                    val expected = resp.header(APK_DIGEST_HEADER)
+                    if (expected != null && !expected.equals(digest.digest().joinToString("") { "%02x".format(it) }, ignoreCase = true)) {
+                        throw ApiError(0, "damaged", "APK checksum mismatch")
                     }
                 }
                 to.delete()

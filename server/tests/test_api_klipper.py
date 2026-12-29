@@ -64,7 +64,7 @@ class FakeKlipper(FakeBambu):
             raise ValueError("scan at most a /24 (256 addresses)")
         return [{"id": "x", "host": "192.0.2.10", "port": 7125, "name": "x", "configured": False}]
 
-    def usage(self, pid, days):
+    def usage(self, pid, days, *, evidence=False):
         return [{"id": "k-1", "source": "moonraker", "can_undo": False}]
 
 
@@ -221,6 +221,8 @@ def test_usage_routes_to_klipper():
 def test_undo_klipper_entry_409():
     r = _client().post("/api/usage/k-123/undo")
     assert r.status_code == 409 and r.json()["error"] == "recorded_by_moonraker"
+    config.save({"inventory_backend": "native"})
+    assert "Update weight" in _client().post("/api/usage/k-123/undo").json()["message"]
 
 
 def test_klipper_load_with_module_off_is_409():

@@ -1,6 +1,7 @@
 package com.thompsonfabco.spoolwarden.alerts
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,12 +42,12 @@ class AlertsFeedHubTest {
         store.dismiss("storage-low", AlertSeverity.Warn, 5)
         val hub = MutableStateFlow<String?>("aa")
         val feed = AlertsFeed(scope, { null }, store, hub = hub)
-        withTimeout(5_000) { feed.state.first { it.dismissed.size == 1 } }
+        withTimeout(WAIT_MS) { feed.state.first { it.dismissed.size == 1 } }
         hub.value = null
         hub.value = "aa"
         assertEquals("the same Hub keeps them", 1, store.dismissed.first().size)
         hub.value = "bb"
-        withTimeout(5_000) { feed.state.first { it.dismissed.isEmpty() } }
+        withTimeout(WAIT_MS) { feed.state.first { it.dismissed.isEmpty() } }
         assertEquals(emptyMap<String, Dismissed>(), store.dismissed.first())
     }
 }

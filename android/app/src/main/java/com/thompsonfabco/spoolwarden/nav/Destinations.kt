@@ -87,6 +87,7 @@ fun mapOfferRoute(id: String, mapNow: Boolean) = PrinterRoute(id, askMap = mapNo
 @Serializable data object LicencesRoute
 @Serializable data object SettingsAppearanceRoute
 @Serializable data object SettingsHubRoute
+@Serializable data object SettingsSecurityRoute
 @Serializable data object SettingsUpdatesRoute
 @Serializable data object SettingsDeveloperRoute
 

@@ -25,18 +25,35 @@ from .pg_dump_restore import (
     dump_to_file,
     restore_data_tables,
     seal_dump_at_rest,
+    table_digest,
 )
-from .steps import _has_restore_pending_row, _restore_pending_row_state, restore_pending_row, run
+from .steps import (
+    DestinationRefused,
+    _has_restore_pending_row,
+    _restore_pending_row_state,
+    destination_refusal,
+    lock_refusal,
+    restore_pending_row,
+    run,
+)
 from .verifier import (
+    DRILL_RUN_SETTING,
+    drill_identity_guard,
     record_drill_event,
+    verify_drill_archive,
     verify_drill_audit_chain,
     verify_drill_counts,
+    verify_drill_identity,
     verify_drill_rls_samples,
     verify_drill_self_check,
+    verify_drill_target,
 )
 
+# Public restore API and compatibility hooks.
 __all__ = [
     "DEFAULT_MARKER_REL",
+    "DRILL_RUN_SETTING",
+    "DestinationRefused",
     "WORK_KEEP_DAYS",
     "_after_step_hook",
     "_apply_never_wider",
@@ -47,6 +64,9 @@ __all__ = [
     "_restore_pending_row_state",
     "default_live_conninfo",
     "default_marker_path",
+    "destination_refusal",
+    "drill_identity_guard",
+    "lock_refusal",
     "dump_sha256",
     "dump_to_file",
     "find_pg_binary",
@@ -63,9 +83,13 @@ __all__ = [
     "run",
     "seal_dump_at_rest",
     "serialize_dump_manifest",
+    "table_digest",
+    "verify_drill_archive",
     "verify_drill_audit_chain",
     "verify_drill_counts",
+    "verify_drill_identity",
     "verify_drill_rls_samples",
     "verify_drill_self_check",
+    "verify_drill_target",
     "write_dump_manifest",
 ]

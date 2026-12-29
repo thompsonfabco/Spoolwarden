@@ -112,6 +112,9 @@ Use this if you have a domain name, or want the Claude connector to reach your H
 
    From then on the certificate renews itself.
 
+The temporary port 80 rule here is for Remote's standalone Certbot. If you also use Enterprise ACME
+for the Hub's own certificate, configure [HTTP-01 forwarding](enterprise.md#http-01-forwarding-for-hub-certificates) separately.
+
 More about this, and keeping port 80 closed most of the time: [user guide, Remote access](user-guide.md#remote-access).
 
 ## Open it in Safari and add it to the home screen
@@ -189,8 +192,8 @@ the limits, are set on the Hub: [Alerts in the user guide](user-guide.md#alerts)
 - **"Spoolwarden only works on the home network"** while you are at home:
   - Check that the iPhone is on your home Wi-Fi, not mobile data.
   - Spoolwarden counts addresses starting with `192.168.` and `10.` as home. If your home network uses addresses
-    starting with `172.16.` to `172.31.`, add your network to `/etc/filament-kit/config.json` under `"web"`, for
-    example `"lan": ["172.20.0.0/16"]`, then run `sudo spoolwarden features apply`. (On iPhone: Settings → Wi-Fi →
+    starting with `172.16.` to `172.31.`, add your network on the Hub page under **Settings > Security > Home
+    network ranges**, for example `172.20.0.0/16`, keeping the ranges already there, and save. (On iPhone: Settings → Wi-Fi →
     the ⓘ next to your network shows the iPhone's address.)
   - Way B: if your router doesn't do NAT loopback, the phone goes out to the internet and back, and looks like it
     is away from home. Add the local DNS entry from way B, step 2.

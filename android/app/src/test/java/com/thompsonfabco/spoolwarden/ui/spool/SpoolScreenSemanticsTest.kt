@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.net.AmsSlot
 import com.thompsonfabco.spoolwarden.net.AmsUnit
 import com.thompsonfabco.spoolwarden.net.ApiError
@@ -410,7 +411,7 @@ class SpoolScreenSemanticsTest {
         SpoolCache.put(spoolJson(212, sealed = true).toSpoolSummary())
         val vm = LinkPreviewViewModel("04A1B2", 212, 1240.0, backend)
         host("Tag 04A1B2") { LinkPreviewScreen(vm, "04A1B2", onBack = {}, onDone = {}, onPairAgain = {}) }
-        auditAllFour(listOf("Link this tag?", "Tag 04A1B2 is linked to this spool.", "Weight with spool is recorded as 1240 g.", "Link tag", "Back"))
+        auditAllFour(listOf("Link this tag?", "Tag 04A1B2 will be linked to this spool.", "Weight with spool is recorded as 1240 g.", "Link tag", "Back"))
         rule.onNodeWithText("This spool already has a tag. Linking this one replaces it.").assertDoesNotExist()
     }
 
@@ -441,7 +442,7 @@ class SpoolScreenSemanticsTest {
                 0, "A", "ams",
                 listOf(
                     AmsSlot(0, "A1", "PETG", "F28A2E", active = true, spool = SlotSpool(3, "Bambu Lab PETG HF Orange", "PETG", "F28A2E", 440.0)),
-                    AmsSlot(1, "A2"),
+                    AmsSlot(1, "A2", present = false),
                     AmsSlot(2, "A3", "PLA"),
                 ),
             ),
@@ -513,6 +514,18 @@ class SpoolScreenSemanticsTest {
             ),
             listOf("AMS A"),
         )
+    }
+
+    @Test fun loadSlotsStepNamesAnUnidentifiedSlotAndOneBeingRead() {
+        SpoolCache.clear()
+        val slots = listOf(AmsSlot(0, "A1", present = true), AmsSlot(1, "A2", present = true, reading = true))
+        val seen = PrinterStatus(ams = listOf(AmsUnit(0, "A", "ams", slots)))
+        val vm = LoadSlotsViewModel("X1A", FakeLoad(listOf(x1), PrinterDetail(x1, seen), plan))
+        host("Load into a printer") { LoadSlotsScreen(vm, polymaker.toSpoolSummary(), skipped = true, onPick = {}, onPairAgain = {}) }
+        rule.waitForIdle()
+        for (text in listOf("Filament not identified", "Reading")) {
+            assertTrue(text, rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty())
+        }
     }
 
     @Test fun loadSlotsStepWithAutomaticIsOneListAndATapGoesOn() {
@@ -658,7 +671,7 @@ class SpoolScreenSemanticsTest {
         // Back and Load are off, Load says what it is doing
         rule.onNodeWithText("Back").assertHeightIsAtLeast(44.dp)
         hold.complete(Unit)
-        rule.waitUntil { vm.state.value.finished != null }
+        rule.waitUntil(WAIT_MS) { vm.state.value.finished != null }
         assertEquals(SpoolResult.LoadedUnconfirmed("Workshop X1", "A2"), vm.state.value.finished)
     }
 

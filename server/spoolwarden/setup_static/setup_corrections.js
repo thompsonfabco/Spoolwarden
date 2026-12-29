@@ -4,7 +4,7 @@ import { later } from "./setup_regions.js";
 import { destroy } from "./setup_form_kit.js";
 import { followApply } from "./setup_tabs.js";
 import { setSeen, callLoadGroup, callPaintList, megabytes } from "./setup_settings_ui.js";
-import { recTime, recPhoto, recViewer, recChange } from "./setup_intake_record.js";
+import { recTime, recViewer, recChange, recValue } from "./setup_intake_record.js";
 
 const SW = globalThis.SW;
 export const CORR_KEY = "label_reader.share_corrections";
@@ -26,17 +26,22 @@ function corrFail(box, e) {
 export const corrNote = (key, vars) => SW.banner({ kind: "info", inline: true, text: SW.t(key, vars) });
 const corrLink = (text) => h("a", { href: "#settings/label-reader", class: "recent__corr-link", on: { click: () => { globalThis.__swCorrArrived = true; } } }, text);
 // a dialog whose run sends a request with the code and shows a refusal in the dialog; resolves with the reply or null
-function corrAsk(q, path, body) {
-  return SW.ask({ ...q, run: async (_values, { result }) => {
+// (after a refusal `refused` runs first: what the dialog asked about may have changed)
+async function corrAsk(q, path, body, refused) {
+  let no = false;
+  const got = await SW.ask({ ...q, run: async (_values, { result }) => {
     let r = null;
     await needCode(async () => {
       try { r = await api(path, { ...body, code: theCode() }); } catch (e) {
         if (e.locked) throw e;
+        no = true;
         corrFail(result, e);
       }
     });
     return r || false;
   } });
+  if (!got && no) await refused();
+  return got;
 }
 
 // Features, turning Label Reader: On this Hub off while corrections wait: a warn line, or null
@@ -88,7 +93,7 @@ export function corrSwitch(g) {
     }
     s.deleted = Number(r.deleted) || 0;
     s.restarted = !!(r.jobs && r.jobs.length);
-    return s.restarted ? { applies: true } : {};
+    return s.restarted ? { applies: true, job_run: r.job_run } : {};
   };
   // Cancel saves nothing; Keep them and Delete them save the group
   const before = async (keys) => {
@@ -119,14 +124,19 @@ export function corrSwitch(g) {
     await needCode(async () => {
       const res = form().querySelector(".group__foot .result");
       working(res, SW.t("common_saving"));
-      try { await api("job", { name: "local_intake_share", code: theCode() }); } catch (e) {
+      let r;
+      try { r = await api("job", { name: "local_intake_share", code: theCode() }); } catch (e) {
         if (e.locked) { SW.result(res, null); throw e; }
         say(res, hubText(e.message), false);
         return;
       }
-      const end = await SW.setting("waitJob")();
-      if (end && end.state === "failed") { say(res, SW.t("settings_corr_set_failed"), false); return; }
-      callLoadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
+      const end = await SW.setting("waitJob")(r.job_run);
+      const tell = (e) => {
+        if (e && e.state === "unknown") { say(res, e.text, "warn"); if (e.later) e.later.then(tell); return; }
+        if (e && e.state === "failed") { say(res, SW.t("settings_corr_set_failed"), false); return; }
+        callLoadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
+      };
+      tell(end);
     });
     return true;
   };
@@ -134,23 +144,16 @@ export function corrSwitch(g) {
 }
 
 // ----- Corrections waiting (10.5.2): a card under the Label Reader group -----
-// the entry's own thumbnail as a picture of this origin: the page allows images from itself and blob: only
-function corrThumbSrc(t) {
-  if (typeof t !== "string" || !t) return null;
-  const m = /^(?:data:(image\/[a-z0-9.+-]+);base64,)?([A-Za-z0-9+/=\s]+)$/i.exec(t);
-  if (!m) return null;
-  try {
-    const bin = atob(m[2].replace(/\s+/g, "")), bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return URL.createObjectURL(new Blob([bytes], { type: m[1] || "image/jpeg" }));
-  } catch { return null; }
-}
 const corrWhen = (at) => (typeof at === "number" ? recTime(new Date(at * 1000).toISOString()) : recTime(String(at || "")));
 const corrReason = (r) => (typeof r === "string" ? r.trim() : "");
 
-// the log of the job that just ended: its lines without the step marks
-async function corrJobLines() {
-  try { return String((await api("job")).text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("==>")); } catch { return []; }
+// the log of the job that just ended: its lines without the step marks; none when a newer run has replaced it
+async function corrJobLines(run) {
+  try {
+    const r = await api("job");
+    if (run && r.run !== run) return [];
+    return String(r.text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("==>"));
+  } catch { return []; }
 }
 
 export function correctionsCard(on, reader = true) {   // `reader`: the reader module is on; off, there is no queue to read
@@ -163,28 +166,45 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
   let sending = false;
 
   // `record` is the Hub's: the id of the Recently added record, absent once Recently added no longer keeps it
-  function entryRow(e) {
+  // `photos` gets a promise for each queued photo: true once it is shown, false when it cannot be
+  function entryRow(e, photos) {
     const rec = e.record || null, c = e.corrected || {}, was = e.predicted || {}, name = [c.vendor || c.brand, c.name].filter(Boolean).join(" ") || String(e.id);
-    const kept = rec && e.photos > 0, src = kept ? recPhoto(rec, 1) : corrThumbSrc(e.thumbnail_b64);
-    const more = e.photos > 1 ? h("span", { class: "thumb__count mono", "aria-hidden": "true" }, e.photos) : null;
-    const thumb = kept
-      ? h("button", { class: "thumb", type: "button", "aria-label": SW.t("photo_enlarge", { number: 1, total: e.photos }), on: { click: (ev) => recViewer(rec, e.photos, 0, name, ev.currentTarget) } },
-        h("img", { class: "thumb__img", src, alt: "", width: 48, height: 48, loading: "lazy" }), more)
-      : src ? h("span", { class: "thumb" }, h("img", { class: "thumb__img", src, alt: "", width: 48, height: 48 }))
-        : h("span", { class: "thumb thumb--none" }, SW.icon("camera", "icon--s"), h("span", { class: "sr" }, SW.t("photo_none")));
-    const fields = Object.keys(c).filter((k) => JSON.stringify(c[k]) !== JSON.stringify(was[k]));
+    // the photos as they wait at the reader, not the record's: these are what Send now sends
+    const digests = e.photo_digests || [], n = digests.length;
+    const url = (number) => `/setup/api/label-reader/corrections/${encodeURIComponent(e.id)}/photos/${number}?digest=${digests[number - 1] || ""}`;
+    const note = h("p", { class: "muted corr__photo-failed" });
+    const thumbs = digests.map((_, i) => {
+      const img = h("img", { class: "thumb__img", alt: "", width: 48, height: 48 });
+      photos.push(new Promise((done) => {
+        img.addEventListener("load", () => done(true));
+        img.addEventListener("error", () => {
+          img.replaceWith(SW.icon("warning", "icon--s"));
+          note.textContent = SW.t("photo_load_failed");
+          done(false);
+        });
+      }));
+      img.src = url(i + 1);
+      return h("button", { class: "thumb", type: "button", "aria-label": SW.t("photo_enlarge", { number: i + 1, total: n }), on: { click: (ev) => recViewer(null, n, i, name, ev.currentTarget, url) } },
+        img, !i && n > 1 ? h("span", { class: "thumb__count mono", "aria-hidden": "true" }, n) : null);
+    });
+    if (!n) thumbs.push(h("span", { class: "thumb thumb--none" }, SW.icon("camera", "icon--s"), h("span", { class: "sr" }, SW.t("photo_none"))));
+    // every value that is sent is shown: the changed ones as changes, the others in one line
+    const keys = [...new Set([...Object.keys(c), ...Object.keys(was)])], changed = (k) => JSON.stringify(c[k] ?? null) !== JSON.stringify(was[k] ?? null);
+    const fields = keys.filter(changed), kept = keys.filter((k) => !changed(k) && c[k] != null && c[k] !== "");
     const remove = SW.btn(SW.t("common_remove"), { name: SW.t("settings_corr_remove_named", { name }), action: "remove-correction", run: (ev) => removeOne(e.id, name, ev.currentTarget) });
     return h("li", { class: "revisions__item corr__item", "data-id": String(e.id) },
-      h("div", { class: "corr__photo" }, thumb),
+      h("div", { class: "corr__photo" }, thumbs[0]),
       h("div", { class: "corr__record" },
         rec ? h("a", { href: "#recent/" + encodeURIComponent(rec), textContent: name }) : h("span", { textContent: name }),
         e.created_at ? h("p", { class: "muted" }, h("time", { class: "mono", textContent: corrWhen(e.created_at) })) : null,
         !rec ? h("p", { class: "muted", textContent: SW.t("settings_corr_record_gone") }) : null,
-        !rec || !e.photos ? h("p", { class: "muted", textContent: SW.t("settings_corr_photos_gone") }) : null),
+        n ? note : h("p", { class: "muted", textContent: SW.t("photo_none") })),
       h("p", { class: "corr__by muted", textContent: SW.t("settings_corr_read_by", { engine: SW.t(e.source === "cloud" ? "settings_reader_group_cloud" : "settings_reader_group_local") }) }),
       h("div", { class: "corr__changes" },
         fields.length ? h("ul", { class: "changes changes--compact" }, fields.map((k) => recChange(k, was[k], c[k]))) : null,
-        e.note ? h("p", { class: "muted", textContent: SW.t("recent_revision_note", { note: e.note }) }) : null),
+        kept.length ? h("p", { class: "muted corr__kept", textContent: SW.t("settings_corr_kept", { values: kept.map((k) => recValue(k, c[k])).join(", ") }) }) : null,
+        e.note ? h("p", { class: "muted", textContent: SW.t("recent_revision_note", { note: e.note }) }) : null,
+        n > 1 ? h("div", { class: "corr__photos" }, thumbs.slice(1)) : null),
       h("div", { class: "corr__remove" }, remove));
   }
   function notQueuedRow(q) {
@@ -228,20 +248,26 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
       else SW.result(res, null);
     });
   };
+  // the card as it is now, with the focus back on the button that was pressed
+  async function again(action) {
+    await load(false);
+    (el.querySelector(`[data-action="${action}"]`) || el.querySelector("h2")).focus();
+  }
   async function removeAll(n, opener) {
     if (sending) return;
     const r = await corrAsk({ kind: "destructive", title: SW.t("settings_corr_remove_all_title"), text: SW.t("settings_corr_remove_all_body", { count: n }),
-      confirm: SW.t("settings_corr_remove_all"), opener }, "label-reader/corrections/remove-all", {});
+      confirm: SW.t("settings_corr_remove_all"), opener }, "label-reader/corrections/remove-all", {}, () => again("remove-all-corrections"));
     if (!r) return;
     await load(false);
     say(res, SW.t("settings_corr_removed_all", { count: r.removed }), true);
   }
-  async function download() {
+  async function download(review) {
     if (sending) return;
     working(res, SW.t("common_working"));
     try {
-      const r = await fetch("/setup/api/label-reader/corrections/package", { credentials: "same-origin" });
-      if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+      const sent = SW.heldGrant();
+      const r = await fetch("/setup/api/label-reader/corrections/package" + (review ? "?review=" + encodeURIComponent(review) : ""), { credentials: "same-origin" });
+      if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
       const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
       const url = URL.createObjectURL(await r.blob());
       const a = h("a", { href: url, download: m ? m[1] : "corrections.zip" });
@@ -255,44 +281,60 @@ export function correctionsCard(on, reader = true) {   // `reader`: the reader m
     }
   }
   // Send now: the job strip follows the job; the list is not editable while it runs, and is read again when it ends
-  async function sendNow(n, opener) {
+  // `seen`: the list as painted, {ids, review}. The Hub sends exactly these corrections, or nothing when one has changed
+  async function sendNow(n, seen, opener) {
     if (sending) return;
     const r = await corrAsk({ kind: "confirm", title: SW.t("settings_corr_send_title", { count: n }), text: SW.t("settings_corr_send_body"),
-      confirm: SW.t("settings_corr_send_confirm"), opener }, "label-reader/corrections/send", {});
+      confirm: SW.t("settings_corr_send_confirm"), opener }, "label-reader/corrections/send", seen, () => again("send-corrections"));
     if (!r) return;
     const asked = r.count || n, wrap = el.closest(".settings__group");
     sending = true;
     for (const b of el.querySelectorAll(".btn")) b.setAttribute("aria-disabled", "true");
     if (wrap) wrap._hold = true;
     say(res, SW.t("settings_corr_sending", { count: asked }), "run");
-    const end = await SW.setting("waitJob")();
-    const lines = await corrJobLines();
+    const end = await SW.setting("waitJob")(r.job_run);
+    const lines = await corrJobLines(r.job_run && r.job_run.run);
     sending = false;
-    if (wrap) wrap._hold = false;
-    await load(false);
+    await load(false);                                     // the hold stays: a quiet read of the group would draw the card anew, without the line below
+    const release = () => { if (wrap) { wrap._hold = false; for (const t of ["keydown", "click"]) wrap.removeEventListener(t, release, true); } };
+    if (wrap) for (const t of ["keydown", "click"]) wrap.addEventListener(t, release, true);       // the line stays until the person does something else in the group (a Save there reads it again)
+    if (end && end.state === "unknown") {
+      say(res, end.text, "warn");
+      if (end.later) end.later.then(() => { if (!sending) { release(); SW.result(res, null); return load(false); } });       // the strip says how it ended; the line goes, and the counts are read again
+      return;
+    }
     if (end && end.state === "failed") {
       const at = lines.map((l) => /^Error:/.test(l)).lastIndexOf(true);      // the command's own sentence, as it wrote it (it may wrap)
       const why = at < 0 ? "" : corrReason(lines.slice(at).join(" ").replace(/^Error:\s*/, ""));
+      if (/^The result is unknown:/.test(why)) { say(res, SW.t("settings_corr_send_unknown"), "warn"); return; }
       say(res, why ? SW.t("settings_corr_not_sent", { reason: hubText(why) }) : SW.t("settings_corr_not_sent_plain"), false);
       return;
     }
     const got = lines.map((l) => /^Sent (\d+) /.exec(l)).find(Boolean);
-    say(res, SW.t("settings_corr_sent", { count: got ? Number(got[1]) : asked }), true);
+    if (got) say(res, SW.t("settings_corr_sent", { count: Number(got[1]) }), true);
+    else say(res, SW.t("settings_corr_send_unknown"), "warn");
   }
 
   function paint(d) {
     const entries = Array.isArray(d.entries) ? d.entries : [], nq = Array.isArray(d.not_queued) ? d.not_queued.filter((q) => q && typeof q === "object") : [];
-    const n = Number(d.count) || 0;
+    const n = Number(d.count) || 0, photos = [];
     count.textContent = n ? SW.t("settings_corr_count", { count: n, size: megabytes(Number(d.bytes) || 0) }) : "";
     const rmAll = n ? SW.btn(SW.t("settings_corr_remove_all"), { cls: "btn--danger", action: "remove-all-corrections", run: (e) => removeAll(n, e.currentTarget) }) : null;
-    const pack = SW.btn(SW.t("settings_corr_package"), { action: "download-package", run: download });
-    const go = SW.btn(SW.t("settings_corr_send"), { cls: "btn--primary", action: "send-corrections", run: (e) => sendNow(n, e.currentTarget) });
+    const pack = SW.btn(SW.t("settings_corr_package"), { action: "download-package", run: () => download(d.review) });
+    const go = SW.btn(SW.t("settings_corr_send"), { cls: "btn--primary", action: "send-corrections", run: (e) => sendNow(n, { ids: entries.map((x) => x.id), review: d.review }, e.currentTarget) });
     const list = entries.length || nq.length
-      ? h("ul", { class: "revisions__list" }, ...entries.map(entryRow), ...nq.map(notQueuedRow))
+      ? h("ul", { class: "revisions__list" }, ...entries.map((e) => entryRow(e, photos)), ...nq.map(notQueuedRow))
       : SW.empty({ icon: "camera", title: SW.t("settings_corr_empty_title"), text: SW.t("settings_corr_empty_text") });
     body.replaceChildren(h("p", { class: "muted", textContent: SW.t(on ? "settings_corr_intro" : "settings_corr_intro_off") }), list,
       h("div", { class: "actions" }, ...[rmAll, pack, go].filter(Boolean)), h("p", { class: "field__hint", textContent: SW.t("settings_corr_package_hint") }), res);
     if (!n) { SW.disable(pack, SW.t("settings_corr_nothing")); SW.disable(go, SW.t("settings_corr_nothing")); }      // beside the buttons, so after they are in
+    else if (!on) SW.disable(go, SW.t("settings_corr_send_off"));
+    else if (!d.review) SW.disable(go, SW.t("settings_corr_too_old"));
+    else if (entries.length > d.send_max) SW.disable(go, SW.t("settings_corr_too_many", { limit: d.send_max }));
+    else {                                      // off until every photo that would be sent could be shown
+      SW.disable(go, SW.t("common_loading", { title: SW.t("settings_corr_title") }));
+      Promise.all(photos).then((shown) => { if (!sending && go.isConnected) SW.disable(go, shown.every(Boolean) ? null : SW.t("settings_corr_photo_failed")); });
+    }
     el.hidden = !(on || n > 0 || nq.length > 0);
     if (sending) for (const b of el.querySelectorAll(".btn")) b.setAttribute("aria-disabled", "true");
   }

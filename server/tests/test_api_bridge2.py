@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 
 from spoolwarden import config, pairing, profiles
 from spoolwarden.api import create_app
-from spoolwarden.bridge import ams, calib3mf, loading, mapping, registry, slottest, status, usage
+from spoolwarden.bridge import ams, calib3mf, loading, mapping, registry, settlement, slottest, status, usage
 from spoolwarden.bridge.calib3mf import CalibResult
 from spoolwarden.bridge.connection import PrinterOffline
 from spoolwarden.bridge.slottest import PrinterBusy, SlotTestResult
@@ -455,6 +455,13 @@ def test_usage_days_filter_and_default(client, monkeypatch):
     assert [e["id"] for e in client.get(f"/api/printers/{SERIAL}/usage").json()["entries"]] == [new["id"], old["id"]]
 
 
+def test_the_monthly_list_counts_the_rows_of_one_print_once(client):
+    for grams in (21.92, 9.6):
+        entry(grams=grams, print_id="c" * 32)
+    month, = client.get(f"/api/printers/{SERIAL}/usage?by=month").json()["months"]
+    assert month["prints"] == 1 and month["grams"] == 31.52
+
+
 @pytest.mark.parametrize("q", ["days=x", "days=-1", "days=nan", "days=inf", "days=100000"])
 def test_usage_bad_days(client, q):
     err(client.get(f"/api/printers/{SERIAL}/usage?{q}"), 400, "bad_request")
@@ -474,6 +481,62 @@ def test_undo(client, sm, caplog):
     assert any("usage undo" in rec.getMessage() and e["id"] in rec.getMessage() for rec in caplog.records)
     err(client.post(f"/api/usage/{e['id']}/undo"), 409, "already_undone")
     assert sm.used == [(2, -12.5)]
+
+
+def _uncertain(client, sm):
+    """One entry whose deduction got no answer, as a print's end leaves it."""
+    evidence = {k: v for k, v in entry(job="evidence").items() if k in ("inventory_authority", "spool_registered")}
+    plan = settlement.begin(SERIAL, {"subtask": "bracket", "outcome": "finished"}, 100.0)
+    row = settlement.make_row(plan, {"job": "bracket", "grams": 12.5, "spool_id": 2, "slot": "A1", "observe": False, **evidence},
+                              send=True, used_before=0)
+
+    def down(spool_id, grams):
+        raise InventoryError("connection refused")
+    real, sm.use = sm.use, down
+    settlement.run_plan(SERIAL, plan, sm)
+    settlement.finished(plan)
+    sm.use = real
+    return row["id"]
+
+
+def test_settling_an_uncertain_entry_is_checked_audited_and_taken_once(client, sm, caplog):
+    eid = _uncertain(client, sm)
+    path = f"/api/usage/{eid}/settle"
+    listed = client.get(f"/api/printers/{SERIAL}/usage").json()["entries"]
+    shown = next(e for e in listed if e["id"] == eid)
+    assert shown["error"] == "deduction_uncertain" and shown["attempt"] == 1
+    for body in ({}, {"taken_off": "yes", "attempt": 1}, {"taken_off": True}, {"taken_off": True, "attempt": True}):
+        err(client.post(path, json=body), 400, "bad_request")
+    err(client.post(f"/api/usage/{eid}/undo"), 409, "nothing_to_undo")
+    err(client.post(path, json={"taken_off": True, "attempt": 0}), 409, "already_settled")
+    err(client.post(f"/api/usage/{'f' * 32}/settle", json={"taken_off": True, "attempt": 1}), 404, "not_found")
+    err(client.post("/api/usage/not-an-id/settle", json={"taken_off": True, "attempt": 1}), 404, "not_found")
+    with caplog.at_level(logging.INFO, logger="spoolwarden"):
+        r = client.post(path, json={"taken_off": True, "attempt": 1})
+    assert r.status_code == 200 and r.json()["entry"]["id"] == eid and "error" not in r.json()["entry"]
+    assert sm.used == []
+    assert any("usage settle" in rec.getMessage() and eid in rec.getMessage() for rec in caplog.records)
+    err(client.post(path, json={"taken_off": False, "attempt": 1}), 409, "already_settled")
+    assert sm.used == [] and client.post(f"/api/usage/{eid}/undo").status_code == 200    # an ordinary entry from here on
+
+
+def test_an_uncertain_entry_stays_in_the_list_and_closes_when_its_spool_was_replaced(client, sm, monkeypatch):
+    eid = _uncertain(client, sm)
+    real = time.time()
+    monkeypatch.setattr(usage, "_now", lambda: real + 30 * 86400)
+    assert [e["id"] for e in client.get(f"/api/printers/{SERIAL}/usage?days=1").json()["entries"]] == [eid]
+    sm.spools[2]["registered"] = "2026-06-01T00:00:00Z"
+    answer = {"taken_off": False, "attempt": 1}
+    assert client.post(f"/api/usage/{eid}/settle", json=answer).json()["entry"]["error"] == "spool_changed"
+    assert sm.used == []
+    err(client.post(f"/api/usage/{eid}/settle", json=answer), 409, "already_settled")
+
+
+def test_a_spool_that_cannot_be_identified_keeps_the_entry_open(client, sm):
+    eid = _uncertain(client, sm)
+    sm.spools[2].pop("registered")
+    err(client.post(f"/api/usage/{eid}/settle", json={"taken_off": False, "attempt": 1}), 409, "spool_changed")
+    assert sm.used == [] and client.get(f"/api/printers/{SERIAL}/usage").json()["entries"][0]["attempt"] == 1
 
 
 def test_undo_errors(client, monkeypatch):

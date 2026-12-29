@@ -8,7 +8,8 @@ What lives here & how to add a route:
     - ``router.py``: Declarative ``RouteSpec`` mounter (``route()``, ``mount_routes()``).
     - ``routes_*.py``: Pure top-level route handlers grouped by domain (``routes_core``,
       ``routes_spools``, ``routes_printers``, ``routes_bridge``, ``routes_alerts``,
-      ``routes_intake``, ``routes_enterprise``, ``routes_inventory``).
+      ``routes_intake``, ``routes_enterprise``, ``routes_inventory``, ``routes_security``,
+      ``routes_web_unit``).
 
     To add a route:
     1. Write a top-level ``async def`` handler (<= 60 LOC) in the appropriate ``routes_*.py``
@@ -23,6 +24,7 @@ import logging
 
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
 from starlette.routing import Route
 
 from .. import config, labels, profiles_api, setup_page
@@ -37,20 +39,29 @@ from . import (
     routes_enterprise,
     routes_intake,
     routes_inventory,
+    routes_oauth,
     routes_printers,
+    routes_push,
+    routes_security,
+    routes_web_station,
     routes_spools,
+    routes_web_unit,
 )
+from .commit_unknown import TellUnconfirmed
 from .context import build_context
 from .middleware import (
     ENTERPRISE_WEB_ROUTES,
     HOME_WEB_ROUTES,
     VIEWER_ROUTES,
     WEB_ROUTES,
+    WEB_SAVE_ROUTES,
     _actor_name,
     _authed,
     _device_name,
     _gated,
+    stream_still,
 )
+from .path_check import RefuseControlPaths
 from .router import mount_routes
 
 __all__ = [
@@ -58,12 +69,13 @@ __all__ = [
     "HOME_WEB_ROUTES",
     "VIEWER_ROUTES",
     "WEB_ROUTES",
+    "WEB_SAVE_ROUTES",
     "_actor_name",
     "_device_name",
     "create_app",
 ]
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)    # the API package's logger
 
 
 def _plugin_api_routes(existing_routes: list[Route], on: frozenset[str]) -> list[Route]:
@@ -122,14 +134,19 @@ def create_app(
     printer_routes = [
         *mount_routes(routes_printers.ROUTES),
         *mount_routes(routes_bridge.ROUTES),
-        *camera.routes(ctx.camera_hub, _authed),
+        *camera.routes(ctx.camera_hub, _authed, stream_still),
     ]
     routes: list[Route] = [
         *mount_routes(routes_core.ROUTES),
         *mount_routes(routes_enterprise.ROUTES),
         *mount_routes(routes_spools.ROUTES),
         *mount_routes(routes_inventory.ROUTES),
+        *mount_routes(routes_security.ROUTES),
         *mount_routes(routes_alerts.ROUTES),
+        *mount_routes(routes_web_unit.ROUTES),
+        *mount_routes(routes_push.ROUTES),
+        *mount_routes(routes_oauth.ROUTES),
+        *mount_routes(routes_web_station.ROUTES),
         *routes_intake.intake_routes(ctx),
         *voice_tab.kit_routes(_authed),
         *languages_tab.kit_routes(_authed),
@@ -154,6 +171,8 @@ def create_app(
     routes.extend(_plugin_api_routes(routes, on))
     app = Starlette(
         routes=routes,
+        middleware=[Middleware(RefuseControlPaths),    # before any route or access check
+                    Middleware(TellUnconfirmed)],
         exception_handlers={HTTPException: routes_core.http_error},
     )
     app.state.ctx = ctx

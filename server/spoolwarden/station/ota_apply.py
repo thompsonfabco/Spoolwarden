@@ -129,8 +129,11 @@ def _do(action: str) -> str | None:
     if action == "restart":
         rc = _run(["systemctl", "restart", hostlayout.STATION_UNIT])
         return None if rc == 0 else f"systemctl restart exited with code {rc}"
-    from .. import updates
-    rc = updates.update(config.load())
+    from .. import datastore_mode, update_preflight, updates
+    try:
+        rc = updates.update(config.load())
+    except datastore_mode.DatastoreRefused as exc:
+        return update_preflight.refusal_text(exc)
     return None if rc == 0 else f"update exited with code {rc}"
 
 

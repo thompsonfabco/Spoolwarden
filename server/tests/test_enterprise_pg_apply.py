@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from spoolwarden import apply, config, modules, perms
+from spoolwarden import apply, config, hostlayout, modules, perms, pg_release
 from spoolwarden.apply import Action
 from spoolwarden.enterprise.store import cluster
+from spoolwarden.apply import executor as apply_executor
 from spoolwarden.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,15 @@ def _unit(name: str) -> configparser.ConfigParser:
     return cp
 
 
+@pytest.fixture(autouse=True)
+def _ubuntu_24_04(monkeypatch):
+    """These tests are a 24.04 host's (PostgreSQL 16), whatever runs them; a test that names a file or a major says so."""
+    real = pg_release.distro_major
+    monkeypatch.setattr(pg_release, "distro_major",
+                        lambda os_release=None, **kw: 16 if os_release in (None, Path("/etc/os-release"))
+                        else real(os_release=os_release))
+
+
 class FakeRunner:
     """Injectable command runner for cluster.py and apply.execute."""
 
@@ -50,11 +60,13 @@ class FakeRunner:
         self.calls.append(list(cmd))
         if cmd[:2] == ["pg_lsclusters", "--no-header"]:
             return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(self.lsclusters) + ("\n" if self.lsclusters else ""), stderr="")
-        if cmd[:2] == ["dpkg", "-s"]:
-            rc = 0 if cmd[2] in self.installed_pkgs else 1
+        if "dpkg" in cmd and "-s" in cmd:
+            rc = 0 if cmd[-1] in self.installed_pkgs else 1
             if check and rc != 0:
                 raise subprocess.CalledProcessError(rc, cmd)
-            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+            out = "Status: install ok installed\n" if rc == 0 else ""  # dpkg -s answer for a present package
+            err = "" if rc == 0 else f"package '{cmd[-1]}' is not installed"  # and for an absent one
+            return subprocess.CompletedProcess(cmd, rc, stdout=out, stderr=err)
         if cmd[:2] == ["getent", "group"]:
             rc = 0 if self.has_group else 2
             if check and rc != 0:
@@ -83,7 +95,7 @@ class FakeRunner:
 
 def test_enterprise_module_declares_pg_packages_and_db_maint_timer():
     mod = modules.MODULES["enterprise"]
-    assert mod.apt == ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
+    assert mod.apt == ("postgresql-common", "libpq5")   # apply.plan adds the versioned ones
     assert "filament-kit-egress.timer" in mod.units
     assert "filament-kit-db-maint.timer" in mod.units
     assert apply._unit_files("filament-kit-db-maint.timer") == [
@@ -99,7 +111,7 @@ def test_plan_module_off_has_zero_pg_packages_or_db_actions():
             cfg["station"]["allow"] = ["hub.example.lan"]
         acts = apply.plan(cfg, resolve=lambda h: [h])
         apts = set(_of(acts, "apt"))
-        assert not apts & set(cluster.PG_APT_PACKAGES)
+        assert not apts & set(pg_release.packages(16))
         assert not [a for a in acts if a.kind in ("enterprise_db_prep", "enterprise_db")]
         assert "filament-kit-db-maint.timer" not in _of(acts, "install_unit")
         assert "filament-kit-db-maint.timer" not in _of(acts, "enable")
@@ -146,7 +158,18 @@ def test_enterprise_key_units_excludes_backup_service():
         "filament-kit.service",
         "filament-kit-setup@.service",
         "filament-kit-setup-job@.service",
+        hostlayout.BUILD_UNIT,
     )
+
+
+def test_the_preset_build_gets_the_key_and_loses_it_again_and_the_library_job_never_does(tmp_path):
+    ex = apply_executor._Exec(lambda argv: None, tmp_path, tmp_path)
+    build, library = (tmp_path / apply_systemd_units.ENTERPRISE_KEY_DROPIN.format(unit=u).lstrip("/")
+                      for u in (hostlayout.BUILD_UNIT, hostlayout.LIBRARY_UNIT))
+    assert apply_systemd_units._write_enterprise_key_dropins(ex, True)
+    assert "LoadCredentialEncrypted=enterprise_master_key:" in build.read_text(encoding="utf-8") and not library.exists()
+    assert apply_systemd_units._write_enterprise_key_dropins(ex, False)
+    assert not build.exists()
 
 
 def test_local_db_dropin_text_has_wants_after_supplementary_group_and_limit_core():
@@ -199,6 +222,10 @@ def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_d
     for unit in ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service"):
         p = root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf"
         assert p.is_file() and "LimitCORE=0" in p.read_text(encoding="utf-8")
+    for unit in apply_systemd_units.INVENTORY_DB_UNITS:
+        text = (root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert text.startswith("[Service]\nSupplementaryGroups=spoolwarden-db\nLimitCORE=0\n")
+        assert "Wants=" not in text and "After=" not in text      # the inventory starts without a database
     pg_drop = root / "etc/systemd/system/postgresql@16-spoolwarden.service.d/40-spoolwarden.conf"
     assert pg_drop.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
 
@@ -210,8 +237,14 @@ def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_d
     assert not any(c[:2] == ["systemctl", "restart"] for c in second_calls)
 
 
-def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeypatch):
+@pytest.fixture
+def systemd_on(monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+
+
+def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeypatch, systemd_on):
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
     root = tmp_path / "root"
     ent = config.paths().etc / "enterprise"
     ent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +283,62 @@ def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeyp
     assert "LoadCredential=db_r.crt" in kit_remote.read_text(encoding="utf-8")
     kit_core = root / "etc/systemd/system/filament-kit.service.d/40-enterprise-db.conf"
     assert kit_core.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
+
+
+def test_inventory_dropins_follow_the_layout_the_credentials_and_the_switch(tmp_path, monkeypatch, systemd_on):
+    """Remote: credentials whose source exists, the pinned address and no socket group. Local: the group and no remote
+    drop-in. Off: nothing left. The inventory units are never restarted: nothing uses the credentials yet."""
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "sync", lambda source: None)    # no CA file behind this stand-in (D676)
+    root, folder = tmp_path / "root", f"{hostlayout.ETC_DIR}/enterprise"
+    ent = config.paths().etc / "enterprise"
+    ent.mkdir(parents=True, exist_ok=True)
+    (ent / "database.xml").write_text(
+        '<enterprise-database version="1"><server mode="remote" host="pg1.corp.example" hostaddr="10.20.0.15" port="5432" '
+        f'dbname="sw_hub" sslmode="verify-full" sslrootcert="{folder}/db/ca.pem" auth="cert"/>'
+        "</enterprise-database>\n", encoding="utf-8")
+    monkeypatch.setattr(cluster, "database_xml_path", lambda: Path(f"{folder}/database.xml"))
+    real_read = cluster.read_database_config
+    monkeypatch.setattr(cluster, "read_database_config", lambda *a: real_read(ent / "database.xml"))
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (40, 0))
+    source = root / folder.lstrip("/")
+    (source / "db").mkdir(parents=True)
+    for name in ("database.xml", "db/inventory_r.crt", "db/inventory_r.key"):       # no certificate for the writer yet
+        (source / name).write_text("x", encoding="utf-8")
+    units = [root / f"etc/systemd/system/{unit}.d" for unit in apply_systemd_units.INVENTORY_DB_UNITS]
+
+    runner = FakeRunner()
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+    for unit in units:
+        core = (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert core == ("[Service]\nLimitCORE=0\n"
+                        "RuntimeDirectory=spoolwarden-inventory\nRuntimeDirectoryPreserve=yes\n"
+                        f"LoadCredential=database.xml:{folder}/database.xml\n"
+                        "SetCredential=database.xml:spoolwarden-missing\n")
+        wide = (unit / "41-enterprise-db-remote.conf").read_text(encoding="utf-8")
+        assert "IPAddressAllow=10.20.0.15/32\n" in wide and "inventory_w" not in wide
+        for suffix in ("crt", "key"):
+            assert (f"LoadCredential=inventory_r.{suffix}:{folder}/db/inventory_r.{suffix}\n"
+                    f"SetCredential=inventory_r.{suffix}:spoolwarden-missing\n") in wide
+    assert not any("inventory" in " ".join(map(str, call)) for call in runner.calls)
+
+    # the next apply without the source names it no more
+    (source / "database.xml").unlink()
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+    assert "Credential" not in (units[0] / "40-enterprise-db.conf").read_text(encoding="utf-8")
+
+    def put(dest, data):
+        path = root / dest.lstrip("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    ex = SimpleNamespace(root=root, dry=False, write=lambda dest, data, mode: put(dest, data))
+    assert apply_systemd_units._write_enterprise_db_dropins(ex, on=True, local=True, major=16)
+    for unit in units:
+        assert "SupplementaryGroups=spoolwarden-db\n" in (unit / "40-enterprise-db.conf").read_text(encoding="utf-8")
+        assert not (unit / "41-enterprise-db-remote.conf").exists()
+    assert apply_systemd_units._write_enterprise_db_dropins(ex, on=False)
+    assert not any(unit.joinpath("40-enterprise-db.conf").exists() for unit in units)
 
 
 def test_execute_enterprise_db_off_carries_events_stops_cluster_and_removes_dropins(tmp_path, monkeypatch):
@@ -429,11 +518,15 @@ def test_the_listing_tells_a_failed_command_from_no_clusters():
         raise FileNotFoundError(cmd[0])
     assert cluster.list_clusters_checked(run=missing) == []                         # no PostgreSQL yet: none
     assert cluster.list_clusters_checked(run=missing, missing_is_empty=False) is None   # the snapshot says nothing
-    assert cluster.snapshot_preexisting_pg(run=missing)["preexisting_main_clusters"] is None
+    def no_listing(cmd, **kw):
+        if "dpkg" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "package is not installed")
+        return missing(cmd)
+    assert cluster.snapshot_preexisting_pg(run=no_listing)["preexisting_main_clusters"] is None
     assert cluster.list_clusters_checked(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "")) is None
     assert cluster.list_clusters_checked(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", "")) == []
-    assert cluster.snapshot_preexisting_pg(run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""))[
-        "preexisting_main_clusters"] is None
+    assert cluster.snapshot_preexisting_pg(run=lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "package is not installed"))["preexisting_main_clusters"] is None
 
 
 # The only lines that may name pg_dropcluster, by file and exact content: two owner-run commands on the Hub's own
@@ -445,7 +538,9 @@ PG_DROPCLUSTER_LINES = {
     ("enterprise/store/cluster.py",
      "f\"If it is not needed, you can remove it with: sudo pg_dropcluster --stop {c['major']} {c['name']}\""),
     ("uninstall.sh", "if command -v pg_dropcluster >/dev/null 2>&1; then"),
-    ("uninstall.sh", 'pg_dropcluster --stop "$v" spoolwarden || true'),
+    ("uninstall.sh", 'pg_dropcluster --stop "$1" spoolwarden || true      # what is left says whether it worked, not its status'),
+    ("uninstall.sh", "if ! command -v pg_dropcluster >/dev/null 2>&1 || ! command -v pg_conftool >/dev/null 2>&1; then"),
+    ("uninstall.sh", 'by_hand=${missing:-"When its data is deleted, run: pg_dropcluster $1 spoolwarden"}'),
 }
 
 
@@ -515,7 +610,8 @@ def test_cluster_conf_table_wal_level_replica_and_no_socket_group():
 
 def test_pg_hba_and_pg_ident_rules():
     hba = cluster.render_pg_hba()
-    for role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
+    for role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup",
+                 "sw_inventory_r", "sw_inventory_w"):
         assert f"local   spoolwarden   {role}" in hba
         assert "peer map=spoolwarden" in hba
     assert "local   all           all                       reject" in hba
@@ -528,6 +624,8 @@ def test_pg_hba_and_pg_ident_rules():
     assert "spoolwarden    filament-kit-web    sw_web_r" in ident
     for root_role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
         assert f"spoolwarden    root                {root_role}" in ident
+    for role in ("sw_inventory_r", "sw_inventory_w"):
+        assert [line.split()[1] for line in ident.splitlines() if line.endswith(role)] == ["spoolwarden-inventory"]
 
 
 def test_stray_main_warning_names_only_clusters_made_since_the_snapshot(capsys):
@@ -594,6 +692,28 @@ def test_cluster_info_start_stop_ensure_running_and_drift(tmp_path, monkeypatch)
     assert events_seen == [["pg_hba.conf"]]
     assert hba_path.read_text(encoding="utf-8") == cluster.render_pg_hba()
     assert ["systemctl", "restart", "postgresql@16-spoolwarden.service"] in runner.calls
+
+
+def test_the_previous_releases_access_files_are_an_upgrade_and_one_changed_byte_is_drift(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    cluster._apply_managed_config(16, root=root, initial=True, emit_drift=False)
+    folder = cluster.cluster_etc_dir(16, root=root)
+    current = {name: (folder / name).read_text(encoding="utf-8") for name in ("pg_hba.conf", "pg_ident.conf")}
+    earlier = {name: "".join(line for line in text.splitlines(keepends=True) if "sw_inventory_" not in line)
+               for name, text in current.items()}
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cluster, "_emit_drift_event", lambda drifted: seen.append(list(drifted)))
+
+    def reapply(texts):
+        for name, text in texts.items():
+            (folder / name).write_bytes(text.encode("utf-8"))
+        runner = FakeRunner()
+        cluster.reapply_config(major=16, root=root, run=runner)
+        assert {name: (folder / name).read_text(encoding="utf-8") for name in current} == current
+        return ["systemctl", "restart", "postgresql@16-spoolwarden.service"] in runner.calls
+
+    assert earlier != current and reapply(earlier) and seen == []       # the restart stays, the drift event does not
+    assert reapply({"pg_hba.conf": earlier["pg_hba.conf"] + "\n"}) and seen == [["pg_hba.conf"]]
 
 
 # ---------------------------------------------------------------- perms.py (Plan Review 2 change 9.4)
@@ -667,7 +787,8 @@ def test_db_maint_service_and_timer_and_egress_hardening():
     assert svc["PrivateTmp"] == "yes"
     assert svc["LimitCORE"] == "0"
     rw_paths = svc["ReadWritePaths"].split()
-    assert "/etc/filament-kit" in rw_paths
+    assert rw_paths == ["/etc/filament-kit", "-/var/backups/filament-kit", "-/var/lib/filament-kit",
+                        "-/etc/spoolwarden-authority"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in rw_paths)
 
     tmr = _unit("filament-kit-db-maint.timer")

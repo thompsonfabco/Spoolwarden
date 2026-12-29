@@ -25,17 +25,19 @@ at or under the running-low weight of Settings > Alerts) when the kit's own view
 from __future__ import annotations
 
 from spoolwarden.inventory_backends import configured_client
+from spoolwarden.inventory_client import InventoryError
 from spoolwarden.inventory_identity import authority_id
 from spoolwarden.inventory_port import inventory_provider
 
 import json
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import anyio
 
-from .. import alerts, config, inventory, reorder, shopping_list, storage, tagsources, tags
+from .. import alerts, config, datastore_mode, inventory, reorder, shopping_list, storage, tagsources, tags
 from ..bridge import registry, status
 from ..spoolman import Spoolman, SpoolmanError
 
@@ -62,8 +64,9 @@ def _loaded(location: str | None) -> dict | None:
     return {"printer_id": serial, "printer": name, "slot": slot}
 
 
-def view(spool: dict, low_g: float) -> dict:
-    v = inventory.spool_view(spool)
+def view(spool: dict, low_g: float, ctx=None) -> dict:
+    """`ctx` (`inventory.view_context()`): give it for a list, so the registry and alert settings are read once."""
+    v = inventory.spool_view(spool, ctx)
     if "loaded" not in v:
         v["loaded"] = _loaded(v["location"])
     if "low" not in v:
@@ -98,7 +101,7 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     """The newest usage entry that names the spool, over every printer's log (the logs the kit keeps for undo)."""
     from ..bridge import usage
     from .. import enterprise, spool_passport
-    if enterprise.is_enabled():
+    if enterprise.auth_enabled():
         return None
     best = None
     try:
@@ -111,6 +114,24 @@ def _last_use(spool: dict, authority: str) -> dict | None:
     except Exception:  # noqa: BLE001 - the log is a convenience: a spool without it still shows
         return None
     return {"at": best[0].get("at"), "printer": best[1], "grams": best[0].get("grams")} if best else None
+
+
+def inventory_refusal(e: InventoryError):
+    """The native inventory service's database mode refusal as the page's Refused(503) with its reason and action, and
+    its maintenance refusal as a 503 with the catalogue's sentence (never 502); None for any other inventory error."""
+    from ..api.middleware import maintenance_text
+    from ..setup_page import Refused
+    refused = datastore_mode.refusal_from(e)
+    busy = maintenance_text(e) if refused is None else None
+    if refused is None and busy is None:
+        return None
+    partial = getattr(e, "partial", None)       # an AddFailed wrapping the refusal keeps the spools it already made
+    extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+    if busy is not None:
+        return Refused(503, busy, code="inventory_maintenance", **extra)
+    fields = datastore_mode.refusal_fields(refused)
+    return Refused(503, fields["message"], code=fields["code"], reason=fields["reason"], mode=fields["mode"],
+                   action=fields["action"], **extra)
 
 
 def routes(page) -> list[tuple]:
@@ -134,7 +155,15 @@ def routes(page) -> list[tuple]:
         except SpoolmanError as e:
             if e.status == 404:
                 raise Refused(404, "no such spool") from None
-            raise Refused(502, "The inventory is not reachable" if e.status is None else str(e)) from None
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise Refused(502, "The inventory is not reachable" if e.status is None else e.shown) from None
+        except Exception as e:  # noqa: BLE001 - only a mode or maintenance refusal (direct or AddFailed-wrapped) is mapped
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise
 
     def low_g() -> float:
         return alerts.load()["running_low_g"]
@@ -145,6 +174,8 @@ def routes(page) -> list[tuple]:
             raise Refused(400, f"filter must be one of {', '.join(filters())}", field="filter")
         low = low_g()
         words = q.lower().split()
+        # A search for one spool number finds that spool even when it is emptied; no list shows the others.
+        named = int(words[0].lstrip("#")) if len(words) == 1 and re.fullmatch(r"#?[0-9]{1,18}", words[0]) else None
         rows = []
         cfg = config.load()
         if sort not in ("id_asc", "id_desc"):
@@ -152,14 +183,15 @@ def routes(page) -> list[tuple]:
         if (expected is not None or filament_id is not None) and authority_id(cfg) != expected:
             raise Refused(409, "Inventory authority changed. Reload the inventory.")
         client = configured_client(cfg, default=Spoolman)
-        for s in sorted(inventory_provider(client).list_spools(), key=lambda x: x.get("id") or 0,
+        ctx = inventory.view_context()
+        for s in sorted(inventory_provider(client).list_spools(archived=named is not None), key=lambda x: x.get("id") or 0,
                         reverse=sort == "id_desc"):
             if visible is not None and not visible(s):
                 continue
             if filament_id is not None and (s.get("filament") or {}).get("id") != filament_id:
                 continue
-            v = view(s, low)
-            if v["state"] == "empty" or not all(w in _words(s, v) for w in words):
+            v = view(s, low, ctx)
+            if (named is None or v["id"] != named) and (v["state"] == "empty" or not all(w in _words(s, v) for w in words)):
                 continue
             if flt in ("sealed", "opened") and v["state"] != flt or flt == "loaded" and not v["loaded"] or flt == "low" and not v["low"]                     or flt == "checked_out" and not v.get("checked_out"):
                 continue
@@ -265,7 +297,7 @@ def routes(page) -> list[tuple]:
     async def get_passport(request, body):
         from .. import audit_read, demo, enterprise, spool_passport
 
-        enterprise_on = enterprise.is_enabled()
+        enterprise_on = enterprise.auth_enabled()
         user = getattr(request.state, "enterprise_user", None)
         if enterprise_on and user is not None and not await anyio.to_thread.run_sync(
                 page._rbac_allowed, user, "GET", "/setup/api/activity"):

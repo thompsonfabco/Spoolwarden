@@ -2,6 +2,7 @@ package com.thompsonfabco.spoolwarden.ui.pair
 
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
+import com.thompsonfabco.spoolwarden.net.InventoryLabelSnapshot
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -29,6 +30,10 @@ fun inventoryLabelRef(text: String): String? = BOUND_LABEL.matchEntire(text.trim
  */
 fun labelSpoolNumber(text: String): Int? =
     LABEL_ADDRESS.matchEntire(text.trim())?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+
+/** The one line of what a bound label opened: id, name, material and place, without the parts the Hub does not have. */
+internal fun labelFacts(record: InventoryLabelSnapshot): String =
+    listOfNotNull(record.id.content, record.name, record.material, record.location).filter { it.isNotBlank() }.joinToString(" · ")
 
 /** What the Hub said of a label's spool number. */
 internal sealed interface LabelLookup {

@@ -2,6 +2,7 @@
 import logging
 import ssl
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -9,13 +10,15 @@ import anyio.to_thread
 import uvicorn
 from uvicorn.main import STARTUP_FAILURE
 
-from . import config, demo, event_sink, logging_cfg, modules, watch
+from . import __version__, config, database_ask, datastore_mode, demo, event_sink, hub_jobs, logging_cfg, modules, moved_store, procguard, watch
 from .api import create_app
+from .inventory import outbox
 from .bridge import camera, discovery, family, mapping, registry, usage
 from .bridge.connection import Manager
 from .bridge.klipper import discovery as klipper_discovery
 from .bridge.klipper.manager import KlipperFamily
 from .demo import printers as demo_printers
+from .inventory import save_replay
 from .inventory_client import InventoryClient
 from .inventory_backends import configured_client
 
@@ -26,10 +29,22 @@ CONNECTED = {"connected", "needs_developer_mode"}  # Manager states with a live 
 REGISTRY_ERROR_EVERY = 60.0  # seconds between log lines about an unreadable printer registry
 
 
+def recover_mapping(mapper) -> None:
+    """Check for pending slot snapshots at Hub start. A database mode refusal is logged with its reason and action
+    and the Hub still starts (diagnostics stay reachable); any other failure is logged as before."""
+    try:
+        mapper.recover_pending()
+    except datastore_mode.DatastoreRefused as e:
+        log.warning("mapping: pending slot snapshots not checked: %s; %s", e, e.action)
+    except Exception:
+        log.exception("mapping: cannot check for pending slot snapshots")
+
+
 def discovery_callback(manager):
     """The SSDP listener's `on_found`. A configured printer the manager is connected to keeps its IP whatever an
     announcement says (an announce from elsewhere cannot steer the Access Code to another host); the registry
-    logs every IP change of a configured printer. An unreadable registry is logged at most once a minute."""
+    logs every IP change of a configured printer. An unreadable registry, or a database that does not give it, is
+    logged at most once a minute."""
     last_error = [float("-inf")]
 
     def found(info: dict) -> None:
@@ -41,30 +56,45 @@ def discovery_callback(manager):
         keep = manager.state(serial) in CONNECTED
         try:
             registry.detected(serial, info["ip"], info.get("model", ""), info.get("name", ""), keep_ip=keep)
-        except registry.RegistryError as e:
+        except (registry.RegistryError, datastore_mode.DatastoreRefused, moved_store.StoreError) as e:
             now = time.monotonic()
             if now - last_error[0] >= REGISTRY_ERROR_EVERY:
                 last_error[0] = now
-                log.error("printer discovery: %s", e)
+                if isinstance(e, registry.RegistryError):
+                    log.error("printer discovery: %s", e)
+                else:
+                    log.warning("printer discovery paused (%s): %s", *datastore_mode.pause_note(e))
     return found
 
 
 def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=None, tracker=None, mapper=None,
-                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None, extra_providers=()):
+                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None, extra_providers=(),
+                     gateway_camera=None, saves=None):
     """Starlette lifespan: the printer connection manager and the SSDP listener live as long as the app.
     A listener that cannot bind (port in use) is logged and skipped; printers already set up still work.
     The slot mapper (if given) restores, once its printer is connected and idle, any slot snapshot a killed job
     left; on the way out it stops a running mapping job and waits for its restore BEFORE the printer connections
     close (a restore needs them). Then the usage tracker (if given) stops taking new jobs, and the camera hub (if
     given) stops every camera source, so no ffmpeg outlives the app. The event watcher and the 5-minute loop (if
-    given) start with the printers and stop first."""
+    given) start with the printers and stop first. The gateway camera source (if given) is registered on the app
+    once every printer provider has started, and withdrawn before they stop. The keeper of unfinished saves (if given)
+    starts before the printers and stops after them."""
     @asynccontextmanager
     async def lifespan(app):
         from . import webhooks
+        from .enterprise.store.datastore_epoch import EpochWorker
+        epoch_worker = EpochWorker()
         webhook_stop = webhooks.start()
         listener = None
         started = []
         try:
+            epoch_worker.start()
+            _make_push_key()
+            _wake_pending_build()
+            if saves is not None:
+                saves.start()
+            if tracker is not None:
+                tracker.recover()             # what a stop left open, before this start sees a print end
             if manager is not None:
                 if not demo.is_on():          # no listening on the network in the demo
                     try:
@@ -84,15 +114,16 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
             if enterprise_scheduler is not None:
                 enterprise_scheduler.start()
             if mapper is not None:
-                try:
-                    mapper.recover_pending()
-                except Exception:
-                    log.exception("mapping: cannot check for pending slot snapshots")
+                recover_mapping(mapper)
+            if gateway_camera is not None:
+                app.state.gateway_camera_source = gateway_camera
             yield
         finally:
+            if gateway_camera is not None:
+                app.state.gateway_camera_source = None
             webhook_stop.set()
             try:
-                for events_part in (enterprise_scheduler, loop, watcher):
+                for events_part in (epoch_worker, enterprise_scheduler, loop, watcher):
                     if events_part is not None:
                         await anyio.to_thread.run_sync(events_part.stop)
                 if mapper is not None:
@@ -113,10 +144,20 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                     await anyio.to_thread.run_sync(listener.stop)
                 if tracker is not None:
                     tracker.stop()
+                if saves is not None:
+                    saves.stop()
             finally:
                 if camera_hub is not None:
                     await anyio.to_thread.run_sync(camera_hub.shutdown)
     return lifespan
+
+
+def gateway_camera(enabled, hub):
+    """The print management gateway's source for the printers' cameras, or None while that module is off."""
+    if "print_management" not in enabled:
+        return None
+    from .plugins.print_management.gateway.media_relay import GatewayCameraSource
+    return GatewayCameraSource(hub)
 
 
 class _NoHub:
@@ -136,6 +177,22 @@ class _Server(uvicorn.Server):
     def __init__(self, config: uvicorn.Config, on_exit):
         super().__init__(config)
         self._on_exit = on_exit
+        self._jobs = None       # the socket on which the catalog job asks for what needs the master key
+
+    async def startup(self, sockets=None) -> None:
+        """The job socket opens only once the port is bound: a second Hub, which cannot bind it, never touches the
+        running Hub's socket."""
+        await super().startup(sockets=sockets)
+        database_ask.started()
+        if self.started and not config.START_SHORT.is_set():    # a short start is ended and made again
+            _report_start()
+        if self.started:
+            self._jobs = hub_jobs.start()
+
+    async def shutdown(self, sockets=None) -> None:
+        if self._jobs is not None:
+            await anyio.to_thread.run_sync(self._jobs.stop)
+        await super().shutdown(sockets=sockets)
 
     def handle_exit(self, sig, frame) -> None:
         try:
@@ -144,16 +201,34 @@ class _Server(uvicorn.Server):
             super().handle_exit(sig, frame)
 
 
+def _report_start() -> None:
+    """Records that the Hub started, on its own thread: the start neither waits for it nor fails with it."""
+    def send() -> None:
+        try:
+            event_sink.emit_stored("hub.started", "hub", {"version": __version__})
+        except Exception as e:  # noqa: BLE001 - an event that cannot be written must not touch the Hub
+            log.warning("the start of the Hub could not be recorded: %s", type(e).__name__)
+    threading.Thread(target=send, daemon=True, name="hub-started").start()
+
+
 def serve(app, hub, **kw) -> None:
     """Run uvicorn. A server that never started (port in use, bad certificate ...) exits with uvicorn's
     STARTUP_FAILURE code 3 so systemd's `Restart=on-failure` retries; Ctrl-C ends quietly, as `uvicorn.run`."""
     server = _Server(uvicorn.Config(app, **kw), hub.begin_stop)
+    again = None
+    if config.START_SHORT.is_set():     # started without the database: restart once the settings read
+        def end() -> None:
+            hub.begin_stop()
+            server.should_exit = True
+        again = config.when_settings_return(end)
     try:
         server.run()
     except KeyboardInterrupt:
         pass
     if not server.started:
         sys.exit(STARTUP_FAILURE)
+    if again is not None and again.is_set():
+        sys.exit(1)     # not a clean end: systemd's `Restart=on-failure` starts it with all of its settings
 
 
 def _browser(on_found):
@@ -184,6 +259,10 @@ def event_parts(sm, manager=None, klipper=None, mapper=None, *, ctx=None):
         from . import status
         return status.collect()
     loop = watch.Loop(inventory=sm, watcher=watcher, rows=check_rows)
+    from .profiles import builds
+    loop.build_wake = builds.wake_pending
+    if klipper is not None:      # the demo's pretend family has no catch-up
+        loop.klipper_catch_up = lambda: getattr(klipper, "catch_up_waiting", lambda: None)()
     if ctx is not None:
         from .core.maintenance import MaintenanceLoop
 
@@ -218,9 +297,35 @@ def extra_printer_providers(sm, cfg):
     return providers
 
 
+def _make_push_key() -> None:
+    """ENTERPRISE_PG: the web unit cannot write, so the Hub makes the push key at its start. A failure is logged and
+    the start goes on; the sender asks for the key again when it needs it."""
+    try:
+        if moved_store.in_database("O17"):
+            from .web import push
+            push.vapid()
+    except Exception as e:  # noqa: BLE001 - no push key must not stop the Hub
+        log.warning("the push key could not be made at start: %s", type(e).__name__)
+
+
+def _wake_pending_build() -> None:
+    """A profile build asked for in the database whose wake was lost. A failure is logged and the start goes on."""
+    try:
+        from .profiles import builds
+        builds.wake_pending()
+    except Exception as e:  # noqa: BLE001 - a lost wake must not stop the Hub
+        log.warning("the pending profile build could not be checked at start: %s", type(e).__name__)
+
+
 def main() -> None:
-    cfg = config.load()
+    with database_ask.starting():     # a database that is away is waited for once, not step by step
+        _run()
+
+
+def _run() -> None:
+    cfg = config.load_for_start()
     logging_cfg.configure(cfg)
+    procguard.close_to_account()      # before any secret is read: the catalog update shares this account
     etc = config.paths().etc
     on = modules.enabled(cfg)
     sm = configured_client(cfg, default=InventoryClient)
@@ -229,7 +334,8 @@ def main() -> None:
         klipper = demo_printers.Switch(klipper, demo_printers.Family("klipper", sm))
     providers = extra_printer_providers(sm, cfg)
     ent_kw: dict = {"extra_providers": tuple(providers.values())} if providers else {}
-    if "enterprise" in on:
+    ent_kw["saves"] = save_replay.Keeper(sm)
+    if "enterprise" in on or datastore_mode.postgres_bound():
         from . import enterprise
         ent_sched = getattr(enterprise, "scheduler", None)
         if ent_sched is not None:
@@ -247,7 +353,8 @@ def main() -> None:
                          enabled_modules=on)
         watcher, loop = event_parts(sm, manager, klipper, mapper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(manager, camera_hub=hub, tracker=tracker, mapper=mapper,
-                                                       klipper=klipper, watcher=watcher, loop=loop, **ent_kw)
+                                                       klipper=klipper, watcher=watcher, loop=loop,
+                                                       gateway_camera=gateway_camera(on, hub), **ent_kw)
     elif klipper is not None or providers:
         # Klipper or contributed printers only: no Bambu Manager, SSDP listener, usage tracker or slot mapper
         printers = family.Printers(bambu=None, klipper=klipper, providers=providers)
@@ -256,7 +363,7 @@ def main() -> None:
         app = create_app(sm, printers=printers, camera_hub=hub, mapper=object(), enabled_modules=on)
         watcher, loop = event_parts(sm, None, klipper, ctx=app.state.ctx)
         app.router.lifespan_context = printer_lifespan(None, camera_hub=hub, klipper=klipper, watcher=watcher,
-                                                       loop=loop, **ent_kw)
+                                                       loop=loop, gateway_camera=gateway_camera(on, hub), **ent_kw)
     else:
         # no bridge at all: the printer routes answer 409 module_off and never reach these stand-ins
         hub = _NoHub()
@@ -266,6 +373,7 @@ def main() -> None:
             from .plugins.print_management.external_runs import ExternalRuns
             loop.production_health = ExternalRuns(None).tick
         app.router.lifespan_context = printer_lifespan(None, loop=loop, **ent_kw)
+    threading.Thread(target=outbox.at_start, args=(cfg,), name="inventory-outbox", daemon=True).start()
     serve(app, hub, **serve_options(cfg, etc))
 
 
@@ -286,13 +394,13 @@ def serve_options(cfg: dict, etc) -> dict:
         "forwarded_allow_ips": "",
         "access_log": False,
     }
-    if "enterprise" in modules.enabled(cfg):
+    if datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(cfg):
         from . import enterprise
         from .enterprise.store.errors import StoreUnavailable
         ca_path = etc / "enterprise" / "mtls_ca.pem"
         try:
             mtls = enterprise.policy.get_toggles().get("mtls_enabled")
-        except StoreUnavailable as exc:
+        except (StoreUnavailable, datastore_mode.DatastoreRefused) as exc:
             # the base functions run with the database down (design 10.1): the server starts with the last known
             # network policy's client-certificate setting (network-lkg.xml); with none, it asks for client
             # certificates wherever they could be on (mTLS cannot be turned on without the Enterprise CA)

@@ -386,6 +386,8 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "require", lambda: "/etc/ca-copy.pem")    # no CA here
     calls: list[dict[str, Any]] = []
 
     def fake_validate(cfg, *, server_version_num=None, server_encoding=None, role_attrs=None):
@@ -446,7 +448,8 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
         '          sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert" min_tls="TLSv1.3"/>'
         '  <roles service_r="hub_service_r" service_w="hub_service_w" web_r="hub_web_r" '
         '         helper_r="hub_helper_r" helper_w="hub_helper_w" owner="hub_owner" '
-        '         backup="hub_backup" views="hub_views" ctx="hub_ctx" mint="hub_mint" api="hub_api"/>'
+        '         backup="hub_backup" views="hub_views" ctx="hub_ctx" mint="hub_mint" api="hub_api" '
+        '         inventory_r="hub_inventory_r" inventory_w="hub_inventory_w"/>'
         "</enterprise-database>"
     )
     params = conninfo.build_conninfo_params(cfg, "service_r")
@@ -455,7 +458,12 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
     assert params["sslmode"] == "verify-full"
     assert params["ssl_min_protocol_version"] == "TLSv1.3"
     assert params["gssencmode"] == "disable"
-    assert params["target_session_attrs"] == "read-write"
+    assert params["target_session_attrs"] == "primary"
+    for role in conninfo.LOGIN_ROLE_KEYS:
+        aliased = conninfo.build_conninfo_params(cfg, role)
+        assert aliased["user"] == f"hub_{role}"
+        expected = "read-write" if role in ("service_w", "helper_w", "owner", "inventory_w") else "primary"
+        assert aliased["target_session_attrs"] == expected
     assert params["require_auth"] == "none"
     assert params["sslcert"] == str(cred_dir / "db_r.crt")
     assert params["sslkey"] == str(cred_dir / "db_r.key")
@@ -661,6 +669,35 @@ def test_self_check_passes_and_enforces_every_refusal(tmp_path: Path) -> None:
             restore_pending_file=marker,
         )
     assert exc_new.value.compatible_from == future_version
+
+
+def test_self_check_hands_a_remote_server_to_the_delegate_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check after connecting (§7.5) is the delegate's: its refusal ends the self-check, local mode never asks it."""
+    remote = conninfo.parse_database_xml(
+        '<enterprise-database version="1">'
+        '  <server mode="remote" host="pg1.corp.example" hostaddr="10.20.0.15" port="5432" dbname="sw" '
+        '          sslmode="verify-full" sslrootcert="/etc/ca.pem" auth="scram-sha-256"/>'
+        "</enterprise-database>"
+    )
+    asked: list[dict[str, Any]] = []   # what each call of the delegate check was given
+
+    def refuse(raw, *, server_version_num=None, server_encoding=None, role_attrs=None):
+        asked.append({"version": server_version_num, "encoding": server_encoding, "attrs": role_attrs})
+        raise RoleCheckError("the delegate check refused this server", check="delegate_test")
+
+    monkeypatch.setattr(conninfo, "_validate_remote_delegate", refuse)
+    marker = tmp_path / "restore-pending.xml"        # absent: no restore is pending
+    role = remote.roles["service_r"]
+    conn = _make_self_check_conn(cur_user=role, sess_user=role, process_role=role)
+    with pytest.raises(RoleCheckError) as refused:
+        pool.run_self_check(conn, remote, "service_r", restore_pending_file=marker)
+    assert refused.value.check == "delegate_test"
+    assert len(asked) == 1 and asked[0]["version"] == 160004 and asked[0]["encoding"] == "UTF8"
+    assert asked[0]["attrs"]["role_key"] == "service_r" and asked[0]["attrs"]["current_user"] == role
+
+    asked.clear()
+    pool.run_self_check(_make_self_check_conn(), _local_cfg(), "service_r", restore_pending_file=marker)
+    assert asked == []                                # a local server is not asked
 
 
 # ---------------------------------------------------------------------------
@@ -924,6 +961,28 @@ def test_tx_event_validation_sanitization_and_commit_rules(monkeypatch: pytest.M
 # ---------------------------------------------------------------------------
 # 6. Live PostgreSQL integration tests (Linux / sw_pg fixtures)
 # ---------------------------------------------------------------------------
+
+
+def test_live_read_only_roles_connect_to_primary(pg_cluster, pg_db, monkeypatch) -> None:
+    """Use the fixture transport to test the remote session selector against real role defaults."""
+    from spoolwarden.enterprise.store import server_ca
+    monkeypatch.setattr(server_ca, "require", lambda: "/etc/ca-copy.pem")    # no CA here
+    psycopg, _ = pool._import_psycopg()
+    cfg = conninfo.parse_database_xml(
+        '<enterprise-database version="1">'
+        '  <server mode="remote" host="pg.example" hostaddr="10.20.0.15" port="5432" '
+        '          dbname="sw" sslmode="verify-full" sslrootcert="/etc/ca.pem" auth="cert"/>'
+        "</enterprise-database>"
+    )
+    for role in ("service_r", "web_r", "helper_r", "backup"):
+        params = conninfo.build_conninfo_params(cfg, role)
+        dsn = pg_cluster.conninfo(dbname=pg_db, user=params["user"])
+        with psycopg.connect(dsn, target_session_attrs=params["target_session_attrs"]) as conn:
+            assert conn.execute("SHOW default_transaction_read_only").fetchone() == ("on",)
+            assert conn.execute("SELECT pg_is_in_recovery()").fetchone() == (False,)
+        with pytest.raises(psycopg.OperationalError):
+            with psycopg.connect(dsn, target_session_attrs="read-write"):
+                pytest.fail(f"{role} unexpectedly opened a writable session")
 
 
 def test_live_store_open_handles_and_health(pg_db, pg_role_conn) -> None:

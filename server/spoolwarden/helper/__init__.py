@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from . import _jobs
 from .dispatch import BASE_NO_CODE_OPS, LOCKED_OPS, NO_CODE_OPS, OPS, OP_REGISTRY, _SCHEMAS
+from .access import may_start
 from .ops_printers import station_url_error
 from .ops_storage import GENERAL, SETTINGS, SHARE_KEY, general_value
 from .ops_system import _SETUP_NAME, journal_units
@@ -97,6 +98,7 @@ __all__ = [
     "job_run",
     "job_unit",
     "journal_units",
+    "may_start",
     "main",
     "normalise",
     "run_dir",

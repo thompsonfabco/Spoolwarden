@@ -42,7 +42,7 @@ def printer_view(pid, decision, days, now):
     state["downtime"] = [r for r in state["downtime"] if r["start"] < now and r["end"] > start.timestamp()]
     state["connection"] = {"from": start.isoformat(), "until": end.isoformat(), "online": online,
                            "offline": values["offline"], "unknown": values["unknown"],
-                           "uptime": online / coverage if coverage else None}
+                           "uptime": online / coverage if coverage and not isinstance(rows, printer_observations.IdleWithheld) else None}
     state["observed_downtime"] = [[max(a, start.timestamp()), min(b, now), kind] for a, b, kind in rows
                                   if kind in ("offline", "idle", "fault") and a < now and b > start.timestamp()]
     state["family"] = printer.family
@@ -52,13 +52,14 @@ def printer_view(pid, decision, days, now):
 
 def routes(page):
     from ..setup_page import Refused
+    from .spools_tab import inventory_refusal
     async def route(request, body):
         if request.method == "GET":
             token = await _require_get_code(page, request)
             if token:
                 request.state.set_trust = token
         user = getattr(request.state, "enterprise_user", None)
-        decision = audit_read.decide(user, caller=audit_read.hub_caller(request), unlocked=user is None) if enterprise.is_enabled() else None
+        decision = audit_read.decide(user, caller=audit_read.hub_caller(request), unlocked=user is None) if enterprise.auth_enabled() else None
         pid = request.path_params["serial"]
         now = time.time()
         matrix = request.method == "GET" and request.query_params.get("matrix") == "1"
@@ -80,6 +81,9 @@ def routes(page):
                 try:
                     catalog = inventory_provider(configured_client(config.load())).list_filaments()
                 except SpoolmanError as exc:
+                    refused = inventory_refusal(exc)
+                    if refused is not None:
+                        raise refused from None
                     raise Refused(502, "Inventory is unavailable.") from exc
                 return care.material_matrix(pid, catalog, offset)
             state = printer_view(pid, decision, days, now)

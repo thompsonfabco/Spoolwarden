@@ -119,7 +119,7 @@ Turning a Feature off **never deletes its data**. The inventory's spools, settin
 are and come back when you turn the Feature on again. Only `sudo spoolwarden uninstall --purge` deletes data. While a
 Feature is off, the app gets the message that it is turned off for anything that needs it.
 
-The older names still work wherever a Setup name is asked for: `server` for `hub`, `station` for `weigh-station` and `all-in-one` for `hub-with-weigh-station` (`install.sh --mode`, `spoolwarden features`). `spoolwarden features setup` and `features on` take `--hub` beside `--server`. Nothing stored changes.
+The older names still work wherever a Setup name is asked for: `server` for `hub`, `station` for `weigh-station` and `all-in-one` for `hub-with-weigh-station` (`install.sh --mode`, `sudo spoolwarden features`). `sudo spoolwarden features setup` and `features on` take `--hub` beside `--server`. Nothing stored changes.
 
 ## Install the app and pair your phone
 
@@ -127,7 +127,7 @@ See [Install the app](install-android-app.md). To pair a phone, install `spoolwa
 Releases page (or from your Hub at `https://<computer name>.local/app.apk`; `:8710` after the name on a Hub that kept that port), run `sudo spoolwarden pair`
 on the Hub, and scan the QR code it prints, or pick the Hub in the app, compare the fingerprint, tap
 **It matches** and type the 6-digit code. (If you type the address, leave **Port** empty: the app tries 443 and then 8710.) The code expires after about 10 minutes and works once;
-`sudo spoolwarden pair` makes a new one. The switch **Check the fingerprint when pairing by address** in the app's **Settings** is on by default. On Android 17 and newer the app needs **Local network** access.
+`sudo spoolwarden pair` makes a new one. The switch **Check the fingerprint when pairing by address** in the app's **Settings**, **Security**, is on by default. On Android 17 and newer the app needs **Local network** access.
 
 The app updates itself: after `sudo spoolwarden update` to a release with a newer app, the home screen offers
 it. `sudo spoolwarden devices` lists the paired phones; `sudo spoolwarden devices forget <device>` removes one. Using the app (printers, adding spools by hand or from label photos): [Using the app](android-app.md).
@@ -234,6 +234,26 @@ most once an hour): `sudo spoolwarden status` and `sudo spoolwarden presets stat
 Bambu Studio to close since <date>", and so does the preset status in the app and Claude's connector. It is
 shown only for the PC that is paired as the Slicer Sync PC, and clears at the first sync after Studio closes.
 
+### When uploads are paused
+
+After an install, Slicer Sync tells the Hub which build is now in your Slicer. If the Hub refuses that report for good,
+Slicer Sync **pauses the uploads of that Slicer** (Bambu Studio or Orca Slicer), because the Hub does not know what your
+Slicer presets were made from. They stay installed, newer builds still arrive, and the other Slicer goes on as before.
+A Hub that is away, busy or answering with a server error pauses nothing: the report is sent again later.
+
+`spoolwarden-sync status` shows `Uploads paused:` with the Slicer, the build and the Hub's answer, and so does the
+Slicer Sync settings window. The report is kept until you choose:
+
+* **Send it again:** `spoolwarden-sync retry-report`, or **Send Report Again** in the settings window. Do this after the
+  cause is gone, for example after you updated the Hub. Slicer Sync also tries by itself, with a longer wait each time, up to a day.
+* **Give it up:** `spoolwarden-sync dismiss-report`, or **Dismiss Report**. The Slicer presets stay installed, the Hub keeps no
+  record of that install, and uploads go on with the next run. Add `-y` to skip the question.
+
+A report of a newer install that the Hub accepts ends the pause too.
+
+A Hub older than Slicer Sync may only take the report after its update. That pauses nothing: `status` says so under
+`Install report:`, and the report is sent again by itself after you updated the Hub.
+
 ### Undo an update, unpair, or remove Slicer Sync
 
 **Undo an installed update.** Before Slicer Sync writes Slicer presets, it copies your Bambu Studio filament folder to
@@ -326,7 +346,8 @@ and the full list: [Install the Hub, The Hub page](install-server.md#the-setup-p
 `sudo spoolwarden setup-code` shows the page's address and its 8-digit setup code (at a Terminal);
 `sudo spoolwarden setup-code --new` makes a new one. Viewing needs no code; every change does, unless the computer
 is trusted: after the code works once, the page offers **Trust this computer** (v0.4.3), and that browser then needs
-no code for 90 days after its last use (a question like "Roll back?" is still asked). **Devices** lists the trusted
+no code for 90 days after its last use (**Settings > Security** changes the number, 1 to 365) (a question like "Roll back?" is still asked). **Settings > Security** can also turn the code off
+for the whole page: [Security settings](security-settings.md#changes-on-the-hub-page). **Devices** lists the trusted
 computers, with Rename, Revoke and Revoke all, and a switch that turns the feature off and forgets them all. A new
 setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revoke-trusted` forgets them, alone or
 with `--new`.
@@ -343,7 +364,7 @@ and what off means: [Security settings](security-settings.md).
 
 ## Everyday commands
 
-Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example `spoolwarden status`). A command's own help (`-h`) says if it needs `sudo`.
+Run these in a Terminal on the Ubuntu computer, with `sudo spoolwarden` in front (for example `sudo spoolwarden status`). Without `sudo` nearly every command is refused, and the message shows the line to type.
 
 | Command | What it does | Hub page place |
 | --- | --- | --- |
@@ -414,11 +435,12 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `features menu [--numbered] [--raw]` | The Features checklist | Features |
 | `features on <feature> [--hub ADDRESS]` / `features off <feature>` | Switch one feature (`--hub` when switching on the Weigh Station without the Hub service) | Turn on / Turn off |
 | `features setup <setup> [--hub ADDRESS]` | Choose the setup | Setup |
-| `features apply [--no-pair]` | Apply the features again | Apply the features again |
+| `features apply [--no-pair] [--trail-word CODE]` | Apply the features again | Apply the features again |
 | `features units` | The service files the features need, one per line | (none) |
 | `config [--numbered]` | The settings menu | Settings |
 | `config show` | All settings, in menu order | Settings |
-| `config set <key> <value>` | Change one setting | Settings, one field |
+| `config set <key> <value>` (or `<key> --file PATH`) | Change one setting; a list or an object as JSON | Settings, one field |
+| `config get <key>` | One setting's value, as `config set` takes it | Settings, one field |
 | `config theme [<theme>]` | Show or set the theme for new devices | Settings > Appearance > Theme for new devices |
 | `locations` (same as `locations list`) | The storage locations in fill order | Settings > Storage locations |
 | `locations add <name> [--type bulk\|containers] [--limit N] [--count N] [--takes any\|none\|MATERIALS] [--overflow]` | Add a location | Add a location |
@@ -432,7 +454,8 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `alerts set running-low <grams>` | Running low under | Running low under |
 | `alerts set storage-warning <percent>` | Storage warning at | Storage warning at |
 | `alerts test` | Send a test alert | Send a test alert |
-| `alerts rules` | Show queued rule actions (root) | Command line only |
+| `alerts rules` | Show queued rule actions (root) | Settings > Alerts > Inspect rule queue |
+| `alerts rules discard <event> <rule> [--yes]` | Remove one claimed or denied entry; it is not run again (root; asks) | Discard |
 | `label-reader status` | Label Reader engines and their health | Settings > Label Reader |
 | `label-reader test <photo>... [--engine cloud\|local]` | Read label photos without adding anything | Test |
 | `catalog status` | Filament Catalog version and last check | Settings > Filament Catalog |
@@ -448,7 +471,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `backup list` | Backups on this Hub | Backups on the Hub |
 | `backup keep <days>` | Keep nightly backups for N days | Keep nightly backups for |
 | `backup password [--remove \| --show]` | Set the backup password (typed twice), remove it (asks) or print it; new backups are encrypted while one is set (root) | Set a backup password / Change the backup password / Remove the backup password |
-| `restore <zip> \| --uploaded [--password-file FILE] [--with-host-files]` | Restore (asks for the typed word); `--password-file` holds the password of an encrypted backup; `--with-host-files` also brings back this Hub's host-bound files (database settings, TLS and mTLS keys, the setup code, trusted computers, the audit spools), for moving to a new host | Restore |
+| `restore <zip> \| --uploaded [--password-file FILE] [--with-host-files]` | Restore (asks for the typed word); `--password-file` holds the password of an encrypted backup; `--with-host-files` also brings back this Hub's host-bound files (database settings, TLS and mTLS keys, the setup code, trusted computers, the audit spools; a restore of a Hub on PostgreSQL leaves the database settings as they are), for moving to a new host | Restore |
 | `web status` | Access from outside: rows as in `status` | Settings > Network and addresses |
 | `web passphrase` | Set or replace the web passphrase | Settings > Security, Web passphrase |
 | `remote firewall` | Print the firewall rules (changes nothing) | Show the firewall rules |
@@ -460,7 +483,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `spoolman fields` | Ensure Spoolwarden's extra fields exist in the built-in inventory (legacy command name) | Overview, Make the fields |
 | `spoolman address [<url>]` | Say that the inventory is built into the Hub: it has no address to set (an address is refused) | (none) |
 | `update [--check \| --rollback] [--scheduled]` | Updates | Updates |
-| `uninstall [--purge]` | Remove Spoolwarden (asks) | Updates, footer line |
+| `uninstall [--purge [--backup FILE] [--backup-password-file FILE] [--accept-older TIME] [--discard-database CLUSTER]]` | Remove Spoolwarden (asks) | Updates, footer line |
 | `logs [<service>] [--lines 50\|100\|200]` | The end of a service's log | Logs |
 | `add` | Prints where spools are added | (none) |
 | `help [<command> \| aliases \| --markdown]` | Help; `--markdown` prints the command table for the user guide | (none) |
@@ -468,7 +491,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `undo [<event id>] [-y]` | Undo a spool or slot change (root; asks) | (none) |
 | `usage [--by month] [--printer PRINTER]` | Show filament used by printers | (none) |
 | `export <dataset> [--out FILE] [--days N] [--printer PRINTER]` | Export Hub data as CSV (root) | Spools |
-| `import spools\|locations <file> [-y]` | Import spools or locations from CSV (root; asks) | Spools |
+| `import spools\|locations <file> [--again] [-y]` | Import spools or locations from CSV (root; asks) | Spools |
 | `report [--out FILE]` | Collect a redacted Hub report (root) | Logs |
 | `status --history [--days 7\|30]` | Show check changes in the last 7 or 30 days | (none) |
 | `pair --home-assistant [--control] [--text] [--no-wait]` | Pair Home Assistant (`--control` grants printer and slot control) | (none) |
@@ -484,7 +507,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `label-reader corrections remove <id>...` | Take corrections out of the list; nothing is sent (root) | (none) |
 | `label-reader corrections retry <record>...` | Queue the corrections of records again that `list` shows as not waiting (root) | (none) |
 | `label-reader corrections package <file>` | Save the exact zip that `send` would send, to look at it first | (none) |
-| `label-reader corrections send` | Ask the Label Reader to send the corrections waiting (it does the upload) (root) | (none) |
+| `label-reader corrections send [--reviewed CODE]` | Show the corrections waiting, then have the Label Reader send exactly those; `--reviewed` sends the list that `list` showed with that code, without asking (root) | (none) |
 
 ### Notes on some commands
 
@@ -524,8 +547,12 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
   (when you are not root, so it can't read the pairing).
 
 Your spool inventory is in the Hub page, the web app and the apps. Port 7912 of the Hub (`http://<computer name>.local:7912`,
-where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is not a web page: it
-is the Klipper and Spoolman-compatible API port, which answers only the Klipper printers you registered and the clients you list.
+where `<computer name>` is the Ubuntu computer's own name; type `hostname` in a Terminal to see it) is the Klipper and
+Spoolman-compatible API port: a browser that opens it gets one short page with the way to the Hub. It answers only the
+Klipper printers you registered and the clients you list.
+
+**Currency.** A new Hub's currency is EUR. Change it on the Hub page under **Settings**, **Inventory**, or with
+`sudo spoolwarden inventory set currency USD` (any three-letter code).
 
 ## Storage locations
 
@@ -593,8 +620,8 @@ are placed where they were before. Nothing is lost, and spools already stored ke
   Individual containers location that takes any material. The overflow location becomes the default overflow, and
   the sealed-stock location takes the sealed spools.
 - The old settings stay in `/etc/filament-kit/config.json`, untouched, but are no longer read. The list lives in
-  `/var/lib/filament-kit/storage.xml`, which is part of a backup. After `sudo spoolwarden update --rollback` the older
-  release reads its old settings again; changes you made to the list do not go back with it.
+  `/var/lib/filament-kit/storage.xml`, which is part of a backup. A release from before the list reads
+  its old settings again, without the changes made to the list; 0.8.2 has the list and keeps it, changes included.
 - When one name had two jobs, the upgrade keeps the two apart and shows **Storage locations were converted. Check
   them.** under the list on the Hub page and in `sudo spoolwarden locations`. This happens when the box prefix is also
   the name of the PLA rack, the overflow or the sealed location (the boxes are then called `<name> (containers)`),
@@ -602,7 +629,7 @@ are placed where they were before. Nothing is lost, and spools already stored ke
   location is the name of one of the boxes. Look at the list and save it; the notice then goes.
 
 If the Hub cannot save or read `storage.xml`, it keeps running and places spools with the list the old settings give. It
-says so as a **Hub** row (**Needs a look**) in `spoolwarden status` and in the Hub page's Overview, for example
+says so as a **Hub** row (**Needs a look**) in `sudo spoolwarden status` and in the Hub page's Overview, for example
 `Storage locations could not be saved (...)`, with the folder to check or the file to restore.
 
 ### Edit the list on the Hub page
@@ -626,7 +653,7 @@ rename runs as a short job. The inventory has to be running for that.
 
 ### Edit the list on the command line
 
-`spoolwarden locations` prints the list in fill order: position, name, type, how full, what it takes and its marks.
+`sudo spoolwarden locations` prints the list in fill order: position, name, type, how full, what it takes and its marks.
 Anything that changes the list needs `sudo`.
 
 ```bash
@@ -666,6 +693,9 @@ Station returns a spool too, when you scan its tag.
 - Loading a spool into a printer's slot checks it out (**Load into slot** on the Hub page, the same in the web app and
   the app (Android)). On a Klipper printer it also happens when the printer shows a new spool in a slot by itself (a tag
   tap, the touchscreen, a macro or a lane change): the Hub records it as if you had loaded it.
+- On a Klipper printer with one extruder, its slot reads empty or filled as its filament switch sensor says (**Filament
+  not identified** when no spool is recorded), and **Not known** without a switched-on sensor or when several disagree. With a spool
+  chosen and an empty sensor, the row shows the spool and says that the sensor reads empty.
 - The home is the place the spool was in just before the load. A spool that came from no place is checked out as well,
   with **Home: not recorded**. A spool moved from one slot to another keeps the home and the time it already had.
 - It stays checked out until it is returned. **Unload slot** and **Clear slot** on the Hub page send it back the same
@@ -735,13 +765,13 @@ Changing a home cannot be undone.
 
 ### The command line
 
-`spoolwarden spools --checked-out` lists them, one row each (**No**, **Filament**, **Where**, **Home**, **Since**), then
+`sudo spoolwarden spools --checked-out` lists them, one row each (**No**, **Filament**, **Where**, **Home**, **Since**), then
 `3 spools are checked out.` (`1 spool is checked out.`; `No spool is checked out.` when none). **Where** reads `In
 <printer> – <slot>` for a spool the Hub has in a slot. **Since** is the time the Hub recorded, in UTC.
 
 ```bash
-spoolwarden spool return 12
-spoolwarden spool home 12 "Rack 2"
+sudo spoolwarden spool return 12
+sudo spoolwarden spool home 12 "Rack 2"
 ```
 
 `spool return 12` asks nothing. It prints `Returned to Rack 1.` (`Returned.` with no place) and the line to undo it,
@@ -795,6 +825,7 @@ decides which of them are shown to you as alerts.
 | **High humidity** (`humidity`) | A printer or device reports humidity above the limit (55 % at the start). | On |
 | **Setup code used in place of a sign-in** (`setup_code`) | The setup code was used where an Enterprise sign-in would otherwise be needed. | On |
 | **No administrator can sign in any more** (`admin_login_lost`) | Enterprise is on and no administrator is left who can sign in. | On |
+| **Alerts from your rules** (`rule`) | A rule you saved sent an alert, see [Rules](#rules). | On |
 
 The Hub watches the Bambu Lab and Klipper printers you have added. It learns a printer's state when the Hub starts and
 alerts only on changes after that, and not for the Hub's own slot-mapping prints. The Weigh Station is watched only when the Hub
@@ -820,7 +851,7 @@ running low: ...**), which is not an alert.
 - **The Terminal.** `sudo spoolwarden events` lists the events and `sudo spoolwarden events --follow` prints them as they
   come; `--kind print` or `--kind spool.low` narrows them. The Hub keeps events for 400 days (the setting
   `events.keep_days`, 30 to 3650), in `/var/lib/filament-kit/events`, which backups include.
-- **`spoolwarden status`** and the Hub page's Overview have a row for the Hub's disk (`Storage: 41 GB free of 117 GB
+- **`sudo spoolwarden status`** and the Hub page's Overview have a row for the Hub's disk (`Storage: 41 GB free of 117 GB
   (65 % used)`, which needs a look past a limit) and, while some spools are running low, a note `Running low: 2 spools`.
   The Overview also has a **Running low** card and a **Storage use** panel; see [Running low](#running-low) and
   [Storage use](#storage-use).
@@ -855,7 +886,7 @@ While the web app is open, a new alert also shows as a short message. The page a
 while it is hidden, so an alert that came meanwhile shows when you open it again.
 
 With the app closed, the phone gets a notification only through **Web Push**. It is off by default and works only at the `web`
-Feature's address, not at the Hub's own address. It needs `"web": {"push": true}`, `pip install 'spoolwarden[push]'` and a
+Feature's address, not at the Hub's own address. It needs **Settings > Security, Alerts to phones while the web app is closed** on the Hub page (or `sudo spoolwarden config set web.push on`), `pip install 'spoolwarden[push]'` and a
 way out to the browsers' push services for the web service (the steps are under
 [Claude connector and web app](#claude-connector-and-phone-web-app)). Then, in the web app's **Settings**, **Alerts on this
 phone**, switch on **Notify this phone** and allow notifications. On an iPhone this works only from the Home Screen:
@@ -879,30 +910,62 @@ Hub page and every Android phone that has the switch on. It says `Test alert sen
 seconds gets it.` The web app (with Web Push), the Hub page and the app (Android) also have their own **Send a test
 alert** buttons, as above.
 
+<a id="rules"></a>
+
+### Rules
+
+A rule does one thing when the Hub records an event. Rules are saved as one list, by root only:
+
+```
+sudo spoolwarden config set operational_rules '[{"key":"night-fail","trigger":"print.failed","action":"hub.send_alert","arguments":{"message":"Look at the print farm","severity":"bad"},"enabled":true}]'
+```
+
+The setting replaces the whole list; `[]` removes all rules. These two actions run with nobody signed in:
+
+- **`hub.send_alert`** sends an alert. `message` is its title: one line of 1 to 120 characters, without a blank at either
+  end, and `severity` is `info`, `warn` or `bad`. **Everyone who gets alerts reads the message**, so put no secret in it.
+  The message is not translated. A rule cannot be set off by a rule's alert.
+- **`print_management.recompute_schedule`** (Print Management, `scope` names what to recompute) asks for the schedule to
+  be computed again, with nobody signed in. **You see nothing change**: it writes an audit record and a wake-up signal
+  that nothing reads yet. It runs once in a round for a rule and scope.
+
+The Hub works through events about every five minutes, so an alert can come that much later, and an event that is an hour
+old or older is not acted on. For anything urgent use the alert types above. A rule sends at most 10 alerts in an hour
+and all rules together at most 60. The alert that reaches a limit says that further alerts are not sent. `sudo
+spoolwarden alerts rules` lists what is waiting or was refused, and why. An alert whose sending gave no clear answer is
+not sent again.
+
+The first rule you ever save starts at the Hub's next round: events recorded before that round, up to about five minutes
+after saving, send nothing.
+
+A release older than 0.9.0 does not know `hub.send_alert`: `update --rollback` and a nightly build's way back are
+refused while such a rule is saved. **Before you install an older release by hand over this one, remove such rules
+first.**
+
 <a id="which-alerts-are-on-and-the-limits"></a>
 
 ### Alert settings and thresholds
 
-On the Hub page, **Settings**, **Alerts** has a switch for each of the eleven alerts, in the order of the table above, and
+On the Hub page, **Settings**, **Alerts** has a switch for each of the twelve alerts, in the order of the table above, and
 under **Spool running low** a switch **Only when it is the last spool of that filament**. Below them are **Running low
 under** (grams, 10 to 2000) and **Storage warning at** (% used; it must be lower than the 95 % at which storage counts as
 full). **Save alerts** saves all of it at once, asking for the setup code like the other settings, and the heading shows
-how many of the eleven are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
+how many of the twelve are on. The same settings are in `sudo spoolwarden config`, in its **Alerts** group.
 
 At a Terminal on the Hub:
 
 ```
-spoolwarden alerts
+sudo spoolwarden alerts
 sudo spoolwarden alerts set running_low off
 sudo spoolwarden alerts set finished on
 sudo spoolwarden alerts set running-low 200
 sudo spoolwarden alerts set storage-warning 80
 ```
 
-`spoolwarden alerts` shows each type with its key, the events it covers and whether it is on, then the limits: **Running low
+`sudo spoolwarden alerts` shows each type with its key, the events it covers and whether it is on, then the limits: **Running low
 under** 150 g (10 to 2000) and **Storage warning at** 85 % used (1 to 99). Storage counts as full at 95 % used, or with
 under 1 GB free, whatever the percentages say; that limit is not changed from the Terminal. The settings are in `alerts.xml`
-in `/var/lib/filament-kit`, which backups include. If it cannot be read or saved, `spoolwarden status` says so and the
+in `/var/lib/filament-kit`, which backups include. If it cannot be read or saved, `sudo spoolwarden status` says so and the
 defaults apply meanwhile. The apps show and change none of these; the Hub page and the Terminal do.
 
 ### Running low
@@ -932,6 +995,10 @@ and, when it is another disk, **The backups disk**, each with `41 GB free of 117
 and the space each takes: **Backups** (with a button, **Open Backups**), **Photos of recently added spools** (with how
 many records Recently added keeps), **Label Reader on this Hub** (a link to **Settings**, **Label Reader**), **Events**
 and **Logs**.
+
+### Old print files
+
+With Print Management, print files are kept for ever until you set a number of days. On the Hub page, open **Production**, **Print files**, enter **Days since a file was last used** (7 to 3650, or 0 to keep them for ever) and press **Save**. Before a smaller number is saved, the page says how many files and how much space the next clean-up would remove. A removed file cannot be brought back; the job and its history stay, and uploading the same file again brings it back. The command line is `sudo spoolwarden config set print_files.keep_days 90`. See [Cleaning up old print files](enterprise.md#cleaning-up-old-print-files).
 
 ## Bambu Lab printers
 
@@ -1016,6 +1083,34 @@ When a print ends, its filament is taken off the spools in its slots. An entry i
 could not be: for example the printer didn't say which slots it used (`no_mapping`), or a slot isn't in the slot
 map (`unmapped_slot`, run **Map slots** again).
 
+If the Hub stops, or the inventory does not answer, while filament is being taken off, the Hub never takes it off twice.
+An entry that may or may not have been taken off says so (`deduction_uncertain`). Check the spool's weight, then choose on
+the Hub page (**Printers**, live view, **Filament used**) or in the web app: **Taken off** keeps the weight as it is,
+**Not taken off** takes the grams off now, once. If that spool is gone or was replaced, **Not taken off** closes the entry
+and nothing is taken off any spool (`spool_changed`). If the Hub stopped before it knew what the print used
+(`settlement_interrupted`), or an error ended the calculation (`settlement_failed`), nothing is taken off: correct the
+spool's weight yourself.
+
+After a reconnect or a restart of the Hub a printer can report its last print once more. The Hub takes nothing off for it
+when the print has the same id, file and plate (`print_repeated`). It asks whether the file was printed again when the id is
+the same but the file or the plate is another one, when the id is the same and the printer was idle in between, and when
+there is no id (a print from the LAN, a card or the touchscreen) and the Hub did not hear that the printer was idle in
+between. When the Hub heard that the printer prepared a print, that print is a new one. Choose **Taken off** if it was
+one print, and **Not taken off** if it was printed again. Until you answer, the entry is in no total. A report that may be
+such a repeat and for which nothing was taken off, for example because the printer could not be reached, is in no total
+either, and its entry says so. When nothing was taken
+off for any earlier report, for example because the printer could not be reached, the Hub settles the next one, and the totals
+count these reports as one print. It asks first when the spool in the slot, or its weight, is not the one of the first report,
+or when the Hub could not see the spools then.
+
+While the Hub cannot write its files, for example on a full disk, an ended print is marked as not saved
+(`settlement_unsaved`). The Hub keeps it in memory, tries again every minute, and takes the filament off when the print is
+saved. If the spool in a slot, or its weight, may have changed before the Hub knew what the print used, it asks you first:
+**Not taken off** takes the grams off the spool that the entry names. If the print used another spool, choose **Taken
+off** and correct the weights yourself. If the Hub stops first, the print is gone from the list and only the Hub's log has
+the amounts. A record of a print that was damaged is set aside and shown under **Checks**; nothing is taken off for it, and
+other prints go on.
+
 Spools in a Bambu printer's slots have the location "<printer name> – AMS <slot>" in the inventory (the printer's
 serial number when it has no name). Renaming the printer updates the locations of its loaded spools. If you
 add a configured printer again, leave the name blank to keep it or enter a new name to update its spool locations.
@@ -1074,10 +1169,11 @@ earlier Filament Catalog versions. Those come back by themselves.
 **Keep the zip somewhere safe.** It holds every secret Spoolwarden has: the Anthropic key, the printers' Access Codes and
 the certificate's private key. The zip is not encrypted unless a backup password is set (on the Hub page under
 **Settings**, **Backups and restore**, or with `sudo spoolwarden backup password`): then every new backup is encrypted
-with it, and a restore asks for it.
+with it, and a restore asks for it. Where a command takes `--password-file FILE` or `--backup-password-file FILE`, the file
+is a text file that holds only the password, readable by root.
 
-**Make one.** On the Hub page, open **Settings**, then **Backups and restore**, and tap **Back up now**. **Show the backups**
-lists them (the nightly ones too, the newest first) and **Download** saves one as
+**Make one.** On the Hub page, open **Settings**, then **Backups and restore**, and tap **Back up now**. The list below it shows the backups (the
+nightly ones too, the newest first) and **Download** saves one as
 `filament-kit-backup-<computer name>-<date>-v<version>.zip`. Both take the setup code, or a trusted computer. At
 the Hub:
 
@@ -1097,13 +1193,36 @@ sudo spoolwarden backup create
 
 The restore checks every file against the manifest first, and refuses a backup made by a newer version of Spoolwarden
 (it says which version to install first). It keeps a backup of what is on the machine now, puts everything back,
-turns on the Features the backup names (installing what they need), and shows `spoolwarden status`. Afterwards the
+turns on the Features the backup names (installing what they need), and shows `sudo spoolwarden status`. Afterwards the
 setup code, the trusted computers, the printers and the pairings are the ones from the backup: phones and Slicer
 Sync keep working without pairing again.
 
+**A nightly file** (`<date>.tar.gz`, or `<date>.tar.gz.enc` with a backup password) is restored the same way, with
+`sudo spoolwarden restore <date>.tar.gz`.
+
+**When what is on the machine is damaged.** If no backup of it can be made because a database is damaged or missing,
+the restore copies the present folders as they are into a folder named `present-data-<date>-...` among the backups
+(readable by root only; as in a normal backup, without the backup password, the enterprise master key, the web
+key and the session seals), says where it is, and goes on. It refuses, changing nothing, if that copy fails too, for example when the disk
+is full or a database is reached through a link. Remove the folder once you no longer need it.
+
+**A data folder that is a disk or bind mount of its own, or has one inside it** (the Hub's data on a second disk,
+for example) cannot be replaced by a restore yet. The restore refuses before it stops or writes anything and names the steps: stop
+the Hub, unmount, make the plain folder with the owner and rights the refusal names, restore, copy the restored
+content back onto the disk, mount it again.
+
 On a machine with **another computer name**, the Hub makes a new certificate, and the phones and Slicer Sync need
 pairing again (**Devices**). With a release tarball, `sudo ./install.sh --restore <zip>` installs and restores in one
-step.
+step. For a backup of a Hub on PostgreSQL add `--modules server,enterprise`.
+
+**A restore that failed part way** can leave earlier folders in place beside the Hub's own folders in `/etc` and
+`/var/lib`. Their names end in `-restore-old`, `-restore-new` or `.retiring`. No further restore starts while they are
+there, and the message names each one and gives one `sudo mv` command for it. Run those commands, then restore again.
+Move these folders, do not delete them: they may hold the only copy of your earlier data. The commands look like this:
+
+```bash
+sudo mv /etc/<folder>-restore-old /etc/<folder>-restore-old.kept
+```
 
 ### Your own printer data (override)
 
@@ -1195,19 +1314,22 @@ then installs them in every Bambu Studio folder on the PC ([Stable and Beta Bamb
 ## Slicer presets in Orca Slicer
 
 The Hub can also build filament Slicer presets for Orca Slicer, for your Bambu Lab printers and for other printers Orca
-Slicer knows (for example a Sovol). This is off until you ask for it in `/etc/filament-kit/config.json`:
+Slicer knows (for example a Sovol). This is off until you ask for it with `sudo spoolwarden config set`:
 
-- `"presets_orca": true` makes Orca Slicer presets for the Bambu Lab printers the Hub knows, for every nozzle Orca
-  has for them except 0.2. To choose the nozzles, add for example `"presets_orca_nozzles": ["0.4", "0.6", "0.8"]`.
-- `"slicer_printers"` adds printers that are not Bambu Lab ones. Each entry names the printer as Orca Slicer
-  does and its nozzles:
+- `sudo spoolwarden config set presets_orca on` makes Orca Slicer presets for the Bambu Lab printers the Hub knows, for every nozzle Orca
+  has for them except 0.2. To choose the nozzles, run for example
+  `sudo spoolwarden config set presets_orca_nozzles '["0.4", "0.6", "0.8"]'`.
+- `slicer_printers` adds printers that are not Bambu Lab ones. Each entry names the printer as Orca Slicer
+  does and its nozzles. Put the list in a file, for example `printers.json`:
 
   ```
-  "slicer_printers": [
+  [
     {"name": "Sovol SV08 MAX", "slicer": "orca", "nozzles": ["0.4", "0.6", "1.0"],
      "label": "SV08 MAX"}
   ]
   ```
+
+  Then run `sudo spoolwarden config set slicer_printers --file printers.json`, and `sudo spoolwarden presets build`.
 
   `label` (optional) is the printer's name in the preset names. `compatible_printers` (optional) gives, for each
   nozzle, the name of the printer preset in Orca Slicer that the filament preset belongs to. Leave it out unless
@@ -1217,6 +1339,18 @@ Slicer knows (for example a Sovol). This is off until you ask for it in `/etc/fi
   example: `"compatible_printers": {"0.4": "My SV08 MAX 0.4"}`.
 
 Then run `sudo spoolwarden presets build` (or wait for the next sync).
+
+Instead of editing the file you can use the command, which also works when the Hub keeps its data in PostgreSQL
+(there the file's values of these settings are not read, and Checks names them):
+
+```
+sudo spoolwarden config set presets_orca on
+sudo spoolwarden config set presets_orca_nozzles '["0.4", "0.6", "0.8"]'
+sudo spoolwarden config set slicer_printers --file printers.json
+sudo spoolwarden config get slicer_printers
+```
+
+`printers.json` holds the list alone, from `[` to `]`.
 
 - Names look like `<brand> <line> @<printer> <nozzle>`, for example `SUNLU PLA+ 2.0 @SV08 MAX 0.4`.
 - Each line also has an **Orca Slicer parent**, the Orca system preset it starts from. The Hub picks one;
@@ -1228,6 +1362,8 @@ Then run `sudo spoolwarden presets build` (or wait for the next sync).
   ones. While the Hub makes no Orca Slicer presets (no Orca printers set up as above), Slicer Sync leaves Orca
   Slicer alone: it does not wait for it and sends nothing from it. `spoolwarden-sync status` on the PC shows the
   Orca folder it uses.
+- Orca Slicer 2.5 and later keeps its Slicer presets for Bambu Lab in a packed file (`BBL.opc`). Slicer Sync 0.9.0 and later
+  reads it; update an older Slicer Sync, or the Hub makes no Orca Slicer presets for your Bambu Lab printers.
 - The same rules as for Bambu Studio apply: your edits in Orca Slicer are kept, and Slicer presets are deleted in Orca
   Slicer, never on disk.
 - `sudo spoolwarden presets status` shows the last build (its count is the Bambu Studio ones) and the
@@ -1266,6 +1402,12 @@ To recover an interrupted installation, close the slicer and inspect the receipt
 spoolwarden-sync recover --target prusa --reconcile
 ```
 
+The command says what is wrong and what `--apply` would do; with `--apply` it does that, and it never changes a preset.
+
+- A preset that was only partly written, or that you edited meanwhile, is left as it is and your other slicer presets install again. Delete an incomplete file and install again.
+- If you moved the slicer's preset folder, the receipt moves with it. If none of the installed slicer presets is there unchanged, or the receipt is damaged, the old receipt is renamed (`prusa.json.old-<time>`) and the next install starts an empty one; slicer presets already in the folder count as yours.
+- A receipt from a newer Slicer Sync stays; update Slicer Sync.
+
 To restore a previous managed preset, preview the recovery first (replace `PRESET` with its name):
 
 ```bash
@@ -1289,16 +1431,21 @@ copy you downloaded earlier keeps being used when Spoolwarden is upgraded.
 - `sudo spoolwarden catalog update`: downloads the Filament Catalog, or a newer version, now.
 - `sudo spoolwarden catalog rollback`: goes back to the version before the last update, and says so. The daily
   check then skips the version you left until a newer one is published; `catalog update` by hand still installs it.
-  Rolling back again goes forward and clears that. To stop checks altogether, set
-  `/etc/filament-kit/config.json` to `"library": {"schedule": "off"}` (or `"weekly"`; the default is `"daily"`).
+  Rolling back again goes forward and clears that. To stop checks altogether, run
+  `sudo spoolwarden config set library.schedule off` (or `weekly`; the default is `daily`).
 - `sudo spoolwarden catalog add <file>`: adds or replaces your own entry from a JSON file.
 
-The download is the `library.tar.gz` asset of the latest release (`library.url` in the config can point to
-another `.tar.gz` or to a folder that serves `index.json` and the entries). The release's `library.tar.gz` is
-checked against the release's signed `SHA256SUMS`, like the program itself, and refused without it. Another
-`.tar.gz` is checked the same way when a signed `SHA256SUMS` sits next to it; otherwise (and for a folder URL)
-`catalog update` prints a note that it is not signature-checked. Every entry is checked before it is used, and a
-bad download changes nothing. A signed one with some entries or fields this version can't read yet is used without them, unless more than a quarter of its entries would go. The token below is only ever sent to api.github.com and objects.githubusercontent.com,
+By default the Hub downloads `library.tar.gz` from the latest release. If you change `library.url`, the
+checks depend on the source.
+
+- GitHub release downloads, including releases from a fork, require a signed `SHA256SUMS` file.
+  The Hub refuses the archive if the signature is missing or invalid, or if the archive fails the checksum.
+- For another `.tar.gz` mirror, the Hub verifies `SHA256SUMS` and its signature when the checksum file
+  is present. If the file is absent, `catalog update` warns that the archive was not signature-checked.
+- For a folder serving `index.json` and its entries, or a GitHub asset API URL, the Hub checks the hashes
+  in `index.json` and reports that it did not check a signature.
+
+Every entry is checked before use. A bad download changes nothing. A signed one with some entries or fields this version can't read yet is used without them, unless more than a quarter of its entries would go. The token below is only ever sent to api.github.com and objects.githubusercontent.com,
 as for program updates. Testing against a private repository: put a GitHub token that can read it in
 `/etc/filament-kit/github_token`; the `releases/latest/download` link does not accept a token for a private
 repository, so find the asset's id (`gh api repos/<owner>/<repo>/releases/latest --jq '.assets[] | [.name, .id]'`)
@@ -1461,8 +1608,10 @@ says **Played on the Weigh Station.**
 
 - **The Hub page** needs the setup code, or a trusted computer, for each change and for **Test**. With the Weigh
   Station off on this Hub, the group says **The Weigh Station is switched off on this machine.**
-- **The web app** changes them on the home network. At the web app's public address the group is read only and says
-  **Change this at home.** Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
+- **The web app** changes them on the home network. At the web app's public address the group is read only unless
+  **Allow changes from the public address** is on (see [Security settings](security-settings.md)). With Enterprise roles on, the web app shows no voice group to a
+  signed-in person who may not change stations, such as a viewer or an operator, at home or away, and to nobody at the
+  public address when there is no sign-in. Neither the web app nor the app asks for a setup code. Both show the group only on a Hub
   that has a Weigh Station, and the app's controls are disabled while the phone cannot reach the Hub.
 - **The command line** checks each value before it sends it and refuses one out of range, for example
   `volume must be a whole number from 0 to 100.` **Voice** there offers **Piper (natural; a 60-80 MB download)** and
@@ -1565,21 +1714,99 @@ records and their photos go first. **Recently added** shows how much disk the ph
 
 | Command | What it does |
 |---|---|
-| `spoolwarden recent` (or `recent history`) | Lists the records, newest first, with their photo files on the Hub. |
-| `spoolwarden recent show <record>` | One record with its corrections. |
-| `spoolwarden recent revise <record> --note "brand is X" [--item N]` | Shows the values before and after, then asks before applying (`--yes` applies without asking). |
-| `spoolwarden recent edit <record> [--item N] field=value ...` | Edits by hand. |
-| `spoolwarden recent undo <record>` | Undoes the newest correction. |
+| `sudo spoolwarden recent` (or `recent history`) | Lists the records, newest first, with their photo files on the Hub. |
+| `sudo spoolwarden recent show <record>` | One record with its corrections. |
+| `sudo spoolwarden recent revise <record> --note "brand is X" [--item N]` | Shows the values before and after, then asks before applying (`--yes` applies without asking). |
+| `sudo spoolwarden recent edit <record> [--item N] field=value ...` | Edits by hand. |
+| `sudo spoolwarden recent undo <record>` | Undoes the newest correction. |
+
+## When a save gets no answer
+
+Adding spools from the app, the web app or the Weigh Station's buttons happens once, also when the connection breaks or
+the Hub stops in the middle. The device keeps the save until the Hub has answered it.
+
+- **No answer.** Press **Try again**, also after closing the app, the browser or restarting the station. The same save is sent
+  again and the Hub does not add the spools twice. Change nothing in between: other values are a new save.
+- **"The Hub is finishing the rest".** The Hub goes on by itself, every minute and after a restart. The missing spools get the
+  filament the save began with, even when you rename it or give the first spool another one meanwhile.
+- **"Saved. The Hub is still writing the history".** The spools are there; the record in **Recently added** follows.
+- **The tag.** While a save is unfinished no other spool can take its tag, and an undo does not give it away. When the tag left
+  the reader or is on another spool, nothing is saved. Tap it again, or choose **Add without the tag** in the web app. A preview
+  shows the reason and refuses nothing.
+- **A save that cannot go on** is shown under **Checks** on the Hub page after three tries, with the reason. **Give up** ends
+  it: the spools it made stay, nothing more is added, and its tag is free. Give up only there; `sudo spoolwarden status` shows
+  the same line without the button.
+- **The spools are gone.** A save whose spools were removed is not made again. Check the list, then add them as new.
+
+What this does not cover:
+
+- **The Claude connector** sends no id. A stop of the Hub in the middle of one add does not double spools, but asking a second
+  time adds them again. Look at the list first.
+- **An inventory that a plugin provides** cannot recognise a repeated save. The devices then save as before, without
+  the protection.
+- **A Hub with user sign-in** protects the app, the station and its own page. The public address of the `web` Feature saves as before
+  there. While the Hub's data is in PostgreSQL, that address is protected too.
+- **A new pairing or another sign-in** makes the Hub see another sender. A save that waited is then refused with the
+  advice to check the list.
+- **A browser that keeps no data** (a private window) keeps the save only while the page is open. The page says so.
+- **Late activity entries.** When the activity could not be written at once, the entries for the new spools come later than a change
+  you made to them meanwhile, and that change can then no longer be undone.
+- **Large saves.** While the Hub writes the history of several hundred spools, another save waits some seconds for its answer.
+
+## Bringing in another inventory
+
+There are three ways to bring an inventory you already have into the Hub:
+
+- **A whole Hub.** Restore the backup of the other Hub: [Backups and restore](#backups-and-restore-v050). It takes a
+  Spoolwarden backup only.
+- **A spool list.** Import spools or locations from a CSV file on the Hub page, or with
+  `sudo spoolwarden import spools <file>`: [Importing a spool list twice](#importing-a-spool-list-twice). The import
+  window has **Download a sample file** (**Spools** > the **⋯** menu > **Import from CSV**, or the same menu under
+  **Settings**, **Storage locations**). The spool columns are
+  `vendor,name,material,color_hex,count,net,tare,sealed,location,lot`; `vendor`, `name`, `material` and `net` must be
+  there. The location columns are `name,type,limit,count,prefix,fill,materials,overflow,default_overflow,sealed`.
+- **Two snapshot tools.** `tools/capture-inventory.py` saves an inventory to a file and `tools/import-inventory.py`
+  makes a new inventory database from that file. They are in the program's source, not in an installed release, and
+  they do not put that database into a running Hub:
+  [Offline inventory migration](architecture/EXTENSIBILITY_FRAMEWORKS.md#offline-inventory-migration). From one Hub to
+  another, use a backup.
+
+## Importing a spool list twice
+
+The Hub knows a spool list by what is in the file. It does not matter whether the import was started on the Hub page, with
+`sudo spoolwarden import spools <file>` or through the API, or which browser or computer the file came from.
+
+- **The import stopped.** Import the same file again. Only the missing spools are added.
+- **The import is done.** Importing the file again adds nothing. You are told when it was last imported, how many spools it
+  had and how many times it has been imported, also when some of them are used up or removed since. After an answer that did
+  not arrive, this tells you whether the second import you asked for was made.
+- **The inventory was replaced or put back to an earlier state** (a restore, for example). Nothing is added. You are told how
+  many spools of that import are in the spool list now. If some are missing, import a file with only those.
+- **You want the same spools a second time**, for example the same order again. On the page press **Add all … again**, on the
+  command line add `--again`, in the API send `again=true`. If that second import stops, import the file again as usual,
+  without `--again`, to add the rest.
+- **The import cannot be finished** (the inventory refused a spool, or you gave the save up under **Checks**). Check the spool list, then import a file with only the missing spools.
+- **A file that you changed** is another file. Its spools are added, also those the old file had. Take the rows that are already
+  in the spool list out of the file first.
+- **One file can add 10000 spools at most.** Split a larger one.
+- **The command** `import spools` hands the file to the running Hub. When the Hub does not answer, it says so and adds nothing.
+- **An import that an earlier version left unfinished** is not known after an update: importing the file again adds all its
+  spools. Check the spool list first and import a file with only the missing ones.
+- **After 30 days** the Hub keeps less about an import. It still adds nothing by itself, but it may no longer know the day, and a
+  stopped import may no longer be finished by a repeat. Check the spool list, then import a file with only the missing spools.
+- **API.** Send `import_id` (any UUID) to ask for this. An import without `import_id` and without `again=true` adds the spools each
+  time. After an answer that did not arrive, send the file again without `again=true`, also when it was sent with it.
+- **No protection** with an inventory that a plugin provides, and in the demo.
 
 ## Tag readers and printer slots
 
 ### More tag readers
 
 Besides the Weigh Station, the Hub can read tags from other tag readers that report the last tag they saw, for
-example a Tag Reader on a printer. List them in `/etc/filament-kit/config.json`:
+example a Tag Reader on a printer. List them with:
 
 ```
-"tag_sources": [{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]
+sudo spoolwarden config set tag_sources '[{"name": "printer", "url": "https://printer-reader.local:5002/last-tag"}]'
 ```
 
 Use `https://`: the readers serve HTTPS, and `sudo spoolwarden status` shows a failure for an `http://` address that is
@@ -1613,7 +1840,7 @@ The `web` Feature runs one more service, `filament-kit-web`, on this computer on
   undo, and a re-map button. The camera is a picture stream on printers that have one and an HLS video on the
   rest (HLS plays in Safari on iPhone and Mac). The light button follows the printer's reported chamber light;
   the Hub switches both light nodes when a printer has two, as the old page did. Alerts to the phone
-  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; `"web": {"push": true}` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
+  while the web app is closed (Web Push, see [Alerts](#alerts)) are off; the Hub page (**Settings > Security**) or `sudo spoolwarden config set web.push on` turns them on, needs `pip install 'spoolwarden[push]'` and lets the
   web service reach the browsers' push services on the internet, which must be configured separately: the web service's
   systemd limits allow only your home network, so run `sudo systemctl edit filament-kit-web`, add `[Service]` and
   `IPAddressAllow=any`, save, and `sudo systemctl restart filament-kit-web`. The phone's Test button says when the
@@ -1629,10 +1856,10 @@ spools shows a preview first in both, as in the app.
    web access is only used at home: the connector's sign-in only works over https. The web service itself only
    listens on this computer, so something has to carry that address to it: the Hub's [Remote access](#remote-access)
    Feature, or a web server of your own that passes the path on to `http://127.0.0.1:8101`.
-2. Put it into `/etc/filament-kit/config.json`:
+2. Save it:
 
    ```
-   "web": {"public_url": "https://filament.example.com/filament"}
+   sudo spoolwarden config set web.public_url https://filament.example.com/filament
    ```
 
 3. Set the passphrase (at least 12 characters; you type it twice and each character shows as a `*`):
@@ -1667,6 +1894,8 @@ The Hub serves the web app itself, whatever Features are on: open
 **Devices** section shows the address and a QR code), accept Safari's warning about the Hub's own certificate once,
 and add the page to the home screen if you like. With the `web` Feature on, `<public address>/intake` serves the
 same app as well, with your certificate (step by step: [Use the web app on an iPhone](install-iphone-web-app.md)).
+On a Hub without user sign-in this service does not add or open spools itself: it asks the Hub, which reads the tag and
+[saves once](#when-a-save-gets-no-answer). When the Hub does not answer, the page says so and keeps your entry.
 There is no sign-in: anyone on your home network can use it (as with the app's pairing, the home network is
 the gate). Since it is part of the Hub, it is always on: anyone on the home network who opens it can add and edit
 spools, read labels (within the daily cap, with `ai_intake`) and, with the `printers` Feature, use its Printers tab.
@@ -1676,7 +1905,7 @@ The Printers tab's **Manage printers** section adds a printer the Hub has seen o
 or a Klipper printer, and renames, readdresses, re-keys, unpins or forgets one, as the Hub page's Printers section does.
 It asks for the Access Code again before trusting a new certificate (and for a new address when none is pinned yet),
 and for a Klipper printer's API key when it moves, so the Hub never sends a stored secret to a host it can't vouch
-for. At the `web` Feature's public address these changes are off unless **Allow printer changes from the public
+for. At the `web` Feature's public address these changes are off unless **Allow changes from the public
 address** is on (Hub page: Settings, Security); there the section only lists the printers.
 It answers by the Hub's own names, as the Hub page does. Alerts to the phone while the web app is closed come only through the `web`
 Feature's address. In Devices it shows as the built-in device ("This Hub's own pairing"):
@@ -1688,8 +1917,10 @@ The sign-in pages (`/authorize`, `/login`) and the whole web app answer only add
 network. Elsewhere they say that they only work on the home network. Claude's servers reach the connector itself
 (`/mcp` and the token exchange) from the internet, so sign Claude in from home once. The home network is the
 `192.168.0.0/16` and `10.0.0.0/8` by default (not `172.16.0.0/12`, where Docker's bridges live); set your own
-in `"web": {"lan": ["198.51.100.0/24"]}` (each entry a network; `features apply` refuses a bad one). Five wrong passphrases
-lock the connector's sign-in for 10 minutes.
+on the Hub page under **Settings > Security > Home network ranges**, or with `sudo spoolwarden config`, **Security**
+(each entry a network; a bad one is refused). Five wrong passphrases
+lock the connector's sign-in for 10 minutes; the number, whether the passphrase is asked at all and how long a
+connector stays allowed are under **Settings > Security** ([Security settings](security-settings.md#connector-sign-in)).
 
 ### The home network ranges (web.lan)
 
@@ -1699,14 +1930,16 @@ The ranges above are IPv4. A phone or computer that reaches the web address over
 1. On the Hub, find your prefix: `ip -6 addr show scope global`. A line such as
    `inet6 2001:db8:1234:5678::abcd/64` has the prefix `2001:db8:1234:5678::/64`: the first four groups of the address,
    then `::/64`. (`2001:db8` is the range reserved for examples; yours comes from your provider and can change.)
-2. Edit `/etc/filament-kit/config.json` (for example `sudo nano /etc/filament-kit/config.json`) and set the list. Your list
+2. On the Hub page, open **Settings > Security > Home network ranges** and set the list, separated by spaces. Your list
    replaces the default, so keep the IPv4 ranges you want in it:
 
    ```
-   "web": {"lan": ["192.168.0.0/16", "10.0.0.0/8", "2001:db8:1234:5678::/64"]}
+   192.168.0.0/16 10.0.0.0/8 2001:db8:1234:5678::/64
    ```
 
-3. Apply it: `sudo spoolwarden features apply`. It refuses an entry that is not a network.
+3. Save. An entry that is not a network is refused.
+
+At a Terminal on the Hub the same is `sudo spoolwarden config set web.lan "192.168.0.0/16 10.0.0.0/8"`.
 
 ## Remote access
 
@@ -1719,9 +1952,9 @@ free). Switching it on then stops with `Remote access needs port 443, and the Hu
 changed. A Hub installed with Remote access chosen takes 8710 instead, and so does a Hub that kept 8710.
 
 1. Do [Claude connector and web app](#claude-connector-and-phone-web-app) first (`web.public_url` set).
-   Its host name is the public name; you can also write it as `"remote": {"hostname": "filament.example.com"}`,
-   which must then be the same name. Optional in `"remote"`: `"email"` (certbot's expiry mails) and
-   `"acme_window"`, see the port 80 note below.
+   Its host name is the public name; you can also set it with `sudo spoolwarden config set remote.hostname filament.example.com`,
+   which must then be the same name. Optional: `remote.email` (certbot's expiry mails) and
+   `remote.acme_window`, see the port 80 note below, each set the same way.
 2. Make the name point to your home's public address (DNS), and to this computer at home.
 3. Turn it on:
 
@@ -1777,7 +2010,7 @@ download size, disk space and time for each tier, asks, installs it (the service
 `/opt/spoolwarden-vision`, its own settings in `/var/lib/spoolwarden-vision/`), switches `local_intake` on and points
 the Hub at it. `--tier auto|cpu|gpu` picks the tier (the default is the **Local reader tier** setting),
 `--version X.Y.Z` names a version (the only way back to an older one) and `--yes` skips the question.
-`spoolwarden local-intake plan` only shows what the latest release needs. On the Hub page, **Settings**, **Label Reader**, **On this Hub**: **Check what an install needs**, then **Install <version> (<tier> tier)**; once it is installed the
+`sudo spoolwarden local-intake plan` only shows what the latest release needs. On the Hub page, **Settings**, **Label Reader**, **On this Hub**: **Check what an install needs**, then **Install <version> (<tier> tier)**; once it is installed the
 same place offers **Check for an upgrade** and **Remove**. `sudo spoolwarden local-intake remove` runs the reader's
 own uninstaller and switches `local_intake` off; its settings are kept.
 
@@ -1819,9 +2052,9 @@ certificate from that address: if the reader shows another one, the Hub sends no
 Reader at <address> presents a different certificate than the one the Hub trusts.`
 
 At a terminal, `sudo spoolwarden config`, under **Label Reader**, asks the same three things.
-`spoolwarden label-reader status` shows whether the reader answers, its tiers, why it is degraded if it is, and the
-last read. `spoolwarden label-reader test <photo>... --engine local` sends photos to the local reader only, as a trial: nothing is
-saved and no daily read is used. `spoolwarden status` and the Hub page's Overview show the reader's health and the
+`sudo spoolwarden label-reader status` shows whether the reader answers, its tiers, why it is degraded if it is, and the
+last read. `sudo spoolwarden label-reader test <photo>... --engine local` sends photos to the local reader only, as a trial: nothing is
+saved and no daily read is used. `sudo spoolwarden status` and the Hub page's Overview show the reader's health and the
 order.
 
 **Recognition results.** The web app's result screen says which reader answered, its tier, how sure it is, the colour
@@ -1832,7 +2065,7 @@ is on; a record with no photo goes to Claude only. Only a Claude revision counts
 **Order history.** The `orders` Feature works with either Label Reader Feature on. The order history is used only in Claude's
 reads; the local reader never gets it.
 
-**Share corrections.** When switched on under **Settings**, **Label Reader** on the Hub page (or `sudo spoolwarden local-intake share-corrections on`), each manual change you save to a reading waits on this Hub with its downsized photos (camera metadata removed) until you press **Send now** in **Settings**, **Label Reader** or run `sudo spoolwarden label-reader corrections send`. You can inspect or remove waiting items before sending (`Remove`, `sudo spoolwarden label-reader corrections list`, `sudo spoolwarden label-reader corrections remove <id>...`).
+**Share corrections.** When switched on under **Settings**, **Label Reader** on the Hub page (or `sudo spoolwarden local-intake share-corrections on`), each manual change you save to a reading waits on this Hub with its downsized photos (camera metadata removed) until you press **Send now** in **Settings**, **Label Reader** or run `sudo spoolwarden label-reader corrections send`. You can inspect or remove waiting items before sending (`Remove`, `sudo spoolwarden label-reader corrections list`, `sudo spoolwarden label-reader corrections remove <id>...`). The list shows all that is sent: the values, your note, and the photos as they wait (the command gives their number). The page sends at most 500 corrections at once; the command has no such limit. While one of them cannot be shown, nothing can be sent. Only the corrections and photos in the list you looked at are sent. If one of them changed in the meantime, nothing is sent and you look again; corrections added later stay waiting. While **Share corrections** is off, nothing can be sent. The Hub and the Label Reader must both be up to date for sending: with an older one, sending is refused.
 
 A backup holds the reader's settings and token with the rest of `/etc/filament-kit`.
 
@@ -1848,7 +2081,8 @@ tool of yours, in this shape:
 ```
 
 The Feature needs a Label Reader, `ai_intake` or `local_intake`, so turn one on first (the order history is used by Claude's reads only). Then turn `orders` on; at a terminal it asks for the path to
-the file (it is saved as `orders.file` in `/etc/filament-kit/config.json`):
+the file (change it later with `sudo spoolwarden config set orders.file <path>`, which, like the Hub page, takes
+only an existing `.json` file in the Hub's state folder, `/var/lib/filament-kit`):
 
 ```
 sudo spoolwarden features on label-reader
@@ -1863,6 +2097,10 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 
 - Run `sudo spoolwarden status` on the Ubuntu computer. No line should start with `FAIL`; a failing line
   shows a `fix:` line.
+- **Database mode record missing** (`record_missing`). Run `sudo spoolwarden datastore verify` on the Hub.
+  Fix any reported settings or permissions problem, then restart the Hub or run `sudo spoolwarden modules apply`.
+  Run `sudo spoolwarden status` again. If the database mode still fails, follow the
+  [database recovery instructions](enterprise.md#how-do-i-check-database-readiness). Never create the record by hand.
 - Slicer presets don't appear in Bambu Studio: close Bambu Studio (Slicer Sync waits while it is open), then wait up to
   10 minutes. On the PC, run `spoolwarden-sync status` to see the Hub, the Bambu Studio folder in use and
   the last run. If it shows `Waiting: for Bambu Studio to close`, that is why. Also check you are looking at the right
@@ -1878,26 +2116,74 @@ order list through the Hub: phones, Slicer Sync and the Weigh Station are refuse
 Spoolwarden was called filament-kit; the old command remains a compatibility alias for `spoolwarden`.
 
 `sudo spoolwarden update` downloads the newest release, checks its signature and hash as get.sh does, stops
-Spoolwarden, installs it (no questions) and starts it again. It keeps your spools, settings, key and paired phones, and the
+Spoolwarden, installs it (from 0.8.2 it asks once first) and starts it again. It keeps your spools, settings, key and paired phones, and the
 version it replaced: `sudo spoolwarden update --rollback` goes back to that one. `sudo spoolwarden update --check`
 only says whether there is a newer release. It does nothing while a printer is mapping slots or loading a spool.
+
+**Before you update from 0.8.2:**
+
+- With your own PostgreSQL server of version 17 or 18 and the Hub on Ubuntu 24.04, first install `postgresql-client-17` or `postgresql-client-18` on the Hub computer, from the PostgreSQL project's own package source. Without it neither the backup nor the update goes through.
+- First run `sudo spoolwarden backup create`: without a checked backup from the last 24 hours the update is refused (the nightly one counts). With Enterprise on, a backup needs a backup password: set it first with `sudo spoolwarden backup password`.
+- Switch your printers on. While a set-up printer is off, both the button on the Hub page and `sudo spoolwarden update` refuse ("A configured printer is active or has unknown job status" or "Active managed work prevents updating") without naming it. For a printer that is gone, run `sudo spoolwarden printer forget <printer>`. A Klipper printer saved while the Klipper Feature is off counts too: switch the Feature on and forget it.
+- If the page says only that the update failed, press **Show the whole log** for the reason.
+- You can instead install by hand (unpack the release and run `sudo ./install.sh`), but then `sudo spoolwarden update --rollback` does not bring 0.8.2 back: it finds no version, or an older one. Do not use it; make a backup and copy it off the Hub first.
+
+**After an Ubuntu upgrade** (for example 24.04 to 26.04) the Hub does not start until you run the installer once more, **without options**: `curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh` (or `sudo ./install.sh` in the unpacked folder). It keeps your Features and data. Do not repeat `--mode`, `--modules`, `--set` or `--restore` from the first install. Make a backup before the upgrade. With Enterprise, see also [PostgreSQL major versions](enterprise.md#7-upgrades-and-rollbacks).
+
+**Going back.** Before an update, run `sudo spoolwarden backup create` and copy the backup off the Hub computer (with
+Enterprise on, also `sudo spoolwarden enterprise key-export --out FILE`; a backup then needs a backup password, set with
+`sudo spoolwarden backup password`, and without it no backup is made, the nightly one neither). `update --rollback` refuses, changing nothing,
+and most refusals have a cure:
+
+- no checked backup from the last 24 hours: run `sudo spoolwarden backup create`, then roll back again;
+- a printer that is neither Bambu nor Klipper is registered: remove it, and add it again after you update;
+- a rule with `hub.send_alert` is saved: remove such rules;
+- a printer is mapping or loading, or print work is running: wait until it has ended;
+- a printer is switched off or not connected, so the Hub cannot see whether it prints: switch it on, or remove it
+  and add it again afterwards;
+- the disk is too full: free space (`df -h`).
+
+Only when no cure helps (for example, no earlier version is kept), install the older release afresh with the backup made
+before the update, on another computer or after `sudo spoolwarden uninstall --purge`: in its unpacked folder run
+`sudo ./install.sh --mode hub`, answer its questions, then `sudo spoolwarden restore BACKUP` and type `restore`. Do not
+use `install.sh --restore` with 0.8.2: it stops with "Could not stop the native inventory service". What was done since
+the update is lost. A Hub whose PostgreSQL data the older
+release cannot read does not go back. With Enterprise on, the command also refuses when the older release needs a
+PostgreSQL package that is neither installed nor offered by this Ubuntu; its message names the package source of the
+PostgreSQL project. Going back that way has not been tried. The release notes of each version say what else to watch.
 If an update fails, the previous version is put back and the daily timer does not try the failed version again until
-a newer release appears; `sudo spoolwarden update` by hand tries it again.
+a newer release appears; `sudo spoolwarden update` by hand tries it again. While a Hub that keeps its data in
+PostgreSQL is in recovery or its database conversion is running, updates are refused.
+
+Before anything is stopped, an update or a rollback also checks that it can work. A refusal ends with "nothing was
+changed": the Hub keeps running, and the daily timer tries the same release again at its next turn.
+
+| Refused because | What to do |
+|---|---|
+| A package is not offered by the package index (the message names it) | If you use a package mirror or a proxy (`pip` settings), complete or fix it, then update again |
+| The package index does not answer | Check the Hub's network and name resolution (and the proxy, if you use one), then update again |
+| Not enough free space for the new program (free and needed MB, and the folder) | Free space on that disk, for example old files or backups you no longer need (`df -h`) |
+| Not enough free space for the database migration (free and needed MB) | Free space on the disk that holds the database, then update again |
+
+The database's free space is checked only when the release changes the database and the database is on the Hub. If it
+cannot be read (a database on another machine), one line says so and the update goes on. When you run `install.sh`
+yourself over an installed Hub, the packages and the program's space are checked the same way.
 
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself:
 [Update a Hub that still runs Spoolman (0.8.0)](update-from-spoolman.md). The way back to Spoolman afterwards is manual:
 [Going back to Spoolman after a migration (0.8.x)](going-back-to-spoolman.md).
 
 Automatic updates: `sudo spoolwarden features on updates` (off by default) checks once a day and installs a
-new release on its own; it never reinstalls a version you rolled back from. For a weekly check, set
-`"updates": {"schedule": "weekly"}` in `/etc/filament-kit/config.json`. For a private repository, put a GitHub
-token in a file only root can read and set `"updates": {"token_file": "/etc/filament-kit/github_token"}`.
+new release on its own; it never reinstalls a version you rolled back from. For a weekly check, choose it under
+**Settings > Security** on the Hub page, or run `sudo spoolwarden config set updates.schedule weekly`. For a private repository, put a GitHub
+token in a file only root can read and run `sudo spoolwarden config set updates.token_file /etc/filament-kit/github_token`.
 
 ### Updating Slicer Sync
 
 Update the Hub first, then install the matching Slicer Sync release on each paired PC. Close the slicer before applying preset updates. See [Stable and Beta Bambu Studio](#stable-and-beta-bambu-studio-v040) for handling differing Slicer presets and previewing changes.
 
-To update manually, download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
+To update by hand, make a backup with `sudo spoolwarden backup create` and copy it off the Hub first: after an install by hand `sudo spoolwarden update --rollback`
+does not bring the version you replaced back (it finds no version, or an older one), so do not use it. Then download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 For upgrades or rollbacks involving v0.2.x–v0.4.x, consult the [historical upgrade instructions](https://github.com/thompsonfabco/Spoolwarden/blob/2392e97508aa3bb8c55630b1b69e729e003bd3cd/docs/user-guide.md#update). Those procedures are not instructions for a current installation.
 
@@ -1923,5 +2209,6 @@ all spool data and backups:
 sudo spoolwarden uninstall --purge
 ```
 
-It asks you to type `purge` to confirm. `--purge` also removes the certbot timer drop-in
+It asks you to type `purge` to confirm. On a Hub that keeps its data in PostgreSQL, the purge removes nothing until you
+name a way back: see [Proof before a purge](enterprise.md#proof-before-a-purge). `--purge` also removes the certbot timer drop-in
 `/etc/systemd/system/certbot.timer.d/acme-window.conf` (the `remote.acme_window` setting).

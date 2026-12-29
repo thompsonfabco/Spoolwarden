@@ -575,7 +575,7 @@ def main():
     if os.geteuid():
         keep = [
             f"{k}={v}" for k, v in env.items()
-            if k.startswith(("FK_", "PG", "PM_MVLAN_")) or k in ("PYTHONPATH", "LD_LIBRARY_PATH", "PATH")
+            if k.startswith(("FK_", "PG", "PM_MVLAN_", "SPOOLWARDEN_TEST_")) or k in ("PYTHONPATH", "LD_LIBRARY_PATH", "PATH")
         ]
         command = ["sudo", "-n", "env", *keep, *command]
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, text=True, timeout=165)

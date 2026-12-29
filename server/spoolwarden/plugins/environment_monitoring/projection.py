@@ -20,8 +20,10 @@ def _point(stamp):
 
 
 def _drying_spans(records, end):
+    # Only a session with no end is still running: one whose end cannot be read must not hide what came after it.
     return [(r["dryer_location"], _point(r["started_at"]), _point(r.get("ended_at")) or end)
-            for r in records if r.get("dryer_location") and _point(r.get("started_at")) is not None]
+            for r in records if r.get("dryer_location") and _point(r.get("started_at")) is not None
+            and (not r.get("ended_at") or _point(r["ended_at"]) is not None)]
 
 
 def evaluate(samples, thresholds, material, variant, start, end, *, movements=None, opened=None, drying=(), contacts=()):

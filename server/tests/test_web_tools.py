@@ -15,6 +15,7 @@ from spoolwarden import config, inventory, modules, pairing, tags, tagsources  #
 from spoolwarden.profiles import bbl, builds, lines as lines_mod  # noqa: E402
 from spoolwarden.inventory_client import InventoryClient  # noqa: E402
 from spoolwarden.web import mcp_tools, slots  # noqa: E402
+from spoolwarden.web.errors import TapChanged  # noqa: E402
 from spoolwarden.web.mcp_tools import Problem  # noqa: E402
 
 
@@ -90,11 +91,20 @@ def test_find_spools(tools, sm):
     assert f["vendor"] == "SUNLU" and f["name"] == "PLA+ Grey" and f["net_g"] == 1000 and f["tare_g"] == 213
     assert [s["spool_id"] for s in f["spools"]] == [a, b]
     assert f["spools"][0] == {"spool_id": a, "location": "Sealed stock", "remaining_g": 1000, "sealed": True,
-                              "lot": None, "tagged": False}
+                              "lot": None, "tagged": False, "emptied": False}
     assert tools.find_spools("petg")["filaments"][0]["spools"][0]["sealed"] is False
     assert tools.find_spools("", sealed_only=True)["matches"] == 1
     assert tools.find_spools("", location="shelf")["filaments"][0]["spools"][0]["spool_id"] == c
     assert tools.find_spools("nothing like this")["matches"] == 0
+
+
+def test_find_spools_by_number_an_emptied_one_too(tools, sm):
+    a, b = add(sm, item(count=2))
+    sm.patch(f"spool/{a}", {"remaining_weight": 0, "archived": True})
+    ids = lambda q: [s["spool_id"] for f in tools.find_spools(q)["filaments"] for s in f["spools"]]  # noqa: E731
+    assert ids(str(a)) == [a] == ids(f"#{a}")
+    assert ids(str(b)) == [b] == ids(f"#{b}")
+    assert ids("") == [b] == ids("sunlu") and ids(f"sunlu {a}") == []
 
 
 def test_add_spools_dry_then_real(tools, sm, spoolman_fake_store):
@@ -115,12 +125,11 @@ def test_add_spools_links_tag_by_id(tools, sm, env):
     res = tools.add_spools([item(material="PETG", name="PETG Red", sealed=False)], dry_run=False, link_tag=UID)
     (sid,) = res["spool_ids"]
     assert tags.stored(sm.get(f"spool/{sid}")) == UID and f"linked tag {UID}" in res["output"]
-    # the reader's last tag moved on since the read: nothing is linked, the spool is still added
+    # the reader's last tag moved on since the read: nothing is added
     tap(data, UID2)
-    res = tools.add_spools([item(material="PETG", name="PETG Blue", sealed=False)], dry_run=False,
-                           link_tag="4:1:2:3")
-    assert tags.stored(sm.get(f"spool/{res['spool_ids'][0]}")) is None
-    assert "not linked" in res["output"]
+    with pytest.raises(TapChanged):
+        tools.add_spools([item(material="PETG", name="PETG Blue", sealed=False)], dry_run=False, link_tag="4:1:2:3")
+    assert len(sm.get("spool?allow_archived=true")) == 1
 
 
 def test_tag_state(tools, sm, env):

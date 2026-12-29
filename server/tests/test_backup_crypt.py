@@ -232,3 +232,35 @@ def test_backup_tab_routes(kit, monkeypatch):
     assert r.status_code == 200
     assert r.json()["ok"] is True
     assert "sha256" in r.json()
+
+
+@pytest.mark.parametrize("given", ["password", "password_file", "job_password"])
+def test_a_password_the_owner_gives_is_the_only_one_tried(kit, tmp_path, given):
+    backup.write_password("restore-pw-1234")    # saved on this Hub, and it opens the backup
+    enc_path = backup.create()
+    wrong = tmp_path / "wrong.txt"
+    wrong.write_text("wrong-password\n", encoding="utf-8")
+    value = wrong if given == "password_file" else "wrong-password"
+    work = tmp_path / "opened"
+    work.mkdir()
+    with pytest.raises(backup_crypt.WrongPasswordOrDamaged, match="has a saved backup password") as refused:
+        backup._open_encrypted_for_restore(enc_path, work, yes=True, **{given: value})
+    said = str(refused.value)     # the callers take the last sentence off and put it back: it must be last, and once
+    assert said.endswith(" Nothing was changed.") and said.count("Nothing was changed") == 1, said
+    assert backup._open_encrypted_for_restore(enc_path, work, yes=True)[1] == "restore-pw-1234"    # none given
+
+
+def test_a_remote_restore_says_the_refusal_of_a_password_once(monkeypatch, tmp_path):
+    from spoolwarden.backup import restore_flow
+    from spoolwarden.enterprise.store import remote_restore
+
+    def refuse(*args, **kwargs):
+        raise backup_crypt.WrongPasswordOrDamaged()
+
+    monkeypatch.setattr(restore_flow, "_copy_in", lambda source, target: target)
+    monkeypatch.setattr(remote_restore.bio, "is_encrypted", lambda path: True)
+    monkeypatch.setattr(restore_flow, "_open_encrypted_for_restore", refuse)
+    with pytest.raises(remote_restore.Refused) as refused:
+        remote_restore._open_archive(tmp_path / "a.zip", tmp_path, None, yes=True, ask=input, password_file=None)
+    said = str(refused.value)
+    assert said.count("Nothing was changed") == 1 and ".." not in said, said

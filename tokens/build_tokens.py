@@ -64,6 +64,8 @@ SIZE_ORDER = ["ctl", "top", "rail", "tab", "row", "gap", "drawer", "hairline", "
               "slot-label", "port-field", "column-max", "preview-max", "list-pane"]
 # Groups that hold values for one platform only: type.android and elevation.android (version 2) are Android's, not CSS.
 PLATFORM_ONLY = ("android",)
+# Catalogue keys that only the web pages read: strings.xml leaves them out.
+WEB_ONLY_KEYS = ()
 MOTION_ORDER = ["t-fast", "t", "t-slow", "ease"]
 
 
@@ -396,12 +398,13 @@ def generate_window(data, night):
 
 
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
-RESERVED = {"product": "app_name", "command": "command_name"}
+# placeholder -> the strings.json key whose text replaces it
+RESERVED = {"product": "app_name", "command": "command_name", "check_unit": "check_unit_name"}
 STRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def load_strings(path):
-    """Catalogue as {key: text or {"one": text, "other": text}} with {product} and {command} filled in."""
+    """Catalogue as {key: text or {"one": text, "other": text}} with {product}, {command} and {check_unit} filled in."""
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     for key, entry in RESERVED.items():
@@ -491,6 +494,8 @@ def xml_lead(text):
 def generate_strings_xml(strings):
     lines = ['<?xml version="1.0" encoding="utf-8"?>', f"<!-- {STRINGS_HEADER} -->", "<resources>"]
     for key, value in strings.items():
+        if key in WEB_ONLY_KEYS:
+            continue
         order = placeholder_order(value)
         if order:
             lines.append("    <!-- " + " ".join(f"{i}={n}" for i, n in enumerate(order, 1)) + " -->")

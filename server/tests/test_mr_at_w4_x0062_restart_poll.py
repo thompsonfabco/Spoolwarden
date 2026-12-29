@@ -154,3 +154,15 @@ def assert_restarted(out):
     assert T("restart_title") in out["titles"], "the strip never said the Hub is restarting: " + repr(out["titles"])
     assert not [look for look in out["looks"] if look.split("|")[2] == "true"], "the strip said it lost touch instead of saying the restart: " + repr(out["looks"])
     assert out["shell"] is None and out["held"] == 0, "the page is left held as if the Hub were restarting: " + repr(out)
+
+
+SIGNED_OUT = """[running, () => {
+  window.__patch["GET /setup/api/state"] = (j) => ({ ...j, apply: { name: jobName, run: null, running: false, exit: 0, lost: false } });
+  return { status: 401, json: { error: "sign in" } };
+}]"""  # the restore brought back the accounts: the job's answer is refused, the state still says how the run ended
+
+
+def test_a_job_that_ends_signed_out_is_told_as_done(hub, tmp_path):
+    out = run(hub, tmp_path, "restore_signed_out", SIGNED_OUT, "[]", job_name="restore", open_job=True)
+    assert out["ended"], out
+    assert not [look for look in out["looks"] if look.split("|")[2] == "true"], out["looks"]

@@ -8,6 +8,7 @@ import com.thompsonfabco.spoolwarden.net.pinnedClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,13 @@ sealed interface Connection {
     data object NeedsLocalNetwork : Connection
     data object Checking : Connection
     data class Online(val host: String) : Connection
+    /** The paired Hub answers, but not with 200: it is there and refuses requests (a database it may not use). */
+    data class Refusing(
+        val host: String, // the host that answered
+        val moving: Boolean = false, // it refuses because it is moving its database
+        val stopped: String = "", // the action id of a move that has stopped, or empty
+        val busy: Boolean = false, // it refuses because its database is busy
+    ) : Connection
     data object Offline : Connection
     data class CertChanged(val expected: String, val actual: String) : Connection
 }
@@ -40,7 +48,10 @@ sealed interface Connection {
  * Exactly one pinned client is built per stored fingerprint ([clientFor]) and rebuilt only when the fingerprint
  * changes; [api] is one [Api] over it (its client adds [SessionWatcher] in front, sharing the pinned client's pool).
  * The base URL is the first reachable endpoint ([Endpoints.firstReachable], then [discover]), cached, persisted
- * (winner first) through [save], and re-resolved whenever a call cannot reach the server.
+ * (winner first), and re-resolved whenever a call cannot reach the server.
+ *
+ * Every write goes through [changeStored]: it changes the stored pairing only while that is still the one the write is
+ * about, so nothing that arrives late brings a forgotten Hub back or overwrites a newer pairing.
  */
 class ServerSession(
     private val scope: CoroutineScope,
@@ -52,6 +63,9 @@ class ServerSession(
     /** API 37 `ACCESS_LOCAL_NETWORK`; while false the server is not resolved ([Connection.NeedsLocalNetwork]). */
     private val localNetworkGranted: () -> Boolean = { true },
     private val trustWaitMs: Long = TRUST_WAIT_MS,
+    private val now: () -> Long = System::currentTimeMillis, // the clock, epoch millis
+    /** The store's own check-and-change (`Settings.changeServer`); null: the config seen here is checked, then [save]d. */
+    private val change: (suspend ((ServerConfig) -> Boolean, (ServerConfig) -> ServerConfig) -> Boolean)? = null,
 ) {
     private val _config = MutableStateFlow<ServerConfig?>(null)
     val config: StateFlow<ServerConfig?> = _config.asStateFlow()
@@ -70,6 +84,10 @@ class ServerSession(
     private val _connection = MutableStateFlow<Connection>(Connection.Unpaired)
     val connection: StateFlow<Connection> = _connection.asStateFlow()
 
+    private val _unreachedAt = MutableStateFlow(0L) // when a look for the Hub last failed, epoch millis
+    /** When the Hub was last looked for and not found (0: never): anything it answered after that is newer. */
+    val unreachedAt: StateFlow<Long> = _unreachedAt.asStateFlow()
+
     private val _sessionExpired = MutableStateFlow(false)
     val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
 
@@ -83,6 +101,8 @@ class ServerSession(
     /** The token of the pairing in use, null while none (blank or no config); a different one is a new pairing. */
     private var pairedToken: String? = null
     private var resolveJob: Job? = null
+    private var storing: Job? = null // the last search that found the Hub: it may still be storing the addresses
+    private var answered = false // a call was answered while the running search was looking
     @Volatile private var host: String? = null
 
     init {
@@ -124,6 +144,7 @@ class ServerSession(
                 return
             }
             _connection.value = Connection.Checking
+            answered = false
             resolveJob = scope.launch { resolve(client, eps) }
         }
     }
@@ -141,13 +162,20 @@ class ServerSession(
                 _connection.value = Connection.NeedsLocalNetwork
                 return
             }
+            answered = false
             resolveJob = scope.launch { resolve(client, eps) }
         }
     }
 
-    /** A call got an answer: if the dot still says the server can't be reached, look again now. */
+    /**
+     * A call got an answer: if the dot still says the server can't be reached, look again now. While a search is running
+     * the answer is kept: that search may have asked before the Hub was back.
+     */
     fun onServerAnswered() {
-        if (_connection.value == Connection.Offline) recheck()
+        synchronized(lock) {
+            if (resolveJob?.isActive == true) answered = true
+            else if (_connection.value == Connection.Offline) recheck()
+        }
     }
 
     /**
@@ -159,7 +187,7 @@ class ServerSession(
         revokedToken = sent
         val cfg = _config.value ?: return
         if (cfg.token != sent) return
-        save(cfg.copy(token = ""))
+        changeStored({ it.samePinAs(cfg) && it.token == sent }) { it.copy(token = "") }
     }
 
     /**
@@ -179,7 +207,7 @@ class ServerSession(
         if (token.isBlank()) return
         revokedToken = null
         _sessionExpired.value = false
-        save(cfg.copy(token = token))
+        changeStored({ it.samePinAs(cfg) }) { it.copy(token = token) }
         router.clear()
     }
 
@@ -193,7 +221,8 @@ class ServerSession(
     suspend fun trustCertificate(expected: String, actual: String): Boolean {
         val cfg = _config.value
         if (cfg == null || !cfg.canTrust(expected) || cfg.token == revokedToken) return false
-        save(cfg.copy(fingerprint = actual))
+        val pinned = changeStored({ it.canTrust(expected) && it.token != revokedToken }) { it.copy(fingerprint = actual) }
+        if (!pinned) return false
         val updated = withTimeoutOrNull(trustWaitMs) {
             _config.first { !it?.fingerprint.equals(expected, ignoreCase = true) }
         }
@@ -207,6 +236,16 @@ class ServerSession(
         return false
     }
 
+    /** Stores [edit] of the pairing while it still [matches]; false when nothing was changed. */
+    private suspend fun changeStored(matches: (ServerConfig) -> Boolean, edit: (ServerConfig) -> ServerConfig): Boolean {
+        change?.let { return it(matches, edit) }
+        val cfg = _config.value?.takeIf(matches) ?: return false
+        save(edit(cfg))
+        return true
+    }
+
+    private fun ServerConfig.samePinAs(other: ServerConfig): Boolean = fingerprint.equals(other.fingerprint, ignoreCase = true)
+
     private fun apply(cfg: ServerConfig?) {
         var changed = false
         synchronized(lock) {
@@ -218,7 +257,7 @@ class ServerSession(
             }
             pairedToken = token
             if (cfg == null) {
-                resolveJob?.cancel()
+                cancelSearch()
                 fingerprint = null
                 pinned = null
                 endpoints = null
@@ -229,7 +268,7 @@ class ServerSession(
                 return
             }
             if (cfg.fingerprint != fingerprint) {
-                resolveJob?.cancel()
+                cancelSearch()
                 val client = clientFor(cfg.fingerprint)
                 val watched = client.newBuilder()
                     .apply { interceptors().add(0, SessionWatcher(router, onAnswer = ::onServerAnswered) { refresh() }) }
@@ -241,7 +280,7 @@ class ServerSession(
             }
             val eps = endpoints
             if (eps == null || endpointsPort != cfg.port || eps.hosts != cfg.endpoints) {
-                resolveJob?.cancel()
+                cancelSearch()
                 endpoints = Endpoints(cfg.endpoints, cfg.port)
                 endpointsPort = cfg.port
                 host = null
@@ -256,27 +295,65 @@ class ServerSession(
             val found = eps.firstReachable(client, discover)
             if (endpoints !== eps) return
             if (found == null) {
-                _connection.value = unreachable()
+                endUnreached(eps)
                 return
             }
-            host = found
-            _connection.value = Connection.Online(found)
+            // over before its result shows, as in [endUnreached]; [storing] keeps what is left of it stoppable
+            synchronized(lock) {
+                if (endpoints !== eps) return
+                storing?.cancel()
+                storing = resolveJob
+                resolveJob = null
+                host = found
+                _connection.value = if (eps.serving) Connection.Online(found) else Connection.Refusing(found, eps.moving, eps.stopped, eps.busy)
+            }
             val cfg = _config.value
             if (cfg != null && endpoints === eps && cfg.endpoints != eps.hosts) {
-                save(cfg.copy(endpoints = eps.hosts, token = if (cfg.token == revokedToken && !_sessionExpired.value) "" else cfg.token))
+                // the same token, or blank because that token was rejected meanwhile
+                changeStored({ it.samePinAs(cfg) && (it.token == cfg.token || (it.token.isEmpty() && cfg.token == revokedToken)) }) {
+                    it.copy(endpoints = eps.hosts, token = if (it.token == revokedToken && !_sessionExpired.value) "" else it.token)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: FingerprintMismatch) {
             router.noteMismatch(e)
-            _connection.value = Connection.CertChanged(e.expected, e.actual)
+            _unreachedAt.value = now()
+            endUnreached(eps, Connection.CertChanged(e.expected, e.actual))
         } catch (_: Exception) {
-            _connection.value = unreachable()
+            endUnreached(eps)
+        }
+    }
+
+    /** Stops the running search and whatever the last one is still storing. */
+    private fun cancelSearch() {
+        resolveJob?.cancel()
+        storing?.cancel()
+    }
+
+    /**
+     * The end of a search that did not reach the Hub; [state] is set when the reason is known. The search counts as over
+     * before its result shows, so a recheck or an answer from then on starts the next one; an answer that came during it
+     * starts one here.
+     */
+    private suspend fun endUnreached(eps: Endpoints, state: Connection? = null) {
+        val search = currentCoroutineContext()[Job]
+        synchronized(lock) {
+            // a newer search has the say when this one failed only after its result showed (storing the addresses)
+            val latest = resolveJob ?: storing
+            if (endpoints !== eps || (latest !== search && latest?.isActive == true)) return
+            resolveJob = null
+            _connection.value = state ?: unreachable()
+            if (answered) onServerAnswered()
+            answered = false
         }
     }
 
     /** No host answered: blame the missing local network permission when that is the cause. */
-    private fun unreachable(): Connection = if (localNetworkGranted()) Connection.Offline else Connection.NeedsLocalNetwork
+    private fun unreachable(): Connection {
+        _unreachedAt.value = now()
+        return if (localNetworkGranted()) Connection.Offline else Connection.NeedsLocalNetwork
+    }
 }
 
 /** A server is stored and its token has not been revoked (a revoked token is stored blank). */

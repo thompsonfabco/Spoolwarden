@@ -484,6 +484,7 @@ def _write_everything(kit) -> None:
     from spoolwarden import cli, setup_code
     from spoolwarden.enterprise import secrets_store
     # Write a base-install event while Enterprise is off so state/events/* is exercised too
+    config.save({"modules": {"server": True, "enterprise": False}})   # Enterprise off said by readable settings (D377)
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     cfg = config.load()
     cfg["modules"] = {"server": True, "enterprise": True}
@@ -699,6 +700,7 @@ def test_f077_disable_login_fails_loudly_when_root_gives_up_on_the_event_stores_
     """Refuter a-R02 #1: with the service user holding state/events/.lock, root's `enterprise disable-login` saved
     the policy, dropped its audit event in event_sink._write and exited 0 (E9, E13)."""
     from spoolwarden import cli
+    config.save({"modules": {"server": True, "enterprise": False}})   # Enterprise off said by readable settings (D377)
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})      # the store exists
     held = os.open(kit / "state" / "events" / ".lock", os.O_RDWR)
     fcntl.flock(held, fcntl.LOCK_EX)                     # the service user holds the store's lock
@@ -845,6 +847,7 @@ def _root_env(kit, monkeypatch, inventory_url=None):
     monkeypatch.setenv("FK_WEB", str(kit / "web"))
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
+    config.save({"modules": {"server": True, "enterprise": False}})   # Enterprise off said by readable settings (D377)
     events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     # a 0.8 Hub: the built-in inventory (settings without it name Spoolman, and every inventory command fails closed),
     # at the fake inventory's address when the test drives inventory commands
@@ -1108,7 +1111,7 @@ def test_f107_the_backup_unit_is_read_only_but_for_what_it_writes():
     assert d["ProtectSystem"] == "strict" and d["ProtectHome"] == "yes"
     paths = d["ReadWritePaths"].split()
     assert paths == ["/var/backups/filament-kit", "-/var/lib/filament-kit", "-/var/lib/spoolwarden-inventory",
-                     "-/etc/filament-kit/enterprise/audit-spool"]       # RTA-X0183: root's audit spool, root-owned
+                     "-/etc/filament-kit/enterprise/audit-spool", "-/etc/spoolwarden-authority"]
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in paths)   # never below the state folder
     assert d["PrivateTmp"] == "yes" and d["NoNewPrivileges"] == "yes"
 
@@ -1189,6 +1192,7 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("cli.py", "cmd_local_intake_corrections_package", ".write_bytes"): (1, OPERATOR),
     ("cli.py", "cmd_reader_setup", "os.chown"): (1, OPERATOR + " (rs.out_ok checked it is a new file or theirs)"),
     ("cli.py", "cmd_restore", ".unlink"): (1, ROOTONLY + " (backup.take_upload)"),
+    ("cli.py", "cmd_uninstall", ".write_bytes"): (1, "the installed removal script, into its own mkdtemp folder"),
     ("cli.py", "cmd_uninstall", ".write_text"): (1, "inside its own mkdtemp folder (0700, root's)"),
     ("cli.py", "cmd_uninstall", "shutil.rmtree"): (1, "its own mkdtemp folder (0700, root's)"),
     ("cli.py", "cmd_uninstall", "tempfile.mkdtemp"): (1, "a new 0700 folder of root's"),
@@ -1236,6 +1240,8 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("enterprise/secrets_store.py", "commit_new_kek", "os.replace"): (1, ETC),
     ("enterprise/secrets_store.py", "credentials_supported", "shutil.which"): (2, NOFILE),
     ("enterprise/secrets_store.py", "install_kek", ".unlink"): (1, ETC + " (master.key.new)"),
+    ("enterprise/secrets_store.py", "refresh_web_key", "os.unlink"): (1, "the other key mode's copy of the web key "
+                                                                       "(etc or the credstore, both root's)"),
     ("enterprise/secrets_store.py", "use_key_file", "os.unlink"): (1, "the systemd credential in /etc/credstore.encrypted "
                                                                       "(root's, outside every service folder)"),
     ("enterprise/sessions.py", "_SealsLock.__enter__", ".mkdir"): (1, ETC),
@@ -1270,6 +1276,7 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("setup_helper.py", "_job_lock", "os.open"): (1, ETC),
     ("setup_helper.py", "_port_change", ".unlink"): (1, ETC),
     ("setup_helper.py", "_report_open", "os.open"): (1, ROOTONLY + " (report.latest); O_NOFOLLOW, regular file checked"),
+    ("setup_helper.py", "_take_run", ".unlink"): (1, ETC),
     ("setup_helper.py", "_write_pending_port", ".mkdir"): (1, ETC),
     ("setup_helper.py", "_write_pending_port", ".unlink"): (1, ETC),
     ("setup_helper.py", "_write_pending_port", "os.open"): (1, ETC),
@@ -1313,7 +1320,11 @@ TOOL = 'release and build tooling, run by a developer or CI on their own checkou
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
 MODULE_REASON: dict[str, str] = {      # why each package module is safe from root, by path under the package
+    "status.py": "reads only: files of root's own folders, and the removal mark (lstat, a plain file of root's alone, "
+                 "O_NOFOLLOW, bounded)",
+    "hub_jobs.py": "only the Hub, as the service user, makes, chmods and removes its own socket in its RuntimeDirectory; root only connects",
     "inventory_api_clients.py": "the API client list: root replaces it atomically in the settings folder (a temporary file beside it, then os.replace); readers only open it",
+    'backup_source.py': "root's copy of a database set: copyfileobj between files it holds open (read through a folder descriptor, never through a link) and new files in its own scratch",
     'backup/archive.py': GROUP_F,
     'backup/policy.py': GROUP_F,
     'backup/restore_flow.py': GROUP_F,
@@ -1335,9 +1346,11 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'bridge/klipper/manual.py': K,
     'bridge/klipper/moonraker.py': NET,
     'bridge/klipper/usage.py': K,
+    'bridge/last_print.py': K,
     'bridge/manual.py': K,
     'bridge/mapping.py': K,
     'bridge/registry.py': K,
+    'bridge/settlement.py': K,
     'bridge/snapshot.py': K,
     'bridge/usage.py': K,
     'bridge/xmlfile.py': "the shared XML writer of the kit's own files (kit process); root's state writes go through pairing._write_atomic",
@@ -1353,6 +1366,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'hubport.py': 'a read only (O_NOFOLLOW where it matters), nothing is changed (/proc/net)',
     'intake.py': K,
     'intake_history.py': K,
+    'inventory/save_records.py': K,
     'languages.py': READ,
     'library.py': "traced (X-a-05): root reaches it in-process from `modules apply` (apply_plan._library_missing -> load: the pointers through statexml, index.json and the owner's entries through safe_fs.read_bytes/is_file) and from `catalog token` (write_token/remove_token: etc/github_token, the settings folder, root's). The listed writes below state/library (update, rollback, adopt, add, remove_local, _prune, _drop_state) run as filament-kit: the library unit is User=filament-kit and the CLI wrapper runs `catalog update/rollback/add/adopt` through runuser",
     'local_intake_install.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (the local reader's /opt folder and its unit)",
@@ -1392,6 +1406,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'station/panel.py': ST,
     'station/panel_setup.py': ST,
     'station/scale.py': ST,
+    'station/waiting.py': ST,
     'station/server_api.py': ST,
     'station/settings.py': ST,
     'station/state.py': ST,
@@ -1405,6 +1420,7 @@ MODULE_REASON: dict[str, str] = {      # why each package module is safe from ro
     'web/event_outbox.py': W,
     'web/push.py': W,
     'web/slots.py': W,
+    'api/routes_core.py': "the web service hashes the installed app package (in /opt, root's) before serving it; reads only",
 }
 
 OTHER_SITES: dict[tuple[str, str, str], int] = {
@@ -1456,6 +1472,10 @@ OTHER_SITES: dict[tuple[str, str, str], int] = {
     ('backup_io.py', 'replace', 'os.replace'): 1,
     ('backup_io.py', 'replace_folder', 'os.replace'): 1,
     ('backup_io.py', 'rmtree', 'shutil.rmtree'): 1,
+    # Restore-only exclusive sibling moves and retirement. Plain path operations are Windows-only.
+    ('backup_io.py', '_rename_restore', 'os.rename'): 1,
+    ('backup_io.py', '_RestoreSlot.prepare', 'os.mkdir'): 1,
+    ('backup_io.py', '_remove_restore_tree', 'shutil.rmtree'): 1,
     ('backup_io.py', 'scratch_dir', 'tempfile.TemporaryDirectory'): 1,
     ('backup_io.py', 'sqlite_ro', 'sqlite3.connect'): 1,
     ('backup_io.py', 'sqlite_scratch', 'sqlite3.connect'): 1,
@@ -1830,12 +1850,15 @@ def _listed() -> dict[tuple[str, str, str], tuple[int, str]]:
 PG_MODULE_REASONS: dict[str, str] = {
     "alerts.py": TRUSTED,
     "alerts_api.py": TRUSTED,
+    "apply/dpkg.py": SYS,
     "apply/egress.py": SYS,
     "apply/executor.py": SYS,
+    "apply/packages.py": SYS,
     "apply/station_sync.py": SYS,
     "apply/systemd_units.py": SYS,
     "cli/cmd_backup.py": OPERATOR,
     "cli/cmd_catalog_presets.py": OPERATOR,
+    "cli/cmd_config.py": OPERATOR,
     "cli/cmd_certs.py": OPERATOR,
     "cli/cmd_core.py": OPERATOR,
     "cli/cmd_reader.py": OPERATOR,
@@ -1863,6 +1886,11 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/break_glass.py": ETC,
     "enterprise/store/cluster.py": SYS + " (local PostgreSQL cluster config and setgid socket)",
     "enterprise/store/conninfo.py": ETC + " (database.xml read only)",
+    "enterprise/store/server_ca.py": ETC + " (the server CA copy, written through safe_fs; the named file read only)",
+    "enterprise/store/datastore_rebind.py": ETC + " (database.xml rewritten by root when the database name changed)",
+    "enterprise/store/remote_restore.py": "the dump and its list, written by root into the new folder of its own "
+                                          "that `--out` names; refused when it exists. Root's notes of its bind, "
+                                          "beside the mode record, removed when the run ends",
     "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
     "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",
     "plugins/environment_monitoring/source_fixture.py": READ + " (operator-selected bounded offline capture)",
@@ -1871,6 +1899,7 @@ PG_MODULE_REASONS: dict[str, str] = {
     "plugins/print_management/artifact_snapshot.py": READ + " (content-addressed artifact snapshot verification and owner-locked state dir)",
     "plugins/print_management/artifact_store.py": "service-owned content-addressed artifact quarantine and object store",
     "plugins/print_management/dispatch.py": READ + " (content-addressed artifact file read during printer dispatch)",
+    "plugins/print_management/file_cleanup.py": "removes cleaned files from the service-owned content-addressed artifact store",
     "plugins/print_management/gateway/qualification.py": OPERATOR + " (operator-supplied gateway qualification manifest JSON file)",
     "plugins/print_management/private_api.py": READ + " (O_NOFOLLOW content-addressed artifact download stream)",
     "plugins/print_management/reservations.py": OPERATOR + " (operator-supplied material review JSON file)",
@@ -1887,8 +1916,15 @@ PG_MODULE_REASONS: dict[str, str] = {
     "shopping_list.py": "service-owned shopping state under the selected inventory authority",
     "update_preflight.py": READ + " (existing telemetry index and selected inventory state before update)",
     "usage_cost.py": "service-owned cost settings folder for the selected reporting currency",
+    "watch.py": READ + " (this boot's id from /proc; the outage note is written through backup_io and safe_fs)",
     "webhooks.py": "service-owned SQLite subscription state and outbound delivery queue",
     "work_admission.py": "local service writer and maintenance lock, with private owner permissions",
+    "cli_credentials.py": ("root reads the files the Hub's unit names (root's, or the unit's own text) and writes "
+                           "copies only into the ramfs of its own mount namespace, below /run"),
+    "datastore_mode.py": "the database mode record and locks in the authority folder (root's, "
+                         "0755, written by root only, O_NOFOLLOW opens); every other process only reads the record",
+    "datastore_status.py": "the conversion's published status beside the mode record (root's folder, written by root "
+                           "only: O_EXCL O_NOFOLLOW temporary file, renamed; bounded read by every account)",
     "enterprise/store/health/__init__.py": READ,
     "enterprise/store/health/pg_checks.py": READ + " (bundled manifest.xml and backups dir probe)",
     "enterprise/store/health/probes.py": READ + " (database.xml, restore-pending.xml, and disk usage probe)",
@@ -1899,10 +1935,72 @@ PG_MODULE_REASONS: dict[str, str] = {
     "enterprise/store/render/manifests.py": READ + " (bundled manifest.xml and migrations)",
     "enterprise/store/restore/__init__.py": ROOTONLY,
     "enterprise/store/restore/live_state.py": ROOTONLY + " (live.xml security-state capture)",
+    "enterprise/store/restore/bound_run.py": "the restore's notes and journal in the authority folder (root's)",
+    "enterprise/store/restore/files.py": "its copies in its root-only folder below the authority folder; the Hub's "
+                                         "folders through safe_fs and folder descriptors",
+    "enterprise/store/restore/journal.py": "the restore journal in the authority folder (root's)",
+    "enterprise/store/restore/situation.py": "the restore's notes in the authority folder (root's), and the earlier "
+                                             "files kept beside them when their list is lost",
+    "enterprise/store/restore/command.py": ROOTONLY + " (the restore command and its superuser connection)",
+    "enterprise/store/restore/from_backup.py": ROOTONLY + " (the dump of a backup zip in a root-only folder)",
+    "enterprise/store/restore/leftovers.py": ROOTONLY + " (the work folder a restore holds, and those killed runs left)",
+    "enterprise/store/restore/key_check.py": ROOTONLY + " (master key check of a restore)",
+    "enterprise/store/restore/lost_key.py": ROOTONLY + " (restore without the sealed secrets)",
     "enterprise/store/restore/models.py": ROOTONLY + " (restore-pending marker, database.xml, pg binary lookup)",
     "enterprise/store/restore/never_wider.py": ROOTONLY + " (last-admin scratch dir)",
     "enterprise/store/restore/pg_dump_restore.py": ROOTONLY + " (pg_dump/pg_restore scratch and encrypted dump)",
     "enterprise/store/restore/steps.py": ROOTONLY + " (restore-pending marker and backup scratch)",
+    "enterprise/store/restore/stall.py": ("reads only: the size of the root-only dump and script files, and /proc "
+                                          "of the database's server process"),
+    "cli/cmd_enterprise.py": NOFILE + " (shutil.which looks for systemctl)",
+    "enterprise/store/activation.py": ETC,
+    "enterprise/store/trail_word.py": ("the word file beside the mode record (/etc/spoolwarden-authority: root's, 0755, "
+                                       "no service user plants a name); created with O_EXCL, read only when its owner "
+                                       "and mode are root's own; and the empty mark of a stopped switch on beside it"),
+    "enterprise/store/conversion_files.py": "source folders only through safe_fs; the content goes to the descriptor "
+                                            "it opened",
+    "enterprise/store/conversion_freeze.py": "writes the root-only snapshot and the run file; reads the frozen sources "
+                                             "(units stopped, no open holder) by path, and its SQLite checkpoint "
+                                             "writes to the source database: a link swapped in after the listing is "
+                                             "followed (a file copy refuses one only as its last part)",
+    "enterprise/store/conversion_preflight.py": READ + " (sizes, free space and the spool-save records, the latter by path)",
+    "enterprise/store/conversion_recovery.py": "writes source folders through safe_fs; by path only the root-only "
+                                               "snapshot, report and run file, and read-only checks of the sources",
+    "enterprise/store/conversion_replay.py": "by path only its own working folders in /var/tmp, which the child cannot "
+                                             "rename; source folders only through safe_fs",
+    "enterprise/store/conversion_seals.py": "seals in source folders go through safe_fs; by path only the journal in "
+                                            "the root-only snapshot",
+    "enterprise/store/damaged_discard.py": "writes source folders only through descriptors (safe_fs, the Hub's own "
+                                           "writer of the JSON file, which walks descriptors as root); by path as root "
+                                           "only the root-only copies' folder and the private scratch copies (O_EXCL), "
+                                           "which SQLite reads; a SQLite store's bytes are read through the folders by "
+                                           "a process of their own, and it is changed only in one run as its owner",
+    "enterprise/store/inventory_repo/provider.py": NOFILE + " (`.open` is the database connection)",
+    "import_adapters/core.py": READ + " (digests of regular files; read_bytes does not follow a link)",
+    "import_adapters/delivery.py": READ + " (immutable SQLite read of a regular file)",
+    "import_adapters/devices.py": READ + " (immutable SQLite read of a regular file)",
+    "import_adapters/events.py": READ + " (immutable SQLite read of a regular file)",
+    "import_adapters/payload.py": READ + " (artifact bytes)",
+    "inventory/import_rows.py": READ + " (immutable SQLite read of a regular file)",
+    "inventory/sqlite_repository.py": ("the native inventory database file: the service, the Hub's observations and the look at "
+                                       "its private copy"),
+    "readiness.py": NET,
+    "enterprise_removal.py": ("root's own folders only: the removal journal (O_EXCL temporary file, renamed; unlinked "
+                              "when done; read bounded), database.xml in the root-owned settings folder (lexists, "
+                              "islink, bounded read; written back to an O_EXCL temporary file that gets mode and owner, "
+                              "then renamed) and its copy in the backup folder (read bounded, unlinked)"),
+    "enterprise/store/activation_archive.py": ("moves sealed stores through opened folders without following links; "
+                                               "by path only the root-only archive and its journal"),
+    "enterprise/store/purge_proof.py": "resolves the paths a purge removes and the proof's; reads the proof and the "
+                                       "mount table; writes a new audit copy beside the proof, outside them; copies a backup into a "
+                                       "private scratch folder and writes the facts file the script made",
+    "enterprise/store/reverse_export.py": "writes a new or empty folder that no other user can change (target), "
+                                          "each file created exclusively; reads the settings folder and the export",
+    "enterprise/store/reverse_export_files.py": "the files of that new export folder, each created exclusively",
+    "enterprise/store/reverse_export_hub.py": "reads the print files back and writes into that new export folder",
+    "enterprise/store/reverse_export_settings.py": "owners and modes of the folders inside that new export folder",
+    "inventory/look_copy.py": "the root-only snapshot, its private copy and the report beside it",
+    "inventory/import_look.py": "the root-only snapshot, its private copy and the report beside it",
 }
 
 
@@ -1974,6 +2072,8 @@ AREA_WRAPPERS = {   # package functions a scope module may call that touch the f
     ("pairing", "make_state_dir"): "as root each part made through its parent's descriptor (safe_fs.open_dir_of)",
     ("inventory", "seed"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
     ("printers", "seed_usage"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
+    ("datastore_mode", "read_mode"): "reads only: stat and read of root's own mode record at a fixed root-owned path "
+                                     "(4.2); the event selector writes nothing through it",
 }
 OWN_OBJECTS = {"safe_fs", "nofollow"}
 

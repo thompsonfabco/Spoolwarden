@@ -6,6 +6,8 @@ Configuration is rendered from one table (`CLUSTER_CONFIG_TABLE`, future tuning-
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 import re
 import secrets
@@ -16,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
-from ... import config, nofollow, perms, safe_fs
+from ... import backup_io, config, nofollow, perms, pg_release, safe_fs
 from .types import ClusterInfo
 
 CLUSTER_NAME = "spoolwarden"
@@ -36,11 +38,9 @@ START_CONF_TEXT = ("# Automatic startup configuration, set by Spoolwarden: auto 
                    "# See pg_createcluster(1).\n\n{mode}\n")
 BOOTSTRAP_SQL = Path(__file__).with_name("bootstrap.sql")
 
-SUPPORTED_MAJORS: tuple[int, ...] = (16, 17, 18)
-DEFAULT_MAJOR = 16
-PG_APT_PACKAGES: tuple[str, ...] = ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
+SUPPORTED_MAJORS = pg_release.SUPPORTED_MAJORS  # the versions a Hub runs on
 
-DEFAULT_ROLES: dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {    # role key -> role name of the local cluster
     "service_r": "sw_service_r",
     "service_w": "sw_service_w",
     "web_r": "sw_web_r",
@@ -48,11 +48,22 @@ DEFAULT_ROLES: dict[str, str] = {
     "helper_w": "sw_helper_w",
     "owner": "sw_owner",
     "backup": "sw_backup",
+    "inventory_r": "sw_inventory_r",
+    "inventory_w": "sw_inventory_w",
     "views": "sw_views",
     "ctx": "sw_ctx",
     "mint": "sw_mint",
     "api": "sw_api",
 }
+
+LOCKS_SETTING = "max_locks_per_transaction"  # read at a server start only
+MIN_LOCKS_PER_TRANSACTION = 256  # what a restore needs: it rebuilds every table in one transaction
+
+
+def _without_locks_line(data: bytes) -> bytes:
+    """`data` without its lock-limit line: what is left decides whether a changed cluster file needs a restart now."""
+    return b"".join(line for line in data.splitlines(keepends=True) if not line.startswith(LOCKS_SETTING.encode() + b" "))
+
 
 # Single configuration table for conf.d/50-spoolwarden.conf (design §7.1).
 # unix_socket_group is deliberately omitted: the group comes from the setgid socket folder (/run/spoolwarden-db 2750).
@@ -61,6 +72,7 @@ CLUSTER_CONFIG_TABLE: tuple[tuple[str, str], ...] = (
     ("unix_socket_directories", "'/run/spoolwarden-db'"),
     ("unix_socket_permissions", "0770"),
     ("max_connections", "60"),
+    (LOCKS_SETTING, str(MIN_LOCKS_PER_TRANSACTION)),  # a restore rebuilds every table in one transaction
     ("superuser_reserved_connections", "3"),
     ("reserved_connections", "4"),
     ("password_encryption", "'scram-sha-256'"),
@@ -95,7 +107,7 @@ CLUSTER_CONFIG_SINCE: tuple[tuple[str, str, int], ...] = (
     ("max_notify_queue_pages", "1024", 17),
 )
 
-_PG_HBA_TEXT = (
+_PG_HBA_TEXT = (    # the whole managed pg_hba.conf
     "# Managed by Spoolwarden (modules apply); local edits are overwritten and audited.\n"
     "# TYPE  DATABASE      USER          ADDRESS     METHOD\n"
     "local   spoolwarden   sw_service_r              peer map=spoolwarden\n"
@@ -105,13 +117,15 @@ _PG_HBA_TEXT = (
     "local   spoolwarden   sw_helper_w               peer map=spoolwarden\n"
     "local   spoolwarden   sw_owner                  peer map=spoolwarden\n"
     "local   spoolwarden   sw_backup                 peer map=spoolwarden\n"
+    "local   spoolwarden   sw_inventory_r            peer map=spoolwarden\n"
+    "local   spoolwarden   sw_inventory_w            peer map=spoolwarden\n"
     "local   all           postgres                  peer\n"
     "local   all           all                       reject\n"
     "host    all           all           0.0.0.0/0   reject\n"
     "host    all           all           ::/0        reject\n"
 )
 
-_PG_IDENT_TEXT = (
+_PG_IDENT_TEXT = (    # the whole managed pg_ident.conf
     "# Managed by Spoolwarden (modules apply); local edits are overwritten and audited.\n"
     "# MAPNAME      SYSTEM-USERNAME     PG-USERNAME\n"
     "spoolwarden    filament-kit        sw_service_r\n"
@@ -121,7 +135,15 @@ _PG_IDENT_TEXT = (
     "spoolwarden    root                sw_helper_w\n"
     "spoolwarden    root                sw_owner\n"
     "spoolwarden    root                sw_backup\n"
+    "spoolwarden    spoolwarden-inventory sw_inventory_r\n"
+    "spoolwarden    spoolwarden-inventory sw_inventory_w\n"
 )
+
+# SHA-256 of each managed text an earlier release wrote. Such a file is an upgrade, not drift; any other difference is.
+_EARLIER_RELEASE_SHA256: dict[str, frozenset[str]] = {
+    "pg_hba.conf": frozenset({"84da5786245473e3cefe8f99c4917c441e0c4a0194f5433a4f17fcbf350b0cbd"}),
+    "pg_ident.conf": frozenset({"613bae3afb003a491417c4de54dbf59c92b46993406a6ffbb7a4e4bdd95e7b62"}),
+}
 
 
 class ClusterError(RuntimeError):
@@ -134,22 +156,21 @@ def _under(root: Path, path: Path | str) -> Path:
 
 def _require_local_pg_prereqs() -> None:
     """Verify postgres user and PostgreSQL tools exist before mutating host groups or tmpfiles."""
+    def wanted() -> str:    # what the sentences below ask for
+        return ", ".join(pg_release.packages(pg_release.package_major()))
+
     try:
         import pwd
 
         pwd.getpwnam("postgres")
     except (ImportError, KeyError) as exc:
         raise ClusterError(
-            "system user 'postgres' is missing; install required packages: "
-            "postgresql-common, postgresql-16 (or postgresql-18), "
-            "postgresql-client-16 (or postgresql-client-18), libpq5"
+            f"system user 'postgres' is missing; install required packages: {wanted()}"
         ) from exc
     missing = [tool for tool in ("pg_createcluster", "pg_lsclusters", "psql") if shutil.which(tool) is None]
     if missing:
         raise ClusterError(
-            f"missing PostgreSQL tool(s) {', '.join(missing)}; install required packages: "
-            "postgresql-common, postgresql-16 (or postgresql-18), "
-            "postgresql-client-16 (or postgresql-client-18), libpq5"
+            f"missing PostgreSQL tool(s) {', '.join(missing)}; install required packages: {wanted()}"
         )
 
 
@@ -364,18 +385,9 @@ def write_local_database_xml(
     return True
 
 
-def distro_default_major(*, os_release: Path = Path("/etc/os-release")) -> int:
-    """Ubuntu default PostgreSQL major: 16 on 24.04 LTS, 18 on 26.04+ (design §7.6)."""
-    try:
-        text = os_release.read_text(encoding="utf-8")
-    except OSError:
-        return DEFAULT_MAJOR
-    m = re.search(r'^VERSION_ID="?([0-9]+)', text, re.M)
-    if m:
-        ubuntu_major = int(m.group(1))
-        if ubuntu_major >= 26:
-            return 18
-    return DEFAULT_MAJOR
+def distro_default_major(*, os_release: Path = Path("/etc/os-release")) -> int | None:
+    """This system's default PostgreSQL major (design §7.6, pg_release); None when it cannot be told."""
+    return pg_release.distro_major(os_release=os_release)
 
 
 def installed_majors(*, root: Path = Path("/")) -> list[int]:
@@ -400,6 +412,8 @@ def choose_major(*, root: Path = Path("/"), os_release: Path = Path("/etc/os-rel
         return default
     if have:
         return max(have)
+    if default is None:
+        raise ClusterError(pg_release.refusal(None))
     return default
 
 
@@ -441,18 +455,43 @@ def list_clusters(*, run: Callable[..., Any] | None = None) -> list[dict[str, An
     return list_clusters_checked(run=run) or []
 
 
-def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None) -> dict[str, Any]:
+def _pg_package_present(pkg: str, *, run: Callable[..., Any] | None = None) -> bool:
+    """Whether `pkg` is on the host before the apt step, by uninstall.sh's rule: only not-installed and config-files
+    are "not there"; held, unfinished or half-removed packages are the owner's. ClusterError when dpkg cannot say,
+    so that such a package is never recorded as installed by us."""
+    try:
+        # LC_ALL=C: "is not installed" is translated in other locales
+        res = _call_run(run, ["env", "LC_ALL=C", "dpkg", "-s", pkg], check=False, capture=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        why = str(exc)  # what kept dpkg from answering
+    else:
+        code = getattr(res, "returncode", None)  # dpkg's exit code
+        err = (getattr(res, "stderr", "") or "").strip()  # dpkg's error text
+        states = [  # last word of each Status line (one per architecture)
+            words[-1]
+            for line in (getattr(res, "stdout", "") or "").splitlines()
+            if line.startswith("Status:") and (words := line.split()[1:])
+        ]
+        if code == 0 and states:
+            return any(state not in ("not-installed", "config-files") for state in states)
+        if code == 1 and "is not installed" in err:
+            return False
+        why = err or f"exit {code}, no package status"
+    raise ClusterError(
+        f"cannot tell whether the package {pkg} is already installed (`dpkg -s {pkg}`: {why}); PostgreSQL was not "
+        "installed. Repair dpkg, then run `sudo spoolwarden modules apply` again"
+    )
+
+
+def snapshot_preexisting_pg(*, run: Callable[..., Any] | None = None, root: Path = Path("/")) -> dict[str, Any]:
     """Record pre-existing PostgreSQL packages and `main` clusters (every major) before apt installs PostgreSQL.
     `preexisting_main_clusters` is None when the listing failed or the command was missing: nothing can then be
-    said about what is new."""
-    pre_pkgs: list[str] = []
-    for pkg in PG_APT_PACKAGES:
-        try:
-            res = _call_run(run, ["dpkg", "-s", pkg], check=False, capture=True)
-            if getattr(res, "returncode", 1) == 0:
-                pre_pkgs.append(pkg)
-        except (FileNotFoundError, subprocess.CalledProcessError, OSError):
-            pass
+    said about what is new. ClusterError when dpkg cannot tell whether a package is there, and when this system's
+    PostgreSQL is unknown or one the Hub does not run on."""
+    major = pg_release.package_major(root=root)  # whose packages the apt step installs
+    if pg_release.cluster_major(root=root) is None and (why := pg_release.refusal(major)):
+        raise ClusterError(why)
+    pre_pkgs = [pkg for pkg in pg_release.packages(major) if _pg_package_present(pkg, run=run)]  # the owner's, never ours
     listed = list_clusters_checked(run=run, missing_is_empty=False)
     pre_mains = None if listed is None else sorted({(c["major"], c["name"]) for c in listed if c["name"] == "main"})
     return {
@@ -483,6 +522,74 @@ def ensure_createcluster_conf(
     tmp.write_bytes(CREATECLUSTER_TEXT.encode("utf-8"))
     os.chmod(tmp, 0o644)
     os.replace(tmp, dest)
+    return True
+
+
+def emptied_packages(*, root: Path = Path("/")) -> list[str]:
+    """The installed PostgreSQL packages with a file of their own that is empty though the package's is not (a cut
+    before the files were on the disk). Settings files are not in the list dpkg keeps, so none is judged here."""
+    info = _under(root, "/var/lib/dpkg/info")    # dpkg's lists: "<md5>  <path below />" for each file
+    nothing = hashlib.md5(b"", usedforsecurity=False).hexdigest()    # a file the package ships empty
+    out = []
+    for pkg in pg_release.packages(pg_release.package_major(root=root)):
+        lines: list[str] = []
+        for sums in (info / f"{pkg}.md5sums", *sorted(info.glob(f"{pkg}:*.md5sums"))):    # ":amd64" for libraries
+            with contextlib.suppress(OSError):
+                lines += sums.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in lines:
+            want, _, name = line.partition("  ")
+            file = _under(root, "/" + name)
+            if want != nothing and name and file.is_file() and file.stat().st_size == 0:
+                out.append(pkg)
+                break
+    return out
+
+
+def mend_createcluster_conf(*, root: Path = Path("/")) -> bool:
+    """postgresql-common makes createcluster.conf from its template when it is installed; a cut can leave it empty,
+    and a cluster made then reads no conf.d. Only a file with nothing in it is made again: any text is the owner's."""
+    dest = _under(root, "/etc/postgresql-common/createcluster.conf")
+    template = _under(root, "/usr/share/postgresql-common/createcluster.conf")
+    try:
+        if dest.read_bytes().strip(b"\0 \t\r\n"):
+            return False
+        data = template.read_bytes()
+    except FileNotFoundError:
+        return False
+    tmp = dest.with_name(dest.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, dest)
+    safe_fs.fsync_dir(dest.parent)
+    return True
+
+
+def _include_conf_d(info: ClusterInfo, *, root: Path = Path("/")) -> bool:
+    """Make a cluster that holds no data read conf.d, when it was made without that (createcluster.conf was empty).
+    True when the line was added. A cluster with a database of its own, or one that cannot be looked at, is left."""
+    conf = cluster_etc_dir(info.major, root=root) / "postgresql.conf"
+    found = _read_managed_pg_file(conf)
+    if found is None or re.search(rb"(?m)^[ \t]*include_dir[ \t]*=?[ \t]*'conf\.d'", found[0]):
+        return False
+    try:    # initdb's own databases are numbered below 16384, every database made later from there on
+        databases = os.listdir(_under(root, info.data_dir) / "base")
+    except OSError:
+        return False
+    if not databases or any(name.isdigit() and int(name) >= 16384 for name in databases):
+        return False
+    old, st = found
+    data = old + (b"" if old.endswith(b"\n") or not old else b"\n") + b"include_dir = 'conf.d'\n"
+    if not safe_fs.supported():    # a dev machine (Windows)
+        conf.write_bytes(data)
+        return True
+    dfd = _pg_conf_dir_fd(conf.parent)
+    try:    # its owner and mode stay as they were
+        _write_pg_file_at(dfd, conf.name, data, stat.S_IMODE(st.st_mode), st.st_gid, where=conf, uid=st.st_uid)
+    finally:
+        os.close(dfd)
     return True
 
 
@@ -601,6 +708,7 @@ def _write_pg_file_at(dir_fd: int, name: str, data: bytes, mode: int, gid: int |
         if safe_fs.race_hook is not None:
             safe_fs.race_hook("replace", str(where))
         os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        backup_io.sync_folder_fd(dir_fd, where.parent)      # the new name survives a power cut too
     except BaseException:
         try:
             os.unlink(tmp_name, dir_fd=dir_fd)
@@ -701,10 +809,7 @@ def ensure_socket_group_and_dir(*, root: Path = Path("/"), run: Callable[..., An
     expected = TMPFILES_TEXT.encode("utf-8")
     if not dest.is_file() or dest.read_bytes() != expected:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
-        tmp.write_bytes(expected)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, dest)
+        safe_fs.write_durable(dest, expected, 0o644)    # boot reads it to make the socket's folder
         changed = True
 
     _call_run(run, ["systemd-tmpfiles", "--create", str(TMPFILES_PATH)], check=True)
@@ -748,6 +853,81 @@ def run_bootstrap(
         check=True,
         input_text=sql_text,
     )
+
+
+# PostgreSQL 17 gave pg_logical_emit_message another signature: a dump that names the old one's rights does not load
+_EMIT_RIGHT_SQL = (    # %s: "GRANT ... TO" or "REVOKE ... FROM"
+    "DO $$ DECLARE f regprocedure; BEGIN FOR f IN SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p "
+    "WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = 'pg_logical_emit_message' "
+    "LOOP EXECUTE format('%s EXECUTE ON FUNCTION %%s %s PUBLIC', f); END LOOP; END $$;\n"
+)
+
+
+_EMIT_OPEN_SQL = (    # "t" when PUBLIC may run pg_logical_emit_message in the database asked
+    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, "
+    "pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a "
+    "WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = 'pg_logical_emit_message' "
+    "AND a.grantee = 0);\n"
+)
+
+
+def _psql(database: str, sql: str, port: int, socket_dir: Path | str, run: Callable[..., Any] | None) -> str:
+    """Run `sql` in one database of the local cluster as the postgres superuser; its output."""
+    cmd = ["runuser", "-u", "postgres", "--", "psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1",
+           "-h", Path(socket_dir).as_posix(), "-p", str(int(port)), "-d", database, "-f", "-"]
+    res = _call_run(run, cmd, check=True, capture=True, input_text=sql)
+    return getattr(res, "stdout", "") or ""
+
+
+def closed_databases(port: int, *, socket_dir: Path | str = SOCKET_DIR,
+                     run: Callable[..., Any] | None = None) -> list[str]:
+    """The cluster's databases, templates aside, that take no connections."""
+    return [name for name, opens in databases(port, socket_dir=socket_dir, run=run).items() if not opens]
+
+
+def databases(port: int, *, socket_dir: Path | str = SOCKET_DIR,
+              run: Callable[..., Any] | None = None) -> dict[str, bool]:
+    """The cluster's databases, templates aside, each with whether it takes connections."""
+    rows = _psql("postgres", "SELECT datallowconn, datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n",
+                 port, socket_dir, run)
+    return {name: opens == "t" for opens, _, name in (row.partition("|") for row in rows.splitlines()) if name}
+
+
+def set_connections_allowed(port: int, databases: list[str], allowed: bool, *, socket_dir: Path | str = SOCKET_DIR,
+                            run: Callable[..., Any] | None = None) -> None:
+    for name in databases:
+        quoted = '"' + name.replace('"', '""') + '"'
+        _psql("postgres", f"ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS {'true' if allowed else 'false'};\n",
+              port, socket_dir, run)
+
+
+def set_emit_message_public(port: int, allowed: bool, databases: list[str], *, socket_dir: Path | str = SOCKET_DIR,
+                            run: Callable[..., Any] | None = None) -> None:
+    """Give PUBLIC its built-in EXECUTE on pg_logical_emit_message back (`allowed`) in every database of the local
+    cluster that lacks it (bootstrap.sql takes it; a restore's kept copy has it taken too), and add each one to
+    `databases`; or take it again in those `databases` only. A database closed to connections is opened for this and
+    closed again. As the postgres superuser."""
+    def psql(database: str, sql: str) -> str:
+        return _psql(database, sql, port, socket_dir, run)
+
+    statement = _EMIT_RIGHT_SQL % (("GRANT", "TO") if allowed else ("REVOKE", "FROM"))
+    rows = psql("postgres", "SELECT datallowconn, datname FROM pg_catalog.pg_database WHERE NOT datistemplate;\n")
+    for row in rows.splitlines():
+        opens, _, name = row.partition("|")
+        if not name or (not allowed and name not in databases):
+            continue
+        quoted = '"' + name.replace('"', '""') + '"'
+        if opens != "t":
+            psql("postgres", f"ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS true;\n")
+        try:
+            if not allowed:
+                psql(name, statement)
+            elif psql(name, _EMIT_OPEN_SQL).strip() != "t":
+                databases.append(name)
+                psql(name, statement)
+        finally:
+            if opens != "t":
+                psql("postgres", f"ALTER DATABASE {quoted} WITH ALLOW_CONNECTIONS false;\n")
 
 
 def local_host(socket_dir: Path | str, host: str = "") -> str:
@@ -916,28 +1096,34 @@ def _apply_managed_config(
     socket_dir: Path | str = SOCKET_DIR,
     initial: bool = False,
     emit_drift: bool = True,
-) -> tuple[bool, list[str]]:
-    """Write byte-compared config files (root:postgres 0640). Returns (changed, drifted_files)."""
+) -> tuple[bool, list[str], bool]:
+    """Write byte-compared config files (root:postgres 0640). Returns (changed, drifted_files, restart_now). A change
+    of the lock limit alone waits for the next restart anyone makes: it is never a reason to restart."""
     pg_gid = _postgres_gid() if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0 else None
     changed = False
+    restart = False  # something that was written is not only the lock limit
     drifted: list[str] = []
     for rel, path, expected in _managed_files(major, root=root, socket_dir=socket_dir):
         got = _read_managed_pg_file(path)
         existed = got is not None
         needs_write = (not existed) or (got[0] != expected)
+        upgrade = existed and hashlib.sha256(got[0]).hexdigest() in _EARLIER_RELEASE_SHA256.get(rel, frozenset())
         meta_drift = False
-        if existed and not needs_write and os.name != "nt":
+        if existed and (upgrade or not needs_write) and os.name != "nt":
             st = got[1]
             if stat.S_IMODE(st.st_mode) != 0o640 or (pg_gid is not None and (st.st_uid != 0 or st.st_gid != pg_gid)):
                 meta_drift = True
         if needs_write or meta_drift:
             _write_managed_pg_file(path, expected)
             changed = True
-            if not initial:
+            locks_only = existed and needs_write and _without_locks_line(got[0]) == _without_locks_line(expected)
+            restart = restart or not locks_only
+            upgrade = upgrade or (locks_only and got[0] == _without_locks_line(expected))  # the line is not there yet
+            if not initial and (meta_drift or not upgrade):
                 drifted.append(rel)
     if drifted and emit_drift:
         _emit_drift_event(drifted)
-    return changed, drifted
+    return changed, drifted, restart
 
 
 def reapply_config(
@@ -949,21 +1135,21 @@ def reapply_config(
     emit_drift: bool = True,
     restart_if_changed: bool = True,
 ) -> None:
-    """Rewrite drifted cluster configuration files, emit check.failed on drift, and restart if changed."""
+    """Rewrite drifted cluster configuration files, emit check.failed on drift, and restart if that needs one."""
     if major is None:
         info = cluster_info(root=root, run=run)
         if info is None:
             raise ClusterError("local spoolwarden PostgreSQL cluster does not exist")
         major = info.major
         socket_dir = info.socket_dir
-    changed, _drifted = _apply_managed_config(
+    _changed, _drifted, restart = _apply_managed_config(
         major,
         root=root,
         socket_dir=socket_dir,
         initial=False,
         emit_drift=emit_drift,
     )
-    if changed and restart_if_changed:
+    if restart and restart_if_changed:
         _call_run(run, ["systemctl", "restart", cluster_unit(major)], check=True)
 
 
@@ -979,6 +1165,7 @@ def provision_local_cluster(
     socket_dir: Path | str = SOCKET_DIR,
     bootstrap_sql: Path = BOOTSTRAP_SQL,
     db_xml_path: Path | None = None,
+    before_bootstrap: Callable[[], None] | None = None,    # may stop a switch on; not asked of a cluster made now
 ) -> tuple[ClusterInfo, bool]:
     """Idempotent local cluster provisioning (§7.2 steps 1-6 + database.xml). Returns (ClusterInfo, changed)."""
     if run is None:
@@ -986,8 +1173,10 @@ def provision_local_cluster(
     changed = False
     ensure_socket_group_and_dir(root=root, run=run)
 
+    mend_createcluster_conf(root=root)    # before a cluster is made from it
     info = cluster_info(root=root, run=run)
     initial = info is None
+    mended = False    # a cluster from a failed try now reads conf.d, which needs a restart
     if info is None:
         major = choose_major(root=root)
         # §7.2#1: a `main` cluster apt made during this run is only named in a warning; the installer never drops one.
@@ -1008,7 +1197,7 @@ def provision_local_cluster(
             ],
             check=True,
         )
-        installed_by_kit = [p for p in PG_APT_PACKAGES if p not in set(preexisting_packages)]
+        installed_by_kit = [p for p in pg_release.packages(major) if p not in set(preexisting_packages)]
         write_marker(
             major,
             installed_packages=installed_by_kit,
@@ -1018,8 +1207,10 @@ def provision_local_cluster(
         changed = True
     else:
         major = info.major
+        mended = _include_conf_d(info, root=root)
+        changed = changed or mended
 
-    cfg_changed, _drifted = _apply_managed_config(
+    cfg_changed, _drifted, restart = _apply_managed_config(
         major,
         root=root,
         socket_dir=socket_dir,
@@ -1038,7 +1229,7 @@ def provision_local_cluster(
               f"`sudo spoolwarden modules apply` again")
     unit = cluster_unit(major)
     _call_run(run, ["systemctl", "enable", unit], check=True)
-    if initial or cfg_changed:
+    if initial or restart or mended:
         _call_run(run, ["systemctl", "restart", unit], check=True)
     elif not info.running:
         _call_run(run, ["systemctl", "start", unit], check=True)
@@ -1048,6 +1239,19 @@ def provision_local_cluster(
     if info_after is None:
         raise ClusterError(f"cluster {major}/{CLUSTER_NAME} did not appear in pg_lsclusters after provisioning")
 
+    if before_bootstrap is not None and not initial:    # the cluster answers, and nothing in it is changed yet
+        # database.xml first: the question, and the command it names, go by this port also where the file was lost
+        xml = db_xml_path or database_xml_path()
+        had_xml = os.path.lexists(xml)
+        if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
+            changed = True
+        try:
+            before_bootstrap()
+        except Exception as e:
+            if not had_xml and getattr(e, "drop_new_database_xml", False):
+                Path(xml).unlink(missing_ok=True)
+                e.fix = getattr(e, "fix_once_dropped", getattr(e, "fix", ""))
+            raise
     run_bootstrap(info_after.port, socket_dir=socket_dir, bootstrap_sql=bootstrap_sql, run=run)
     if write_local_database_xml(info_after.major, info_after.port, socket_dir=socket_dir, path=db_xml_path):
         changed = True
@@ -1093,12 +1297,60 @@ def end_all_sessions(conn: Any) -> None:
         )
 
 
+def _close_event_trail(conn: Any) -> None:
+    """Shut the database's event writers out, before the carry reads the head. The head's row lock first, so a writer
+    in the middle commits and its event is in the head; every insert after that is refused as "not now" (55P03), and
+    the writer keeps its event in the audit spool. The next switch on lets them in again (`event_import.open_trail`,
+    in the import's own transaction). A writer can deadlock it (40P01); it then runs once more."""
+    try:
+        _shut_event_trail(conn)
+    except Exception as exc:    # noqa: BLE001 - only the deadlock is taken up, and only once
+        if getattr(exc, "sqlstate", None) != "40P01":
+            raise
+        _shut_event_trail(conn)
+
+
+def _shut_event_trail(conn: Any) -> None:
+    """`_close_event_trail`'s one transaction."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '60s'")
+        cur.execute("SELECT last_id FROM audit.chain_head FOR UPDATE")
+        cur.execute("CREATE OR REPLACE FUNCTION audit.event_closed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                    "RAISE EXCEPTION 'the event trail is closed: Enterprise is off or being switched' "
+                    "USING ERRCODE = '55P03'; END $$")
+        cur.execute("CREATE OR REPLACE TRIGGER event_closed BEFORE INSERT ON audit.event "
+                    "FOR EACH ROW EXECUTE FUNCTION audit.event_closed()")
+
+
+def switch_on_mark() -> Path:
+    """Beside database.xml from a switch on's start until a switch off ends: without it (and without the drop-ins)
+    a switch off has no reason to ask the database anything."""
+    return database_xml_path().with_name("switch-on-began")
+
+
+def trail_left_open(*, db_cfg: dict[str, Any] | None = None, events_dir: Path | None = None) -> bool:
+    """A switch on took the trail over and no switch off has shut it, whatever the drop-ins say: the database takes
+    events and holds every number the files do. False when it cannot be asked."""
+    from ... import events
+
+    try:
+        import psycopg
+        with psycopg.connect(**_owner_connect_kwargs(db_cfg)) as conn:
+            row = conn.execute(
+                "SELECT h.last_id, EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'event_closed' "
+                "AND tgrelid = 'audit.event'::regclass) FROM audit.chain_head h").fetchone()
+    except Exception:  # noqa: BLE001 - a database that cannot be asked: the drop-ins alone decide
+        return False
+    return row is not None and not row[1] and int(row[0]) >= events.EventStore(events_dir).last_id()
+
+
 def migrate_and_import_events(
     *,
     db_cfg: dict[str, Any] | None = None,
     events_dir: Path | None = None,
     run_self_check: bool = True,
     end_sessions: bool = False,
+    import_events: bool = True,
 ) -> tuple[int, int]:
     """Run migrations as sw_owner, import file-store events, and run the §7.7 start-up self-check.
 
@@ -1106,28 +1358,54 @@ def migrate_and_import_events(
     committed before the import (an import that fails cannot keep them) and before any unit starts, so nothing minted
     while the module was last on, or brought back by a restore made while it was off, is honoured again.
 
+    A switch on (`end_sessions` with an import) shuts the trail with the migrations: no writer gets a number before
+    the import is in, and one that stops or is cut leaves the trail shut. The import opens it (`import_from_files`).
+
+    Skip the file import when PostgreSQL already owns the events.
     Returns (schema_version, imported_event_count).
     """
     import psycopg
-    from . import event_import, migrate
+    from . import event_import, migrate, trail_word
 
     kwargs = _owner_connect_kwargs(db_cfg)
-    with psycopg.connect(**kwargs) as conn:
-        version = migrate.run_migrations(conn)
-        if end_sessions:
-            end_all_sessions(conn)
-            conn.commit()
-        imported = event_import.import_from_files(conn, events_dir=events_dir)
+    try:
+        with psycopg.connect(**kwargs) as conn:
+            if end_sessions:    # before the trail can open: a cut from here on still gets it carried back
+                switch_on_mark().parent.mkdir(parents=True, exist_ok=True)
+                switch_on_mark().touch()
+            switching_on = end_sessions and import_events
+            with migrate._tx_context(conn) if switching_on else contextlib.nullcontext():
+                version = migrate.run_migrations(conn)
+                if switching_on:
+                    _close_event_trail(conn)
+            if not import_events:
+                event_import.open_trail(conn)
+                conn.commit()
+            if end_sessions:
+                if import_events:       # a switch on that would stop, stops before the sessions end
+                    event_import.check_switch_on(conn, events_dir=events_dir)
+                    conn.commit()
+                end_all_sessions(conn)
+                conn.commit()
+            imported = event_import.import_from_files(conn, events_dir=events_dir) if import_events else 0
+    finally:
+        if import_events:       # a word is good for the one import it was given for
+            trail_word.clear()
     if run_self_check:
-        from . import get as get_store
-        st = get_store("helper")
-        try:
-            health = st.health()
-            if isinstance(health, dict) and not health.get("connected"):
-                raise ClusterError(str(health.get("error") or "Enterprise database self-check failed"))
-        finally:
-            st.close()
+        check_helper_health()
     return version, imported
+
+
+def check_helper_health() -> None:
+    """Open the guarded helper pool and verify the migrated database before starting writers."""
+    from . import get as get_store
+    st = get_store("helper")
+    try:
+        health = st.health()
+        if isinstance(health, dict) and not health.get("connected"):
+            raise ClusterError(str(health.get("error") or "Enterprise database self-check failed"))
+    finally:
+        st.close()
 
 
 def carry_events_to_files(
@@ -1151,6 +1429,12 @@ def carry_events_to_files(
     except Exception:  # noqa: BLE001 - DB unreachable on disable: carry past events/db-high.xml
         conn = None
     try:
+        if conn is not None:
+            try:
+                _close_event_trail(conn)
+            except Exception as exc:  # noqa: BLE001 - a head that may still move is not carried
+                raise ClusterError(f"the database's event writers could not be shut out ({type(exc).__name__}: "
+                                   f"{exc}); run the apply again") from exc
         return event_import.carry_to_files(conn=conn, events_dir=events_dir)
     finally:
         if conn is not None:

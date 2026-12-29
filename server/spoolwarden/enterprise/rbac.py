@@ -183,6 +183,46 @@ def _install_production_defaults():
 _install_production_defaults()
 
 
+# Presentation only. Shared rights appear as soon as one supported use is configured.
+_PROFILE_ACTIONS = {
+    "core": ("fleet.view", "jobs.view", "jobs.manage_all", "artifacts.download", "events.view",
+             "gateway.status", "gateway.manage"),
+    "manual_execution": ("fleet.ready", "circuits.manage", "jobs.submit", "jobs.approve", "jobs.manage",
+                         "submissions.reconcile", "assignment.manage", "execution.stage", "execution.start",
+                         "execution.pause_cancel", "execution.reconcile", "reservations.view", "reservations.resolve",
+                         "maintenance.manage", "quality.record"),
+    "assignment": ("rules.view", "rules.publish", "rules.simulate"),
+    "analytics": ("analytics.view", "analytics.export"),
+    "companion_submission": ("gateway.submit",),
+    "native_slicer": ("gateway.submit", "gateway.control", "gateway.camera"),
+    "auto_start": ("automation.arm", "automation.disarm", "fleet.configure"),
+    "metering": ("meters.view", "meters.manage"),
+}
+
+
+def visible_production_actions() -> set[str]:
+    """Use local profile approval, independent of live store health or temporary drain."""
+    from .. import config, moved_store
+    from ..plugins.print_management import service
+
+    try:
+        cfg = config.load()
+        if not service.capability_configured("core", cfg):
+            return set()
+        capabilities = service._effective_capabilities(cfg)
+    except moved_store.Unreachable:    # an OSError, but a database outage is never "no rights"
+        raise
+    except (OSError, ValueError, TypeError, AttributeError):
+        return set()
+    return {"production." + action for cap in capabilities for action in _PROFILE_ACTIONS.get(cap, ())}
+
+
+def advertised_permissions(keys) -> list[str]:
+    """Filter display names only. Authorization always uses the original grants."""
+    visible = visible_production_actions()
+    return [key for key in keys if not key.startswith("production.") or key in visible]
+
+
 def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
@@ -502,6 +542,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/setup/api/enterprise/siem", "enterprise.audit"),
     ("/setup/api/modules", "system.features"),
     ("/setup/api/features", "system.features"),
+    ("/setup/api/print-management", "system.features"),
     ("/setup/api/start", "spools.inventory"),
     ("/setup/api/languages", "spools.inventory"),
     ("/setup/api/orders", "spools.inventory"),
@@ -536,6 +577,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/setup/api/import", "spools.import_export"),
     ("/setup/api/export", "spools.import_export"),
     ("/setup/api/intake/history", "recent.intake"),
+    ("/setup/api/saves", "recent.intake"),   # giving an unfinished save up is the end of an add
     ("/setup/api/report", "system.logs"),
     ("/setup/api/storage", "spools.storage"),
     ("/api/storage", "spools.storage"),
@@ -563,6 +605,8 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (    # path prefix -> the
     ("/intake/api/voice", "devices.stations"),
     ("/intake/api/read", "recent.intake"),   # a label photo read is intake, as at /api/intake/read
     ("/intake/api/add", "recent.intake"),
+    ("/api/web/add", "recent.intake"),       # the web unit's two, on a Hub without a sign-in (middleware._web_save_may)
+    ("/api/web/open", "spools.inventory"),
     ("/intake/api/tag", "spools.inventory"),
     ("/intake/api/find", "spools.inventory"),
     ("/intake/api/filaments", "spools.inventory"),
@@ -642,8 +686,9 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
     if clean_path == "/setup/api/plugins/manifest" and upper_method in ("GET", "HEAD", "OPTIONS"):
         return ("spools.inventory", RO)
     if clean_path in (
-        "/api/info", "/api/health", "/api/hub", "/api/status",
-        "/intake/api/hub", "/intake/api/health", "/setup/api/overview",
+        "/api/info", "/api/ready", "/api/health", "/api/hub", "/api/status", "/api/datastore-status",
+        "/intake/api/hub", "/intake/api/health", "/intake/api/datastore-status", "/setup/api/overview",
+        "/setup/api/datastore-status",
     ):
         return ("spools.inventory", RO)
     if clean_path == "/setup/api/inventory/restore-preview":
@@ -652,12 +697,19 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("spools.inventory", RO)       # the inventory screens' reads; their writes keep the settings fallback
     if upper_method == "POST" and _PAGE_VENDOR_RENAME.fullmatch(clean_path):
         return ("spools.inventory", RW)       # a vendor rename, as its Hub API twin PATCH /api/vendors/{id}
+    if upper_method == "POST" and clean_path == "/setup/api/renames/location/discard":
+        return ("spools.storage", RW)         # who may rename a location may give the rename up
+    if upper_method == "POST" and clean_path == "/setup/api/renames/printer/discard":
+        return ("printers.manage", RW)
     if clean_path == "/setup/api/operations/devices":
         return ("devices.paired", RO)
-    if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors", "/setup/api/environment/review"):
+    if clean_path in ("/setup/api/operations/assurance", "/setup/api/environment/sensors",
+                      "/setup/api/environment/sensors/transfer", "/setup/api/environment/review"):
         return ("system.settings", need)
     if clean_path in ("/setup/api/overview/layout", "/setup/api/environment/drying", "/setup/api/environment/policies"):
         return ("spools.inventory", need)
+    if clean_path in ("/api/security", "/intake/api/security"):
+        return ("system.settings", RO)
     if clean_path == "/setup/api/webapp":
         return ("spools.inventory", RO) if need == RO else ("system.settings", RW)
     if clean_path in ("/api/storage-use", "/setup/api/storage-use", "/intake/api/storage-use"):
@@ -678,7 +730,7 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("spools.inventory", RO)
     if clean_path == "/setup/api/mode":
         return ("system.features", RW)
-    if clean_path in ("/setup/api/apply", "/setup/api/job"):
+    if clean_path in ("/setup/api/apply", "/setup/api/job", "/setup/api/job/units", "/setup/api/job/unit"):
         return ("system.features", need)
     if clean_path in ("/setup/api/spools/advice/rank", "/setup/api/spools/advice/coverage",
                        "/setup/api/spools/advice/palette", "/setup/api/spools/advice/history",
@@ -695,6 +747,12 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("analytics.view", RO)
     if clean_path in ("/api/events/batch", "/api/events/web"):
         return ("recent.intake", RW)
+    if clean_path.startswith(("/api/push/web/", "/api/oauth/web/")) and upper_method == "POST":
+        return ("devices.alerts", RW)       # the web unit's push subscriptions (routes_push; device-web holds it)
+    if clean_path.startswith("/api/web/station/") and upper_method == "POST":
+        return ("devices.alerts", RW)       # the web unit's station pairing and pins (routes_web_station)
+    if clean_path == "/api/events/cli":
+        return ("printers.manage", RW)      # a right the command line's device role has already; the route checks the device
     parts = clean_path.strip("/").split("/")
     if (
         (clean_path.startswith("/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/api/events//undo"))
@@ -705,6 +763,13 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         or (clean_path.startswith("/intake/api/usage/") and clean_path.endswith("/undo") and len(clean_path) > len("/intake/api/usage//undo"))
         or (len(parts) == 6 and parts[0] == "api" and parts[1] == "printers" and bool(parts[2]) and parts[3] == "usage" and bool(parts[4]) and parts[5] == "undo")
         or (len(parts) == 7 and parts[0] == "intake" and parts[1] == "api" and parts[2] == "printers" and bool(parts[3]) and parts[4] == "usage" and bool(parts[5]) and parts[6] == "undo")
+    ):
+        return ("analytics.undo", RW)
+    # Settling an uncertain deduction changes the same spools as an undo, in the same five places.
+    if len(parts) > 3 and parts[-1] == "settle" and parts[-3] == "usage" and parts[-2] and (
+        parts[:-3] in (["api"], ["setup", "api"], ["intake", "api"])
+        or (len(parts) == 6 and parts[:2] == ["api", "printers"] and bool(parts[2]))
+        or (len(parts) == 7 and parts[:3] == ["intake", "api", "printers"] and bool(parts[3]))
     ):
         return ("analytics.undo", RW)
     if clean_path in ("/api/events", "/setup/api/events", "/intake/api/events") or clean_path.startswith(

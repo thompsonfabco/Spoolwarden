@@ -2,12 +2,25 @@
 
     GET  job?from=N             the log with addresses and serials taken out, from character N of that redacted text, and
                                 whether it finished
-    POST job/log {code, from}   the log whole, from byte N
+    POST job/log {code, from[, run]}   the same with its addresses and serials left in, from character N of that text; 409
+                                `job_replaced` when the log is not that run's any more (`run` null: the log of a runner that
+                                names none, so a log with an id is another one)
     POST job {code, name}       start a job (the root helper checks the code and the guards)
+    GET  job/units              the job units whose log this caller may read in Service logs: those of the jobs they may start
+    POST job/unit {code, unit, lines}  what there is to read about one of them, redacted (helper/ops_system.py, `_job_text`);
+                                `journal_missing` when the system journal's part could not be read
 
-The redaction runs on whole lines of the whole log, and `from` indexes its result. It must never run on a slice: its patterns
-need the start of what they hide, so a caller choosing where a slice begins could read past them. A running job's unfinished last
-line waits until it has ended.
+A reply to a request that started a job has `job_run` {name, run}: the run the helper chose for it (setup_page guard). Until a
+log with that `run` is there, the log on the Hub is an earlier job's, and the page says that it waits.
+
+With the setup code the page shows addresses and serials (`redact.secrets` in place of `redact.text`), but no password, token, code or
+private key: a person copies this log to ask for help. The redaction runs on whole lines of the whole log, and `from` indexes
+its result. It must never run on a slice: its patterns need the start of what they hide, so a caller choosing where a slice
+begins could read past them. A running job's unfinished last line waits until it has ended.
+
+`run` names the run that wrote the log (the same program run twice gives two): the second line the job runner writes, which
+is never part of the text or of an offset. A port change is named by its own job id. It is null for a log without one (an
+older release's job runner), and a page must not join pieces of logs whose `run` differs.
 
 The server restarts during apply, update and rollback; the log lives in /run, so the page comes back and reads on.
 `version` tells it when the server it reloaded under is another release.
@@ -34,9 +47,13 @@ STALE_AFTER = 65 * 60       # past the unit's TimeoutStartSec: a job with no las
 GONE_AFTER = 15.0           # seconds a log may stand with no unit behind it (the unit writes it, then ends)
 GONE_MEMO = 2.0
 _FINISHED = re.compile(rb"^==> finished \(exit (-?[0-9]+)\)\s*$", re.M)
+_RUN = re.compile(rb"\A([^\n]*\n)==> run ([0-9a-f]{32})\r?\n")     # the runner's first two lines: the job, then its run
 _STEP = re.compile(rb"^==> step ([0-9]{1,6}) of ([0-9]{1,6})\b *([^\n]*)\n", re.M)
+# `reader setup` flashed the reader but the named station unit did not start again (cli/reader_usb.py)
+_STATION_DOWN = re.compile(rb"^==> station not started ([a-z0-9-]{1,64}\.service)\r?$", re.M)
+_FLASHED = re.compile(rb"^==> reader flashed\r?$", re.M)    # flashed, the station runs, yet the job fails
 _memo_lock = threading.Lock()
-_memo: tuple | None = None  # (the bytes it was made from, the redacted text): a page polls once a second
+_memo: dict[bool, tuple] = {}  # by `whole`: (the bytes it was made from, the redacted text), since a page polls once a second
 _gone_memo: tuple | None = None  # (when it was asked, the answer)
 
 
@@ -48,15 +65,16 @@ def stamp():
         return None
 
 
-def _redacted(data: bytes) -> str:
-    """The whole of `data`, whole lines only, redacted."""
-    global _memo
+def _redacted(data: bytes, whole: bool = False) -> str:
+    """The whole of `data`, whole lines only, redacted; `whole` leaves addresses and serials in."""
     with _memo_lock:
-        if _memo is not None and _memo[0] == data:
-            return _memo[1]
-        text = redact.text(data.decode("utf-8", "replace"))
-        if _memo is None or not (data and _memo[0].startswith(data)):
-            _memo = (data, text)
+        kept = _memo.get(whole)
+        if kept is not None and kept[0] == data:
+            return kept[1]
+        log = data.decode("utf-8", "replace")
+        text = redact.secrets(log) if whole else redact.text(log)
+        if kept is None or not (data and kept[0].startswith(data)):
+            _memo[whole] = (data, text)
         return text
 
 
@@ -96,19 +114,8 @@ def _progress(data: bytes, done: bool, exit_code: int | None) -> tuple[float | N
     return round(min(max((k - 1) / n, 0.0), 1.0), 3), step
 
 
-def _char_end(data: bytes, start: int, end: int) -> int:
-    """`end`, moved back to the first byte of a UTF-8 character it would cut (at most 3 bytes back), so each piece of
-    the whole log decodes on its own. A piece is never left empty: one that would be stays cut where it was."""
-    if end >= len(data):
-        return len(data)
-    back = end
-    while back > start and end - back < 3 and (data[back] & 0xC0) == 0x80:     # 10xxxxxx: inside a character
-        back -= 1
-    return back if back > start else end
-
-
 def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
-    empty = {"seen": False, "name": None, "running": False, "exit": None, "lost": False, "text": "", "next": 0,
+    empty = {"seen": False, "name": None, "run": None, "running": False, "exit": None, "lost": False, "text": "", "next": 0,
              "version": __version__, "redacted": not whole, "progress": None,
              "step": None}
     path = helper.job_log()
@@ -116,24 +123,39 @@ def view(start: int, *, with_text: bool = True, whole: bool = False) -> dict:
         data, age = path.read_bytes(), time.time() - path.stat().st_mtime
     except OSError:
         return empty
+    # from the same read as the text, so an id never labels another run's bytes
+    marked = _RUN.match(data)
+    if marked:
+        data = marked.group(1) + data[marked.end():]
     ends = list(_FINISHED.finditer(data))
     done = bool(ends)
     lost = not done and (age > STALE_AFTER or _unit_gone(age))
     exit_code = int(ends[-1].group(1)) if done else None
     out = {"seen": True, "name": helper.job_name_of(data.split(b"\n", 1)[0].decode("utf-8", "replace")),
+           "run": marked.group(2).decode("ascii") if marked else None,
            "running": not done and not lost, "exit": exit_code, "lost": lost,
            "version": __version__, "redacted": not whole, "text": "", "next": 0,
            "progress": None, "step": None}
+    if out["name"] == "port_change":
+        # Only the runner's second line and matching terminal record count. Ignore command output.
+        lines = data.replace(b"\r\n", b"\n")
+        record = re.match(rb"^[^\n]*\n==> port job ([0-9a-f]{32}) ([0-9]{1,5})\n", lines)
+        if record:
+            job_id, port = record.groups()
+            out["job_id"] = out["run"] = job_id.decode("ascii")
+            verified = b"\n==> port ready " + job_id + b" " + port + b"\n==> finished (exit 0)\n"
+            if exit_code == 0 and lines.endswith(verified):
+                out["ready_port"] = int(port)
+    if out["name"] == "reader_setup" and (down := _STATION_DOWN.search(data)):
+        out["station_down"] = down.group(1).decode("ascii")
+    if out["name"] == "reader_setup" and _FLASHED.search(data):
+        out["flashed"] = True
     out["progress"], out["step"] = _progress(data, done, exit_code)
     if not with_text:
         return out
-    if whole:
-        start = max(0, min(start, len(data)))
-        chunk = data[start:_char_end(data, start, start + MAX_LOG)]
-        return {**out, "text": chunk.decode("utf-8", "replace"), "next": start + len(chunk)}
     # an unfinished last line stays back until it has its end; a job that has ended has no more coming
     complete = data if done or lost else data[:data.rfind(b"\n") + 1]
-    text = _redacted(complete)
+    text = _redacted(complete, whole)
     start = max(0, min(start, len(text)))
     chunk = text[start:start + MAX_LOG]
     return {**out, "text": chunk, "next": start + len(chunk)}
@@ -148,6 +170,13 @@ def _from(value) -> int:
 
 
 async def read(page, request, body):
+    job_id = request.query_params.get("job_id")
+    if job_id is not None:
+        status = await anyio.to_thread.run_sync(lambda: view(0, with_text=False))
+        if status.get("name") != "port_change" or status.get("job_id") != job_id:
+            return {"seen": False}
+        fields = ("name", "job_id", "running", "exit", "lost", "ready_port")
+        return {key: status[key] for key in fields if key in status}
     return await anyio.to_thread.run_sync(view, _from(request.query_params.get("from", "0")))
 
 
@@ -177,14 +206,70 @@ _JOB_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _startable(request) -> list[str]:
+    """The jobs this caller may start. Without multi-user login the setup code decides, as it does for every log."""
+    user = getattr(request.state, "enterprise_user", None)
+    if user is None:
+        return list(helper.JOBS)
+    from ..enterprise import rbac
+    held = rbac.effective_permissions(str(user.get("role") or ""))
+    return [n for n in helper.JOBS if helper.may_start(n, str(user.get("role") or ""), lambda _role, fn, level: held.get(fn, rbac.NA) >= level)]
+
+
+async def _step_up(request, name: str) -> dict | None:
+    """The stronger sign-in that the policy asks for before this caller may read the log of the job `name`, if it asks for one."""
+    principal = getattr(request.state, "principal", None)
+    if principal is None or getattr(principal, "type", None) not in ("user", "service", "service_account"):
+        return None
+    from ..enterprise import policy
+    from ..enterprise.auth import signin
+    from ..helper._access_floors import job_starters
+    pol = await anyio.to_thread.run_sync(policy.load_policy)
+    asked = None
+    for need in job_starters(name):
+        found = [signin.step_up_requirement(fn, level, principal, pol) for fn, level in need]
+        asked = next((s for s in found if s is not None), None)
+        if asked is None:
+            return None
+    return signin.step_up_body(asked)
+
+
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
 
+    async def units(request, body):
+        names = await anyio.to_thread.run_sync(_startable, request)
+        return {"units": [helper.job_unit(n) for n in names]}
+
+    async def read_unit(request, body):
+        name = helper._jobs.job_of_unit(body.get("unit"))
+        if name is None:
+            raise Refused(400, "unit must be a background job's")
+        if name not in await anyio.to_thread.run_sync(_startable, request):
+            # recorded as the refusal of the services' logs is (setup_page/app.py)
+            user = request.state.enterprise_user
+            who = user.get("username") or ""
+            actor = {"type": "user", "id": who, "name": user.get("display_name") or who}
+            await anyio.to_thread.run_sync(page._emit_auth_denied, request.scope["path"], request.method, actor)
+            raise Refused(403, "insufficient permission")
+        step_up = await _step_up(request, name)
+        if step_up is not None:
+            raise Refused(403, step_up.pop("error"), **step_up)
+        r = await page._helper({"op": "journal", "code": body.get("code", ""), "unit": body["unit"], "lines": body.get("lines", 100)})
+        page.audit(request, f"log of {r['unit']} read")
+        return {"unit": r["unit"], "text": r["text"], "truncated": r["truncated"], "journal_missing": r["journal_missing"]}
+
     async def read_whole(request, body):
-        start = _from(body.get("from", 0))
+        start, run = _from(body.get("from", 0)), body.get("run")
+        if run is not None and not isinstance(run, str):
+            raise Refused(400, "run must be text")
         # an Enterprise user (multi-user login) gets the log redacted like GET job: the role check is not the code
         whole = getattr(request.state, "enterprise_user", None) is None
-        return await anyio.to_thread.run_sync(lambda: view(start, whole=whole))
+        out = await anyio.to_thread.run_sync(lambda: view(start, whole=whole))
+        # another run's log, or one shorter than what was read: none of its text belongs to what the caller holds
+        if ("run" in body and out["run"] != run) or out["next"] < start:
+            raise Refused(409, "Another job has started since, so this log is no longer kept.", code="job_replaced")
+        return out
 
     async def start(request, body):
         name = body.get("name")
@@ -196,7 +281,7 @@ def routes(page) -> list[tuple]:
             from .. import enterprise
             from ..enterprise import policy, rbac
 
-            if enterprise.is_enabled():
+            if enterprise.auth_enabled():
                 toggles = await anyio.to_thread.run_sync(policy.get_toggles)
                 fn_key = _JOB_PERMISSIONS.get(name, "system.features")
                 if toggles.get("multiuser_login"):
@@ -225,4 +310,6 @@ def routes(page) -> list[tuple]:
 
     return [("/job", page.guard(lambda request, body: read(page, request, body)), "GET"),
             ("/job", page.guard(start, write="helper"), "POST"),
-            ("/job/log", page.guard(read_whole, write=True), "POST")]
+            ("/job/log", page.guard(read_whole, write=True), "POST"),
+            ("/job/units", page.guard(units), "GET"),
+            ("/job/unit", page.guard(read_unit, write="helper"), "POST")]

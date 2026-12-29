@@ -3,17 +3,18 @@ import copy
 import json
 import os
 import stat
+from datetime import datetime, timezone
 
 import pytest
 from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
 from fakes.hub_settings import native_at
-from spoolwarden import config, intake_history, inventory, pairing
+from spoolwarden import alerts_api, config, events, intake_history, inventory, pairing
 from spoolwarden.api import create_app
 from spoolwarden.intake import read_labels
 from spoolwarden.profiles import statexml
-from spoolwarden.inventory_client import InventoryClient
+from spoolwarden.inventory_client import InventoryClient, InventoryError
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 JPEG2 = b"\xff\xd8\xff\xe0" + b"y" * 120
@@ -214,13 +215,12 @@ def test_a_proposal_must_be_text(sm):
 
 
 def test_the_add_tool_says_nothing_of_the_history_to_other_callers(sm):
-    """The MCP tool result carries `saved` / `tag` only for the kit's own page."""
+    """The MCP tool result carries no `saved` / `tag`: the kit's own page writes its history in its `save`."""
     from spoolwarden.web import mcp_tools
     tools = mcp_tools.Tools(sm)
     it = {k: v for k, v in ITEM.items() if k not in ("photos", "existing_filament_id", "estimates", "sealed_reason")}
     out = tools.add_spools([it], True)
     assert "saved" not in out and "tag" not in out
-    assert "saved" in tools.add_spools([it], True, with_saved=True)
 
 
 def test_undo_goes_back_one_revision_at_a_time(sm):
@@ -587,3 +587,130 @@ def test_record_locks_reject_invalid_ids_and_prune_removes_deleted_locks(sm, mon
     monkeypatch.setattr(intake_history, "keep", lambda cfg=None: 1)
     gone = intake_history.prune()
     assert len(gone) == 1 and gone[0] not in intake_history._RECORD_LOCKS
+
+
+# ---------------------------------------------------------------- a save with an id
+
+def _keyed(saved, key="save-1", **more):
+    return intake_history.record_save(saved, source="phone", save_key=key, **more)
+
+
+def test_a_save_with_an_id_has_one_record_however_often_it_is_asked(sm):
+    res = read(sm)
+    r, _ = add(sm, read_id=None)
+    before = len(intake_history._ids_newest_first())
+    rid = _keyed(r.saved, read_id=res["read_id"], at="2026-12-01T10:00:00+00:00")
+    rec = intake_history._load(rid)
+    assert rec["at"] == "2026-12-01T10:00:00+00:00" and len(intake_history._photos(intake_history._dir(rid))) == 2
+    assert _keyed(r.saved, read_id=res["read_id"]) == rid and intake_history._load(rid) == rec
+    assert len(intake_history._ids_newest_first()) == before + 1 and _keyed(r.saved, key="save-2") != rid
+
+
+@pytest.mark.parametrize("stop", ["photo", "record", "publish", "marker"])
+def test_a_record_that_was_interrupted_is_finished(sm, monkeypatch, stop):
+    res = read(sm)
+    r, _ = add(sm, read_id=None)
+    before = len(intake_history._ids_newest_first())
+
+    class Stop(BaseException):
+        """The process ends here: nothing of it is cleaned up."""
+
+    def halt(*_args, **_kw):
+        raise Stop
+    with monkeypatch.context() as cut:
+        cut.setattr(intake_history.safe_fs, "rmtree", lambda path: None)
+        if stop == "record":
+            cut.setattr(intake_history, "_write_record", halt)
+        elif stop == "publish":
+            cut.setattr(intake_history.safe_fs, "rename", halt)
+        else:
+            write, name = intake_history._write_atomic, {"photo": "photo2.jpg", "marker": "made"}[stop]
+            cut.setattr(intake_history, "_write_atomic", lambda path, *a, **kw: halt() if path.name == name else write(path, *a, **kw))
+        with pytest.raises(Stop):
+            _keyed(r.saved, read_id=res["read_id"])
+    rid = _keyed(r.saved, read_id=res["read_id"])
+    assert len(intake_history._photos(intake_history._dir(rid))) == 2 and (intake_history._dir(rid) / "made").is_file()
+    assert len(intake_history._ids_newest_first()) == before + 1
+    assert [p.name for p in intake_history._root().iterdir() if p.name.startswith(".record-")] == []
+
+
+def test_a_save_with_an_id_says_that_its_record_failed(sm, monkeypatch):
+    r, _ = add(sm)
+
+    def fail(*_args, **_kw):
+        raise OSError("a full disk")
+    monkeypatch.setattr(intake_history, "_write_record", fail)
+    with pytest.raises(OSError):
+        _keyed(r.saved)
+    assert intake_history.record_save(r.saved, source="phone") is None       # without an id the save goes on, as before
+
+
+def test_undo_refuses_when_the_number_belongs_to_another_spool_by_now(sm, monkeypatch):
+    """The record is older than the spool that has its number: nothing is written."""
+    monkeypatch.setattr(intake_history, "_now", lambda: "2020-01-01T00:00:00Z")
+    r = inventory.add_and_link(sm, [{**{k: ITEM[k] for k in ("vendor", "name", "material", "color_hex", "net", "tare",
+                                                             "density")}, "count": 1}], RULES, False, None)
+    hid = intake_history.record_save([{k: v for k, v in s.items() if k != "registered"} for s in r.saved],
+                                     source="phone")        # a record from before the spools' `registered` was kept
+    with monkeypatch.context() as m:                        # changed while the number was still the entry's spool
+        m.setattr(intake_history.spool_reuse, "other_than_saved", lambda *_: False)
+        intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    before = sm.get(f"spool/{r.spool_ids[0]}")
+    with pytest.raises(intake_history.HistoryError) as e:
+        intake_history.undo(sm, hid, None)
+    assert e.value.code == "spool_changed"
+    assert sm.get(f"spool/{r.spool_ids[0]}") == before
+    assert not intake_history.get(hid)["revisions"][-1].get("undone")
+
+
+@pytest.mark.parametrize("way", ["hand", "reader", "some"])
+def test_a_change_refuses_when_the_number_belongs_to_another_spool_by_now(sm, monkeypatch, way):
+    """Edit by hand, a Label Reader correction and a change to some of the spools: the check of undo, before a write."""
+    monkeypatch.setattr(intake_history, "_now", lambda: "2020-01-01T00:00:00Z")
+    rid = read(sm)["read_id"]
+    r = inventory.add_and_link(sm, [{**{k: ITEM[k] for k in ("vendor", "name", "material", "color_hex", "net", "tare",
+                                                             "density")}, "count": 2}], RULES, False, None)
+    hid = intake_history.record_save([{k: v for k, v in s.items() if k != "registered"} for s in r.saved],
+                                     source="phone", read_id=rid)
+    if way == "reader":
+        p = intake_history.revise(sm, hid, "brand is Polymaker", client=FakeClaude(_fixed()))
+        change = {"proposal": p["proposal"]}
+    else:
+        change = {"item": 0, "values": {"vendor": "Polymaker"}}
+        if way == "some":
+            change["spool_ids"] = r.spool_ids[:1]
+    before = [sm.get(f"spool/{s}") for s in r.spool_ids], sm.get("filament"), intake_history.get(hid)
+    with pytest.raises(intake_history.HistoryError) as e:
+        intake_history.apply(sm, hid, **change)
+    assert (e.value.status, e.value.code) == (409, "spool_changed")
+    assert ([sm.get(f"spool/{s}") for s in r.spool_ids], sm.get("filament"), intake_history.get(hid)) == before
+
+
+def test_undo_goes_on_for_the_spools_of_the_entry_when_one_was_deleted(sm, monkeypatch):
+    r, hid = add(sm, count=2)
+    intake_history.apply(sm, hid, item=0, values={"nozzle": 230})
+    provider = type(intake_history.inventory_provider(sm))
+    real = provider.get_spool
+
+    def get_spool(self, number):
+        if number == r.spool_ids[0]:
+            raise InventoryError("deleted", 404)
+        return real(self, number)
+
+    monkeypatch.setattr(provider, "get_spool", get_spool)
+    intake_history.undo(sm, hid, None)
+    assert intake_history.get(hid)["revisions"][-1]["undone"]
+
+
+def test_the_history_of_a_spool_leaves_out_the_spool_that_had_its_number_before(sm):
+    """The details of a spool (web, phone app, command line) ask the events of `spool:<id>`."""
+    r, _ = add(sm)
+    number = r.spool_ids[0]
+    subject = {"type": "spool", "id": str(number), "name": "x"}
+    then = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    old = events.store().write("spool.opened", subject, {"type": "hub"}, now=then)
+    new = events.store().write("spool.moved", subject, {"type": "hub"})
+    for window in ({"newest": 10}, {"since": old["id"] - 1}):
+        got = alerts_api.events_answer(subject=f"spool:{number}", activity=True, **window)["events"]
+        assert new["id"] in [e["id"] for e in got] and old["id"] not in [e["id"] for e in got]
+    assert old["id"] in [e["id"] for e in alerts_api.events_answer(activity=True, newest=20)["events"]]

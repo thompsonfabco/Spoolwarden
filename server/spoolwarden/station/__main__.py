@@ -63,7 +63,7 @@ def make_server(port: int, handler):
 
 def main():
     try:
-        cfg = config.load()
+        cfg = config.load_bootstrap()
     except (OSError, ValueError):
         cfg = {}
     logging_cfg.configure(cfg, logger_name="intake-station")

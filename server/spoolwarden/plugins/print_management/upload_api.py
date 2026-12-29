@@ -10,6 +10,12 @@ from . import artifact_store, service
 from .companion import auth as companion_auth
 from .private_api import _reply
 
+_MESSAGES = {  # Words the sender reads, for a refusal whose code alone does not say what to do.
+    "inspection_too_large": "This file is too large for this Hub to check in time. "
+                            "Split it into smaller print files and send them again. "
+                            "If the Hub was busy, sending the same file again may work.",
+}
+
 
 def _unique_keys(pairs):
     fields = dict(pairs)
@@ -61,12 +67,15 @@ async def handle(request):
                 raise ValueError
         return _reply(result)
     except artifact_store.UploadError as exc:
-        return _reply({"error": exc.code}, exc.status)
+        message = exc.message or _MESSAGES.get(exc.code)
+        return _reply({"error": exc.code, **({"message": message} if message else {})}, exc.status)
     except http_body.BodyTooLarge:
         return _reply({"error": "request_too_large"}, 413)
     except (ValueError, http_body.BadBody):
         return _reply({"error": "invalid_request"}, 422)
     except store.PermissionDenied:
         return _reply({"error": "forbidden"}, 403)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except (OSError, store.StoreError, modules.ModuleError):
         return _reply({"error": "unavailable"}, 503)

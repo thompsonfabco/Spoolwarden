@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from ... import demo, modules
 from ...enterprise import store
 from ...enterprise.store.repos import production_automation
-from ...rule_execution import ActionExecutor
+from ...rule_execution import CALLER_ID, ActionExecutor
 from . import admission_anchor, control_gate, dispatch, service
 
 _DISARM_LOCK = threading.Lock()  # Guards in-process fast-path disarm epoch table.
@@ -192,13 +192,24 @@ def qualify_exclusion(
         )
 
 
+SCOPE_MAX = 160  # characters of a recompute scope; the database's audit refuses more
+
+
 def _has_schedule_capability() -> bool:
+    """True when one of the two capabilities can be used now, False when none is configured. ModuleError ("wait") when
+    one is configured and cannot be used now: draining, busy or no database."""
+    waits = None
     for cap in ("auto_start", "assignment"):
         try:
             service.require_capability(cap)
             return True
-        except (modules.ModuleError, store.StoreError, OSError):
-            continue
+        except (store.StoreError, OSError) as exc:
+            waits = exc
+        except modules.ModuleError as exc:
+            if service.capability_configured(cap) is not False:
+                waits = exc
+    if waits is not None:
+        raise modules.ModuleError(str(waits))
     return False
 
 
@@ -251,10 +262,12 @@ def recompute_schedule_executor(
             return False
         if caller.get("active") is False or caller.get("revoked") is True:
             return False
-        if not _has_schedule_capability():
+        if len(_intent_scope(intent)) > SCOPE_MAX or not _has_schedule_capability():
             return False
         if principal_check is not None:
             return principal_check(intent, caller) is True
+        if caller["id"] == CALLER_ID and "token" not in caller and "token_hash" not in caller:
+            return True  # the saved rule, which only root writes, is the authority
         return _principal_authorized(caller)
 
     def _audit(intent, status: str, caller: dict[str, Any]) -> bool:
@@ -263,7 +276,7 @@ def recompute_schedule_executor(
         actor = str((caller or {}).get("id") or "").strip()
         if not actor:
             return False
-        scope = _intent_scope(intent)
+        scope = _intent_scope(intent)[:SCOPE_MAX]
         action = getattr(intent, "action", "print_management.recompute_schedule")
         reason = f"{action}:{status}"
         try:
@@ -294,7 +307,7 @@ def recompute_schedule_executor(
             with store.get("service").write.task(_TASK_AUTOMATION) as tx:
                 res = production_automation.record_schedule_recompute_audit(
                     tx,
-                    actor="rule_execution",
+                    actor=CALLER_ID,
                     scope=scope,
                     reason=f"wakeup:{payload['action']}",
                 )

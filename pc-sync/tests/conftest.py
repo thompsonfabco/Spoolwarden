@@ -42,3 +42,7 @@ def _fake_appdata(tmp_path, monkeypatch):
         return real_from_env(cls, env, **kw)
     monkeypatch.setattr(studio.LinuxLayout, "from_env", classmethod(from_env))
     yield
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "datastore_legacy_split: a Hub test with a PostgreSQL store (test_hub_uploads_real)")

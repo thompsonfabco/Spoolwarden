@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.thompsonfabco.spoolwarden.R
+import com.thompsonfabco.spoolwarden.net.BuildAttempt
 import com.thompsonfabco.spoolwarden.net.ProfileStatus
 import com.thompsonfabco.spoolwarden.ui.components.SwButton
 import com.thompsonfabco.spoolwarden.ui.components.SwIcon
@@ -24,6 +25,33 @@ import java.util.TimeZone
 
 /** The row of the Slicer presets screen a line belongs to (05-android-app 11.2: Built, Last build, On your PC). */
 enum class PresetRow { Built, LastBuild, OnPc }
+
+/** `last_attempt.error` of a Hub no PC has sent anything to yet (profiles/builds.py NO_SYSTEM); it comes without `wait`. */
+private const val NO_SYSTEM = "no Bambu Studio system presets yet: install and pair the PC sync"
+
+/** `last_attempt.error` of a Hub 0.8.2 that waits for the PC's next sync (profiles/builds.py WAIT_LIVE); without `wait`. */
+private const val NEXT_SYNC = "waiting for the PC's next sync"
+
+/** The Hub page's text for a run that only waits for the PC, null for a real failure. */
+private fun waitText(attempt: BuildAttempt, r: Resources): String? {
+    if (attempt.wait == "presets_wait_stale") {
+        return r.getString(R.string.presets_wait_stale, attempt.waitPc.orEmpty(), formatDay(attempt.waitSince))
+    }
+    val id = when (attempt.wait) {
+        "presets_wait_next_sync" -> R.string.presets_wait_next_sync
+        "presets_wait_orca_off" -> R.string.presets_wait_orca_off
+        "presets_wait_orca" -> R.string.presets_wait_orca
+        "presets_wait_sync" -> R.string.presets_wait_sync
+        "presets_wait_pc" -> R.string.presets_wait_pc
+        "presets_wait_pc_built" -> R.string.presets_wait_pc_built
+        else -> when (attempt.error) {
+            NO_SYSTEM -> R.string.presets_wait_pc
+            NEXT_SYNC -> R.string.presets_wait_next_sync
+            else -> null
+        }
+    }
+    return id?.let(r::getString)
+}
 
 /** The shape before "Installed on your PC" and its two other cases (05-android-app 11.1). */
 enum class PresetMark(@DrawableRes val shape: Int) {
@@ -42,7 +70,7 @@ data class PresetLine(
 
 /**
  * The Slicer presets panel text (05-android-app 11.1): the last good build (or "No presets built yet"), the last build's
- * error when it failed, and where Slicer Sync stands. [time] formats a server time.
+ * error when it failed (or what it waits for, which is no failure), and where Slicer Sync stands. [time] formats a server time.
  */
 fun presetLines(s: ProfileStatus, r: Resources, time: (String?) -> String): List<PresetLine> {
     val out = mutableListOf<PresetLine>()
@@ -57,7 +85,11 @@ fun presetLines(s: ProfileStatus, r: Resources, time: (String?) -> String): List
         )
     }
     val attempt = s.lastAttempt
-    if (attempt != null && !attempt.ok) {
+    val wait = attempt?.takeIf { !it.ok }?.let { waitText(it, r) }
+    if (wait != null) {
+        if (build == null) out += PresetLine(r.getString(R.string.presets_never_built))
+        out += PresetLine(wait, row = PresetRow.LastBuild)
+    } else if (attempt != null && !attempt.ok) {
         val why = attempt.error?.takeIf { it.isNotBlank() }
         out += PresetLine(
             if (why != null) r.getString(R.string.presets_build_failed, why) else r.getString(R.string.presets_build_failed_plain),
@@ -132,6 +164,14 @@ internal fun stampMillis(raw: String?): Long? {
     } catch (_: DateTimeParseException) {
         null
     }
+}
+
+/** A server time's date in the phone's format; unreadable text is shown as sent. */
+internal fun formatDay(raw: String?, zone: TimeZone = TimeZone.getDefault()): String {
+    val ms = stampMillis(raw) ?: return raw?.takeIf { it.isNotBlank() }.orEmpty()
+    val f = DateFormat.getDateInstance(DateFormat.MEDIUM)
+    f.timeZone = zone
+    return f.format(Date(ms))
 }
 
 /** A server time in the phone's format; unreadable text is shown as sent (no time: empty, callers use a whole text). */

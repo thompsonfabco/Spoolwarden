@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, config, demo, event_sink, release, safe_fs
+from . import __version__, config, datastore_mode, demo, event_sink, release, safe_fs
 from .pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 
 try:
@@ -71,6 +71,7 @@ TOTAL_LIMIT = 256 * 2**20       # bytes downloaded by one update
 ARCHIVE_LIMIT = 64 * 2**20      # the compressed library tarball
 TAR_SUFFIXES = (".tar.gz", ".tgz")
 TOKEN_FILE = "github_token"     # in /etc/filament-kit: optional, for a private repository (testing)
+TOKEN_CANNOT_OPEN = "the stored GitHub token cannot be opened: set it again"     # said of one that no key here opens
 PRIVATE_STATUSES = (401, 403, 404)
 _clock = time.monotonic
 SCHEDULES = {"daily": 20 * 3600, "weekly": 6.5 * 86400, "off": None}
@@ -297,9 +298,11 @@ _lock = threading.Lock()
 
 
 @contextmanager
-def _locked():
+def _locked(check):
     """Serialize library state changes between threads and with the CLI in another process."""
+    check()
     with _lock:
+        check()
         if fcntl is None:
             yield
             return
@@ -308,6 +311,7 @@ def _locked():
         with open_lock(lock) as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
+                check()
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -321,6 +325,187 @@ def _local_dir() -> Path:
     return demo.where(config.paths().state / "library-local", "library-local")
 
 
+def _control(name: str) -> Path:
+    """The control folder and each canonical XML file can be sealed independently."""
+    root = _dir()
+    datastore_mode.guard_store("C09", root)
+    path = root / name
+    datastore_mode.guard_store("C09", path.with_suffix(".xml"))
+    return path
+
+
+def _versions() -> Path:
+    root = _dir() / "versions"
+    datastore_mode.guard_store("C10", root)
+    datastore_mode.guard_store("C09", root.parent)
+    return root
+
+
+# ---------- the database (ENTERPRISE_PG): versions, their entries and the four records about them ----------
+
+def _in_database() -> bool:
+    """True when the downloaded library lives in PostgreSQL. The records (C09) go with the versions (C10): the pointer
+    and the version it names change in one transaction."""
+    from . import moved_store   # not at the top: the release builder imports this module without the database packages
+    return moved_store.in_database("C10") and moved_store.in_database("C09")
+
+
+def _table(name: str, key: tuple[str, ...], **options):
+    from .enterprise.store.repos import forms   # lazily, see _in_database
+    return forms.Records(name, key, **options)
+
+
+def _control_table():
+    return _table("profiles.library_control", ("name",), json_columns=("body",))
+
+
+def _version_table():
+    return _table("profiles.library_version", ("dir",))
+
+
+def _entry_table():
+    return _table("profiles.library_entry", ("dir", "path"))
+
+
+@contextmanager
+def _transaction(tx, *, write: bool = False):
+    """`tx` when the caller has one open, else a transaction of this call's own."""
+    if tx is not None:
+        yield tx
+        return
+    from . import moved_store   # lazily, see _in_database
+    with (moved_store.write() if write else moved_store.read()) as own:
+        yield own
+
+
+@contextmanager
+def _state_change():
+    """One transaction for all the records of one change; None for the files, which are written one by one."""
+    if not _in_database():
+        yield None
+        return
+    with _transaction(None, write=True) as tx:
+        yield tx
+
+
+def _damaged(what: str) -> LibraryError:
+    return LibraryError(f"the stored library is damaged: {what}")
+
+
+def _has_version(name: str, tx=None) -> bool:
+    with _transaction(tx) as tx:
+        tx.cur.execute("SELECT 1 FROM profiles.library_version WHERE dir = %s", (name,))
+        return tx.cur.fetchone() is not None
+
+
+def _stored_index(pointer: dict, tx=None) -> dict:
+    """The index of the version `pointer` names; its digest is kept in the pointer."""
+    with _transaction(tx) as tx:
+        row = _version_table().get(tx, pointer["dir"])
+    from . import moved_store   # lazily, see _in_database
+    moved_store.release_shared()    # hashing and parsing up to 8 MiB keeps no connection
+    raw = None if row is None else bytes(row["index_doc"])
+    if raw is None or hashlib.sha256(raw).hexdigest() != pointer.get("index_sha256"):
+        raise _damaged(f"the index of version {pointer['dir']} does not match its sha256")
+    try:
+        idx = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        idx = None
+    if not (isinstance(idx, dict) and isinstance(idx.get("library_version"), int)):
+        raise _damaged(f"the index of version {pointer['dir']} cannot be read")
+    return idx
+
+
+def _stored_entry(name: str, path: str, sha: str | None) -> bytes:
+    """The bytes of one entry, only when they match both the row's digest and the index's (`sha`)."""
+    with _transaction(None) as tx:
+        row = _entry_table().get(tx, name, path)
+    data = None if row is None else bytes(row["content"])
+    if data is None or not hashlib.sha256(data).hexdigest() == row["sha256"] == sha:
+        raise _damaged(f"{path} does not match its sha256")
+    return data
+
+
+def _stored_files(name: str) -> dict[str, bytes]:
+    """Every entry of a version as stored, unchecked: an update reuses only those whose digest it has checked."""
+    with _transaction(None) as tx:
+        return {r["path"]: bytes(r["content"]) for r in _entry_table().rows(tx, {"dir": name})}
+
+
+def _put_version(tx, name: str, version: int, raw: bytes, files: dict[str, bytes]) -> None:
+    _version_table().add(tx, {"dir": name, "library_version": version, "index_doc": raw})
+    entries = _entry_table()
+    for path, data in files.items():
+        entries.add(tx, {"dir": name, "path": path, "content": data, "sha256": hashlib.sha256(data).hexdigest()})
+
+
+def guard_release() -> None:
+    """Check every participant before taking the lock or changing the version pointers."""
+    if _in_database():          # the check is the guard call of each store
+        return
+    for name in ("current.json", "previous.json", "rolled_back.json", "last_check.json"):
+        _control(name)
+    _versions()
+
+
+def _guard_change_event() -> None:
+    """Check the selected store before changing a catalog that reports catalog.changed."""
+    from . import events
+
+    sink = event_sink.sink()
+    if not isinstance(sink, event_sink.StoreSink):
+        return
+    try:
+        store = sink.store
+    except events.EventError:
+        return  # StoreSink handles an unknown destination through the existing audit spool.
+    if isinstance(store, events.EventStore):
+        datastore_mode.guard_store("O01", store.root)
+    elif isinstance(store, events.PgEventStore):
+        datastore_mode.guard_store("O01", backend="postgresql")
+
+
+def _guard_release_change() -> None:
+    guard_release()
+    _guard_change_event()
+
+
+def _local_in_database() -> bool:
+    """True when the owner's entries (C11) live in PostgreSQL (profiles.library_local_entry, key `vslug--pslug`)."""
+    from . import moved_store   # lazily, see _in_database
+    return moved_store.in_database("C11")
+
+
+def _local_table():
+    return _table("profiles.library_local_entry", ("entry_id",), json_columns=("body",), touch="updated_at")
+
+
+def _local_rows() -> list[dict]:
+    """The stored entries {entry_id, body, updated_at}, in the order of their files (`<vslug>/<pslug>.json`)."""
+    with _transaction(None) as tx:
+        rows = _local_table().rows(tx)
+    return sorted(rows, key=lambda r: _local_order(r["entry_id"]))
+
+
+def _local_order(entry_id: str) -> tuple[str, str]:
+    """The sort key of entry `vslug--pslug` that its file `<vslug>/<pslug>.json` has."""
+    vslug, pslug = entry_id.split("--", 1)
+    return vslug, pslug + ".json"
+
+
+def _guard_local(path: Path | None = None) -> None:
+    if _local_in_database():    # the check is the store's guard call
+        return
+    datastore_mode.guard_store("C11", _local_dir())
+    if path is not None:
+        datastore_mode.guard_store("C11", path.with_suffix(".xml"))
+
+
+def _guard_local_change(path: Path) -> None:
+    _guard_local(path)
+    _guard_change_event()
+
+
 def _read_json(path: Path):
     try:
         return json.loads(safe_fs.read_bytes(path).decode("utf-8"))      # as root (apply) never through a link
@@ -328,30 +513,53 @@ def _read_json(path: Path):
         return None
 
 
-def _read_state(name: str):
+def _read_state(name: str, tx=None):
     """library/<name> (current.json, previous.json, last_check.json, rolled_back.json) as its XML form; a file that
-    only exists as JSON is read and moved to XML."""
+    only exists as JSON is read and moved to XML. In ENTERPRISE_PG: the record of that name."""
+    if _in_database():
+        with _transaction(tx) as tx:
+            row = _control_table().get(tx, name.removesuffix(".json"))
+        return None if row is None else row["body"]
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
-    return statexml.read(_dir() / name, keep_version=True)
+    return statexml.read(_control(name), keep_version=True)
 
 
-def _write_state(name: str, obj: dict) -> None:
+def _write_state(name: str, obj: dict, tx=None) -> None:
+    if _in_database():
+        with _transaction(tx, write=True) as tx:
+            _control_table().put(tx, {"name": name.removesuffix(".json"), "body": obj,
+                                      "updated_at": datetime.datetime.now(datetime.timezone.utc)})
+        return
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
     # one release: v0.6.2 reads these as JSON after `update --rollback` (the pointer, the hold), as it wrote them
-    statexml.write(_dir() / name, obj, old_format={"indent": 2})
+    statexml.write(_control(name), obj, old_format={"indent": 2})
 
 
-def _drop_state(name: str) -> None:
+def _drop_state(name: str, tx=None) -> None:
+    if _in_database():
+        with _transaction(tx, write=True) as tx:
+            _control_table().delete(tx, {"name": name.removesuffix(".json")})
+        return
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
-    statexml.unlink(_dir() / name)
+    statexml.unlink(_control(name))
 
 
-def _pointer(name: str) -> dict | None:
-    """current / previous pointer, or None when absent or unusable (= the bundled snapshot)."""
-    p = _read_state(name)
-    if not (isinstance(p, dict) and isinstance(p.get("dir"), str) and VERSION_DIR.fullmatch(p["dir"])):
+def _pointer(name: str, tx=None) -> dict | None:
+    """current / previous pointer, or None when absent or unusable (= the bundled snapshot). In ENTERPRISE_PG only an
+    absent one is None: one that names no stored version is a LibraryError."""
+    p = _read_state(name, tx)
+    database = _in_database()
+    if database and p is None:
         return None
-    index = _dir() / "versions" / p["dir"] / "index.json"
+    if not (isinstance(p, dict) and isinstance(p.get("dir"), str) and VERSION_DIR.fullmatch(p["dir"])):
+        if database:
+            raise _damaged(f"the {name.removesuffix('.json')} record names no version")
+        return None
+    if database:
+        if not _has_version(p["dir"], tx):
+            raise _damaged(f"version {p['dir']} is missing")
+        return p
+    index = _versions() / p["dir"] / "index.json"
     try:
         found = safe_fs.is_file(index)
     except safe_fs.Refused:
@@ -416,8 +624,20 @@ class Library:
         path = row.get("path")
         if not isinstance(path, str):
             return None
+        database = self.source == "updated" and _in_database()
+        if self.source == "updated" and not database:
+            _versions()
         if path not in self._cache:
-            e = _read_json(self.root / path) if ROW_PATH.fullmatch(path) else None
+            if not ROW_PATH.fullmatch(path):
+                e = None
+            elif database:      # here `root` is the version's name
+                try:            # one missing or damaged entry is left out, as when the files are read
+                    e = json.loads(_stored_entry(self.root.name, path, row.get("sha256")).decode("utf-8"))
+                except (LibraryError, UnicodeDecodeError, ValueError) as error:
+                    log.warning("library entry %s is left out: %s", path, error)
+                    e = None
+            else:
+                e = _read_json(self.root / path)
             self._cache[path] = e if isinstance(e, dict) else None
         e = self._cache[path]
         return copy.deepcopy(e) if e is not None else None
@@ -496,6 +716,7 @@ class Library:
 
 def _local_files(root: Path) -> list[Path]:
     """The owner's entries as `<vslug>/<pslug>.json` paths, one per pair whichever form is on disk (XML wins)."""
+    _guard_local()
     names = {p.with_suffix(".json") for p in root.glob("*/*.xml")} | set(root.glob("*/*.json"))
     return sorted(names)
 
@@ -504,6 +725,7 @@ def _local_damaged(xp: Path) -> bool:
     """The XML form of an owner's entry exists and cannot be read."""
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
     try:
+        _guard_local(xp)
         statexml.loads(safe_fs.read_bytes(xp), "entry")
     except FileNotFoundError:
         return False
@@ -519,11 +741,15 @@ def _read_local(path: Path):
     that cannot be read is noted (`statexml.problems()`) and never overwritten: the JSON form beside it is used, or the
     entry is skipped."""
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
+    _guard_local(path)
     return statexml.read(path, tag="entry")
 
 
 def _load_local() -> list[dict]:
     out = []
+    if _local_in_database():    # an entry that does not load is skipped, as a file that does not
+        return [r["body"] for r in _local_rows() if isinstance(r["body"], dict) and not validate(r["body"], local=True)]
+    _guard_local()
     root = _local_dir()
     if not root.is_dir():
         return out
@@ -548,10 +774,12 @@ def _bundled() -> tuple[Path, dict]:
     return BUNDLED, idx
 
 
-def _current() -> tuple[Path, dict, str]:
-    p = _pointer("current.json")
+def _current(tx=None) -> tuple[Path, dict, str]:
+    p = _pointer("current.json", tx)
+    if p is not None and _in_database():
+        return Path(p["dir"]), _stored_index(p, tx), "updated"
     if p is not None:
-        root = _dir() / "versions" / p["dir"]
+        root = _versions() / p["dir"]
         idx = _read_json(root / "index.json")
         if isinstance(idx, dict) and isinstance(idx.get("library_version"), int):
             return root, idx, "updated"
@@ -572,11 +800,26 @@ def _stat_key(path: Path):
 def _load_key() -> tuple:
     """What load() reads, as the files stand: the pointer, the packaged index and each local entry (path, mtime,
     size, inode). A downloaded version is a folder that is never changed once it is in place, so the pointer is
-    enough for it; an update, rollback, add or removal moves one of these."""
+    enough for it; an update, rollback, add or removal moves one of these. In ENTERPRISE_PG the pointer record stands
+    for the downloaded version."""
+    database = _in_database()
+    if database:
+        p = _pointer("current.json")
+        downloaded = ("database", None if p is None else (p["dir"], p.get("index_sha256")))
+    else:
+        _control("current.json")
+        _versions()
+        downloaded = (str(_dir()), _stat_key(_dir() / "current.xml"), _stat_key(_dir() / "current.json"))
+    if _local_in_database():
+        return (downloaded, str(BUNDLED), _stat_key(BUNDLED / "index.json"),
+                ("database", tuple((r["entry_id"], r["updated_at"]) for r in _local_rows())))
+    _guard_local()
     local = _local_dir()
     files = [f for p in _local_files(local) for f in (p.with_suffix(".xml"), p)] if local.is_dir() else []
-    return (str(_dir()), str(BUNDLED), _stat_key(_dir() / "current.xml"),
-            _stat_key(_dir() / "current.json"), _stat_key(BUNDLED / "index.json"),
+    for path in files:
+        if path.suffix == ".xml":
+            _guard_local(path)
+    return (downloaded, str(BUNDLED), _stat_key(BUNDLED / "index.json"),
             tuple((str(f), _stat_key(f)) for f in files))
 
 
@@ -587,12 +830,17 @@ def load() -> Library:
     """The library as it is now. The parsed index and slug tables are kept while the files behind them stay as they
     were (one adds, one preset lookup and one parent search each call this, and the index is up to 8 MiB)."""
     global _load_cache
-    key = _load_key()
+    from . import moved_store   # lazily, see _in_database
+    with moved_store.shared():    # the pointer and the owner's entries
+        key = _load_key()
     cached = _load_cache
     if cached is not None and cached[0] == key:
         return cached[1]
+    moved_store.release_shared()    # a caller's shared checkout: not held over the bundled index's file
     root, idx, source = _current()
-    lib = Library(root, idx, source, _load_local())
+    local = _load_local()
+    moved_store.release_shared()    # nor while the tables are built
+    lib = Library(root, idx, source, local)
     _load_cache = (key, lib) if key == _load_key() else None
     return lib
 
@@ -620,7 +868,14 @@ def add_local(data: bytes) -> tuple[dict, str]:
     entry = canonical(entry)
     from .profiles import statexml   # lazily, see _read_state
     path = _local_dir() / rel_path(entry).removeprefix("library/")
-    with _locked():
+    with _locked(lambda: _guard_local_change(path)):
+        if _local_in_database():
+            with _transaction(None, write=True) as tx:
+                _local_table().put(tx, {"entry_id": f"{path.parent.name}--{path.stem}", "body": entry})
+                lid = line_id(entry["vendor"], entry["product"])
+                # in the same transaction as the row (T05-4)
+                event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_added", "entry": lid})
+            return entry, lid
         # a damaged XML is kept aside as <name>.xml.unreadable; v0.6.2 reads the owner's entries as JSON (the helper's shape)
         statexml.write(path, entry, tag="entry")
     lid = line_id(entry["vendor"], entry["product"])
@@ -776,15 +1031,27 @@ def remove_local(entry_id: str) -> bool:
     path = _local_dir() / vslug / f"{pslug}.json"
     from .profiles import statexml   # lazily, see _read_state
     xp = path.with_suffix(".xml")
-    with _locked():
+    if _local_in_database():
+        with _locked(lambda: _guard_local_change(path)), _transaction(None, write=True) as tx:
+            row = _local_table().get(tx, entry_id, lock=True)
+            e = None if row is None else row["body"]
+            if not (isinstance(e, dict) and not validate(e, local=True)):
+                return False                    # an entry that does not load is left as it is, as its file
+            _local_table().delete(tx, {"entry_id": entry_id})
+            event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "entry_removed", "entry": entry_id})
+        return True
+    with _locked(lambda: _guard_local_change(path)):
         e = _read_local(path)
         damaged = _local_damaged(xp)
         if not (isinstance(e, dict) and not validate(e, local=True)) and not damaged:
             return False
         if damaged:
+            _guard_local_change(path)
             statexml.quarantine(path)             # an XML that cannot be read is kept aside, not deleted
+        _guard_local_change(path)
         statexml.unlink(path)                     # the XML, the JSON and its hash
         try:
+            _guard_local(path)
             path.parent.rmdir()
         except OSError:
             pass                      # other entries of the brand stay
@@ -799,6 +1066,7 @@ def adopt(src: Path) -> int | None:
     program version bundled) as the downloaded copy, when none is installed. Every entry is checked like a
     download. Returns the library version adopted, or None when a copy is already installed or `src` has none.
     Raises LibraryError when `src` is damaged; nothing is installed then."""
+    guard_release()
     if _pointer("current.json") is not None:
         return None
     raw_idx = _read_json(Path(src) / "index.json")
@@ -822,26 +1090,39 @@ def adopt(src: Path) -> int | None:
     except (_Abort, OSError, ValueError) as e:
         raise LibraryError(f"cannot adopt the old library: {e}") from None
     now = time.time()
-    with _locked():
+    with _locked(guard_release):
         if _pointer("current.json") is not None:
             return None
-        make_state_dir(_dir() / "versions")
+        database = _in_database()
+        if not database:
+            make_state_dir(_versions())
         name = _new_dir_name(idx["library_version"], now)
-        tmp = _dir() / "versions" / (name + ".tmp")
+        current = {"dir": name, "version": idx["library_version"], "at": now}
+        if database:
+            with _state_change() as tx:
+                _put_version(tx, name, idx["library_version"], raw, files)
+                _write_state("current.json", {**current, "index_sha256": hashlib.sha256(raw).hexdigest()}, tx)
+            return idx["library_version"]
+        tmp = _versions() / (name + ".tmp")
         try:
             make_state_dir(tmp)
             for path, data in files.items():
                 dest = tmp / path
+                _versions()
                 make_state_dir(dest.parent)
+                _versions()
                 dest.write_bytes(data)
                 give_to_state_owner(dest)
+            guard_release()
             (tmp / "index.json").write_bytes(raw)
             give_to_state_owner(tmp / "index.json")
-            os.replace(tmp, _dir() / "versions" / name)
+            guard_release()
+            os.replace(tmp, _versions() / name)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
-        _write_state("current.json", {"dir": name, "version": idx["library_version"], "at": now})
+        guard_release()
+        _write_state("current.json", current)
     return idx["library_version"]
 
 
@@ -894,7 +1175,7 @@ def _release_dir(url: str) -> str | None:
     return url.rsplit("/", 1)[0] + "/"
 
 
-def _auth_headers(url: str) -> dict:
+def _auth_headers(url: str, token_of=None) -> dict:
     """Extra request headers for `url`: the GitHub token (if any) only for the hosts release.py sends it to
     (release.TOKEN_HOSTS over https on port 443: one policy for the updater, get.sh and the library), never for
     any other host; GitHub's asset API also needs Accept: application/octet-stream to return the file itself."""
@@ -905,11 +1186,27 @@ def _auth_headers(url: str) -> dict:
         out["Accept"] = "application/octet-stream"
     if not release._host_ok_for_token(url):
         return out
-    token = _token()
+    token = (token_of or _token)()
     if token:
         out["Authorization"] = "Bearer " + token
         out.setdefault("Accept", "application/octet-stream")
     return out
+
+
+def _token_path() -> Path:
+    path = config.paths().etc / TOKEN_FILE
+    datastore_mode.guard_store("S26", path)
+    return path
+
+
+def _token_in_database() -> bool:
+    from . import moved_store   # not at the top, see _in_database
+    return moved_store.in_database("S26")
+
+
+def _token_db():
+    from .enterprise.store.repos import intake_state_c   # lazily, see _in_database
+    return intake_state_c
 
 
 def write_token(token: str) -> Path:
@@ -918,9 +1215,15 @@ def write_token(token: str) -> Path:
     token = (token or "").strip()
     if not token or not token.isprintable() or " " in token or len(token) > 400:
         raise ValueError("a GitHub token is one word of printable characters")
-    dest = config.paths().etc / TOKEN_FILE
+    if _token_in_database():
+        from . import moved_store
+        with moved_store.write() as tx:
+            _token_db().set_secret(tx, "S26", token)
+        return config.paths().etc / TOKEN_FILE
+    dest = _token_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
+    _token_path()
     try:
         if os.name == "nt":
             tmp.write_bytes((token + "\n").encode())
@@ -936,6 +1239,7 @@ def write_token(token: str) -> Path:
                     shutil.chown(tmp, user="root", group="filament-kit")
                 except (LookupError, OSError):
                     pass
+        _token_path()
         os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -944,20 +1248,75 @@ def write_token(token: str) -> Path:
 
 
 def remove_token() -> bool:
+    if _token_in_database():
+        from . import moved_store
+        with moved_store.write() as tx:
+            return _token_db().delete_secret(tx, "S26")
     try:
-        (config.paths().etc / TOKEN_FILE).unlink()
+        _token_path().unlink()
         return True
     except FileNotFoundError:
         return False
 
 
 def _token() -> str | None:
-    """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header."""
+    """The optional GitHub token (/etc/filament-kit/github_token), only ever sent as a request header. LibraryError
+    for one that is stored and cannot be had: it is never taken for no token."""
+    if _token_in_database():
+        try:
+            return stored_token()
+        except ValueError:      # stored, but it does not open here
+            if key_here():
+                raise LibraryError(TOKEN_CANNOT_OPEN) from None
+            return _token_from_hub()        # the catalog job has no master key: the Hub opens it
     try:
-        t = (config.paths().etc / TOKEN_FILE).read_text(encoding="utf-8").strip()
+        t = _token_path().read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
         return None
     return t if t and t.isprintable() and " " not in t else None
+
+
+def stored_token() -> str | None:
+    """The token the database holds, opened with this process's master key; ValueError when it does not open."""
+    from . import moved_store
+    with moved_store.reading() as tx:
+        return _usable_token(_token_db().secret(tx, "S26"))
+
+
+def _usable_token(value) -> str | None:
+    t = value.strip() if isinstance(value, str) else ""
+    return t if t and t.isprintable() and " " not in t else None
+
+
+def key_here() -> bool:
+    """This process can use the enterprise master key."""
+    from .enterprise import secrets_store
+    try:
+        secrets_store.keyed_digester(b"")
+    except secrets_store.SecretsError:
+        return False
+    return True
+
+
+def _token_from_hub() -> str | None:
+    from . import hub_jobs
+    from .station.page import catalogue_text
+    try:
+        reply = hub_jobs.ask_once_up({"op": hub_jobs.TOKEN})
+    except hub_jobs.Unreachable:
+        raise LibraryError(catalogue_text(
+            "catalog_token_hub_unreachable",
+            "the stored GitHub token was not used: the Hub, which opens it, could not be reached")) from None
+    if reply.get("ok") is True:
+        return _usable_token(reply.get("token"))
+    why = reply.get("why")
+    if why == "cannot_open":
+        raise LibraryError(TOKEN_CANNOT_OPEN)
+    if why == "no_key":
+        raise LibraryError(catalogue_text(
+            "catalog_token_hub_no_key", "the stored GitHub token was not used: the Hub has no key to open it"))
+    raise LibraryError(catalogue_text(
+        "catalog_token_hub_no_database", "the stored GitHub token was not used: the Hub could not read it from the database"))
 
 
 def _check_url(url: str) -> str:
@@ -1024,6 +1383,21 @@ class _Fetcher:
         self.start = _clock()
         self.total = 0
         self.missing_ok: set[str] = set()       # names whose 404 means "not there" (get returns None)
+        self.token_problem: str | None = None   # why a stored token could not be had; the download goes on without it
+        self._token: list = []                  # the answer of the one time the token was asked for
+
+    def token(self) -> str | None:
+        if not self._token:
+            try:
+                self._token.append(_token())
+            except LibraryError as e:
+                self.token_problem = str(e)
+                self._token.append(None)
+        return self._token[0]
+
+    def told(self, text: str | None) -> str | None:
+        """`text` (an error or a note) with why the token was not used, when it was not."""
+        return "; ".join(x.rstrip(".") for x in (text, self.token_problem) if x) if self.token_problem else text
 
     def remaining(self) -> float:
         left = DEADLINE - (_clock() - self.start)
@@ -1034,7 +1408,7 @@ class _Fetcher:
     def get(self, url: str, name: str, limit: int) -> bytes:
         timeout = max(1.0, min(TIMEOUT, self.remaining()))
         budget = TOTAL_LIMIT - self.total
-        headers = {"User-Agent": "spoolwarden", **_auth_headers(url)}
+        headers = {"User-Agent": "spoolwarden", **_auth_headers(url, self.token)}
         req = urllib.request.Request(url, headers=headers)
         try:
             with self.opener(req, timeout=timeout) as r:
@@ -1197,29 +1571,35 @@ def _parse_index(raw: bytes, current: int) -> tuple[dict, list[dict]]:
     return idx, rows
 
 
-def _record_check(now: float, error: str | None) -> None:
-    old = _read_state("last_check.json")
+def _record_check(now: float, error: str | None, tx=None) -> None:
+    old = _read_state("last_check.json", tx)
     last_ok = old.get("last_ok_at") if isinstance(old, dict) else None
     _write_state("last_check.json",
-                {"at": now, "ok": error is None, "error": error, "last_ok_at": now if error is None else last_ok})
+                {"at": now, "ok": error is None, "error": error, "last_ok_at": now if error is None else last_ok}, tx)
 
 
 def _new_dir_name(version: int, now: float) -> str:
     base = f"{version}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now))}"
-    versions = _dir() / "versions"
+    database = _in_database()
+    versions = None if database else _versions()
     name, n = base, 0
-    while (versions / name).exists() or (versions / (name + ".tmp")).exists():
+    while _has_version(name) if database else (versions / name).exists() or (versions / (name + ".tmp")).exists():
         n += 1
         name = f"{base}-{n}"
     return name
 
 
-def _prune(keep: set[str]) -> None:
-    versions = _dir() / "versions"
+def _prune(keep: set[str], tx=None) -> None:
+    if _in_database():
+        with _transaction(tx, write=True) as tx:    # the entries go with their version (cascade)
+            tx.cur.execute("DELETE FROM profiles.library_version WHERE NOT (dir = ANY(%s))", (sorted(keep),))
+        return
+    versions = _versions()
     if not versions.is_dir():
         return
     for d in versions.iterdir():
         if d.name not in keep:
+            _versions()
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1246,8 +1626,10 @@ def _fetch_library_index(fetch: _Fetcher, base: str, step):
 
 def _stage_library_entries(
     rows: list[dict],
-    tmp: Path,
+    tmp: Path | None,
     *,
+    stored: dict[str, bytes] | None = None,    # the current version's entries in the database
+    staged: dict[str, bytes] | None = None,    # filled instead of `tmp` when the library lives in the database
     cur_root: Path,
     cur_rows: dict,
     archive: dict | None,
@@ -1263,7 +1645,13 @@ def _stage_library_entries(
         fetch.remaining()
         path, sha = r["path"], r["sha256"]
         src = cur_root / path
-        if cur_rows.get(path) == sha and _file_sha(src) == sha:
+        if staged is None:
+            _versions()
+        if stored is not None and cur_rows.get(path) == sha and hashlib.sha256(stored.get(path, b"")).hexdigest() == sha:
+            data = stored[path]
+        elif stored is None and cur_rows.get(path) == sha and _file_sha(src) == sha:
+            if staged is None:
+                _versions()
             data = src.read_bytes()
         elif archive is not None:
             data = archive.get(path)
@@ -1295,8 +1683,13 @@ def _stage_library_entries(
         if rel_path(entry) != path:
             raise _Abort(f"{path}: the entry belongs at {rel_path(entry)}")
         kept.append({**r, "sha256": sha})
+        if staged is not None:
+            staged[path] = data
+            continue
         dest = tmp / path
+        _versions()
         make_state_dir(dest.parent)
+        _versions()
         dest.write_bytes(data)
         give_to_state_owner(dest)
     return kept, dropped, fields_gone, downloaded
@@ -1318,33 +1711,45 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
     except demo.NotInDemo as e:
         raise LibraryError(str(e)) from None
     now = time.time() if now is None else now
-    with _locked():
-        cur_root, cur_idx, _ = _current()
+    _guard_release_change()
+    if release._host_ok_for_token(base) and not _token_in_database():
+        _token_path()         # the guard on the old file: a moved token is not read there
+    with _locked(_guard_release_change):
+        database = _in_database()
+        cur_root, cur_idx, cur_source = _current()
         cur_version = cur_idx["library_version"]
         cur_rows = {r.get("path"): r.get("sha256") for r in cur_idx.get("entries", []) if isinstance(r, dict)}
-        make_state_dir(_dir() / "versions")
+        if not database:
+            make_state_dir(_versions())
         tmp = None
         downloaded = 0
         fetch = _Fetcher(opener or _safe_opener(), cur_version)
         try:
             raw, archive, table, note = _fetch_library_index(fetch, base, step)
+            _guard_release_change()
             idx, rows = _parse_index(raw, cur_version)
             new_rows = {r["path"]: r["sha256"] for r in rows}
             held = rolled_back_from()
             if scheduled and held is not None and idx["library_version"] <= held:
                 _record_check(now, None)
-                return UpdateResult(False, cur_version, 0, None, note=note, held_from=held)
+                return UpdateResult(False, cur_version, 0, None, note=fetch.told(note), held_from=held)
             read_before = cur_idx.get("signed_rows") == new_rows and cur_idx.get("read_by") == __version__
             if idx["library_version"] == cur_version and (new_rows == cur_rows or read_before):
                 _record_check(now, None)
-                return UpdateResult(False, cur_version, 0, None, note=note)
+                return UpdateResult(False, cur_version, 0, None, note=fetch.told(note))
             signed = archive is not None and table is not None
             step("Putting it in place")
+            _guard_release_change()
             name = _new_dir_name(idx["library_version"], now)
-            tmp = _dir() / "versions" / (name + ".tmp")
-            make_state_dir(tmp)
+            stored = staged = None
+            if database:
+                staged = {}
+                stored = _stored_files(cur_root.name) if cur_source == "updated" else None
+            else:
+                tmp = _versions() / (name + ".tmp")
+                make_state_dir(tmp)
             kept, dropped, fields_gone, downloaded = _stage_library_entries(
-                rows, tmp, cur_root=cur_root, cur_rows=cur_rows,
+                rows, tmp, cur_root=cur_root, cur_rows=cur_rows, stored=stored, staged=staged,
                 archive=archive, signed=signed, fetch=fetch, base=base,
             )
             if rows and len(dropped) > MAX_DROPPED * len(rows):
@@ -1354,31 +1759,48 @@ def update(url: str | None = None, *, opener=None, now: float | None = None, sch
             if skipped:
                 raw = json.dumps({**idx, "entries": kept, "signed_rows": new_rows, "read_by": __version__,
                                   "skipped": skipped}, indent=2).encode("utf-8")
-            (tmp / "index.json").write_bytes(raw)
-            give_to_state_owner(tmp / "index.json")
-            os.replace(tmp, _dir() / "versions" / name)
-            tmp = None
-            old = _read_state("current.json") if _pointer("current.json") else None
-            if old is not None:
-                _write_state("previous.json", old)
-            else:
-                _drop_state("previous.json")
-            _write_state("current.json", {"dir": name, "version": idx["library_version"], "at": now})
-            _drop_state("rolled_back.json")
-            _prune({name} | ({old["dir"]} if old else set()))
-            _record_check(now, None)
-            event_sink.emit("catalog.changed", {"type": "hub"},
-                            {"what": "updated", "version": str(idx["library_version"])})
-            return UpdateResult(True, idx["library_version"], downloaded, None, note=note)
+            _guard_release_change()
+            if not database:
+                (tmp / "index.json").write_bytes(raw)
+                give_to_state_owner(tmp / "index.json")
+                _guard_release_change()
+                os.replace(tmp, _versions() / name)
+                tmp = None
+            _guard_release_change()
+            with _state_change() as tx:     # in the database: the new version and every record, or nothing
+                current = {"dir": name, "version": idx["library_version"], "at": now}
+                if database:
+                    _put_version(tx, name, idx["library_version"], raw, staged)
+                    current["index_sha256"] = hashlib.sha256(raw).hexdigest()
+                old = _read_state("current.json", tx) if _pointer("current.json", tx) else None
+                if old is not None:
+                    _write_state("previous.json", old, tx)
+                else:
+                    _drop_state("previous.json", tx)
+                _write_state("current.json", current, tx)
+                _drop_state("rolled_back.json", tx)
+                _prune({name} | ({old["dir"]} if old else set()), tx)
+                _record_check(now, None, tx)
+                event_sink.emit("catalog.changed", {"type": "hub"},
+                                {"what": "updated", "version": str(idx["library_version"])})
+            return UpdateResult(True, idx["library_version"], downloaded, None, note=fetch.told(note))
         except Exception as e:  # noqa: BLE001 - every failure must clean up and be recorded, never half-swap
             if tmp is not None:
                 shutil.rmtree(tmp, ignore_errors=True)
+            if isinstance(e, datastore_mode.DatastoreRefused):
+                raise
+            if database:
+                from . import moved_store   # lazily, see _in_database
+                if isinstance(e, moved_store.Unreachable):
+                    raise           # never "the current version stays": nothing is known about it
             if isinstance(e, _Abort):
                 error = str(e)
             elif isinstance(e, OSError):
                 error = f"cannot write the library ({type(e).__name__})"
             else:
                 error = f"update failed unexpectedly ({type(e).__name__})"
+            error = fetch.told(error)
+            _guard_release_change()
             _record_check(now, error)
             return UpdateResult(False, cur_version, downloaded, error, getattr(e, "http_status", None))
 
@@ -1387,26 +1809,28 @@ def rollback() -> int:
     """Go back to the version before the last update (none if there was no earlier one); returns it.
     The two are swapped, so a second rollback goes forward again. Going back to an older version records the one
     left (`rolled_back_from`), so a scheduled update does not bring it straight back; going forward clears that."""
-    with _locked():
-        cur = _pointer("current.json")
-        prev = _pointer("previous.json")
-        if cur is None and prev is None:
-            raise LibraryError("there is no previous library version to roll back to")
-        if prev is not None:
-            _write_state("current.json", prev)
-        else:
-            _drop_state("current.json")
-        if cur is not None:
-            _write_state("previous.json", cur)
-        else:
-            _drop_state("previous.json")
-        version = _current()[1]["library_version"]
-        left = cur.get("version") if cur is not None else None
-        if isinstance(left, int) and not isinstance(left, bool) and left > version:
-            _write_state("rolled_back.json", {"from": left, "at": time.time()})
-        else:
-            _drop_state("rolled_back.json")
-        event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "rolled_back", "version": str(version)})
+    with _locked(_guard_release_change):
+        with _state_change() as tx:
+            cur = _pointer("current.json", tx)
+            prev = _pointer("previous.json", tx)
+            if cur is None and prev is None:
+                raise LibraryError("there is no previous library version to roll back to")
+            _guard_release_change()
+            if prev is not None:
+                _write_state("current.json", prev, tx)
+            else:
+                _drop_state("current.json", tx)
+            if cur is not None:
+                _write_state("previous.json", cur, tx)
+            else:
+                _drop_state("previous.json", tx)
+            version = _current(tx)[1]["library_version"]
+            left = cur.get("version") if cur is not None else None
+            if isinstance(left, int) and not isinstance(left, bool) and left > version:
+                _write_state("rolled_back.json", {"from": left, "at": time.time()}, tx)
+            else:
+                _drop_state("rolled_back.json", tx)
+            event_sink.emit("catalog.changed", {"type": "hub"}, {"what": "rolled_back", "version": str(version)})
         return version
 
 
@@ -1475,6 +1899,8 @@ def skipped_text() -> str | None:
 
 
 def status() -> dict:
-    lib = load()
-    return {"version": lib.version, "source": lib.source, "local": lib.local_count,
-            "url": display_url(configured_url()), "last_check": last_check(), "skipped": skipped_text()}
+    from . import moved_store   # lazily, see _in_database
+    with moved_store.shared():    # the pointer, the last check and the skipped entries
+        lib = load()
+        return {"version": lib.version, "source": lib.source, "local": lib.local_count,
+                "url": display_url(configured_url()), "last_check": last_check(), "skipped": skipped_text()}

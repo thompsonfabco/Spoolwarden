@@ -14,10 +14,14 @@ import time
 from pathlib import Path
 
 import enterprise_seal
+import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
+from test_camera import TickingSource, serve_app
 
+from spoolwarden.bridge import camera
+from spoolwarden.bridge.registry import Printer
 from spoolwarden import api, config, event_sink, pairing, setup_code, helper as setup_helper, setup_page, trusted
 from spoolwarden.helper import _auth_scim, access as helper_access
 from spoolwarden.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
@@ -252,23 +256,34 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # Every place in the package that draws a random secret (secrets.token_*), found by the AST walk below, is either a
 # credential kind of KINDS or named here as no credential. A new one fails test_p7_every_minted_secret_is_classified.
 # Classify each audited mint outside the PostgreSQL account credential subsystem.
-NOT_CREDENTIALS = {
+# a secret, though no sign-in one: it signs the user context of every database session (docs/enterprise.md)
+_CTX_KEY = "the database context key: signs each database session's user context; no sign-in credential"
+NOT_CREDENTIALS = {  # minted values that are no sign-in credential: the site, and why
+    "cli/cmd_enterprise.py:_remove_enterprise_locked": "the id of one Enterprise removal: it is part of the names of the journal's second copy and of the moved database.xml (never a credential)",
+    "datastore_mode.py:write_record": "a random part of the mode record's temporary file name (never a credential)",
+    "datastore_status.py:_write": "a random part of the status file's temporary name (never a credential)",
     "inventory/recalls.py:update": "a local notice identifier; edits require a separate guarded request",
     "inventory_database.py:link_new_file": "a temporary file name for a new store (linked in, never a login credential)",
     "inventory_identity.py:_new_epoch": "an inventory generation identifier; resource permissions are checked separately",
     "setup_console/inventory_preferences_tab.py:answer": "anonymous browser preferences profile only; cannot authorize inventory access",
     "setup_console/kiosk.py:mint": "five-minute single-use display pairing code, bound to the issuer and inventory generation",
     "setup_console/kiosk.py:exchange": "one-hour display-only credential; its issuer and current grant are checked by kiosk status",
-    "webhooks.py:configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
+    "webhooks.py:_configure": "outbound webhook signing key and subscription identifier; neither is accepted for Hub login",
     "plugins/print_management/webhooks.py:_seal_secret": "AES-GCM nonce sealing outbound webhook signing secret at rest (never a Hub login credential)",
     "plugins/print_management/webhooks.py:create_subscription": "outbound webhook signing secret and subscription id; never accepted for Hub or Enterprise login",
+    "plugins/print_management/webhooks.py:_pg_create_subscription": "the same in the database, sealed under O42; never accepted for a login",
+    "webhooks.py:_configure_database": "outbound webhook signing key, sealed under O20, and rule id; neither is accepted for Hub login",
     "backup/restore_flow.py:_put_spoolman_db": "a temporary file name",
     "backup/restore_flow.py:_put_meta": "a temporary file name",
+    "moonraker_takeover.py:prepare_ready_key": "the compatibility listener's proof key of one start: only root and the unit hold it, and it shows root which program answers on the port (never accepted for Hub or Enterprise login)",
+    "moonraker_takeover.py:_challenge": "a one-time challenge that root sends to the compatibility listener to get its proof (never a credential)",
     "inventory_migration.py:_capture_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_file": "a private scratch folder name for reading an import file",
     "inventory_migration.py:check_archive": "a private scratch folder name for reading a backup (never linked to the live store)",
     "inventory_migration.py:stage": "a staging folder name for an import (never linked to the live store)",
+    "enterprise/store/reverse_export_hub.py:_w_pm": "the AES-GCM key and nonces of the exported webhooks.json and its key file: they re-seal the outbound signing secrets for the local store (never a Hub login credential)",
     "backup_io.py:write_atomic": "a temporary file name",
+    "backup_io.py:owned_scratch_dir": "a working folder's name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",
     "bridge/connection.py:_on_connect": "an opaque printer reporting session identifier (no Hub or Enterprise right)",
@@ -290,6 +305,7 @@ NOT_CREDENTIALS = {
     "enterprise/saml_auth.py:build_authn_request": "a SAML request id (single use, becomes a re-checked session)",
     "enterprise/saml_auth.py:build_logout_request": "a SAML request id",
     "enterprise/secrets_store.py:_encrypt_with_kek": "a nonce",
+    "enterprise/secrets_store.py:write_anew_key": "the master key `key-start-anew` makes: no sign-in credential",
     "enterprise/secrets_store.py:prepare_new_kek": "the master key",
     "enterprise/secrets_store.py:_load_or_create_kek": "the master key",
     "enterprise/secrets_store.py:use_credential": "the master key",
@@ -305,11 +321,34 @@ NOT_CREDENTIALS = {
                                                              "counter hint (P9), never accepted as a sign-in",
     "enterprise/mfa.py:issue_enrol_code": "enrol_code",
     "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
+    "enterprise/store/admin_ops.py:_update_database_xml_major": "a temporary file name",
+    "enterprise/store/admin_ops.py:_write_export_file": "a temporary file name",
+    "enterprise/store/admin_ops.py:make_context_key_pads": _CTX_KEY,
+    "enterprise/store/audit_spool.py:_write_file_atomic": "a temporary file name",
+    "enterprise/store/break_glass.py:_write_atomic_xml": "a temporary file name",
+    "enterprise/store/cluster.py:_write_managed_pg_file": "a temporary file name",
+    "enterprise/store/cluster.py:_write_pg_file_at": "a temporary file name",
+    "enterprise/store/cluster.py:write_local_database_xml": "a temporary file name",
+    "enterprise/store/server_ca.py:_write": "a temporary file name",
+    "enterprise/store/drill.py:_bootstrap_throwaway_cluster": "a drill run's id",
+    "enterprise/store/drill.py:_drill": "a drill folder's name and the drill run's id",
+    "enterprise/store/inventory_repo/window.py:acquire": "the maintenance window's token, no sign-in",
+    "enterprise/store/migrate.py:_generate_ctx_key_pads": _CTX_KEY,
+    "enterprise/store/render/manifests.py:_seed_test_context_key": "a throwaway database's context key",
+    "enterprise/store/repos/credentials.py:ensure_webauthn_handle": "a WebAuthn user handle (an id, no sign-in)",
+    "enterprise/store/restore/models.py:_atomic_write_bytes": "a temporary file name",
+    "enterprise/store/restore/never_wider.py:_write_fresh_ctx_key": _CTX_KEY,
+    "enterprise/store/restore/pg_dump_restore.py:dump_to_file": "a temporary file name",
+    "enterprise/store/restore/steps.py:run": "a restore run's id",
     "event_sink.py:new_batch": "a batch id",
     "event_sink.py:begin": "a batch id",
     "events/schema.py:_tmp_name": "a temporary file name",
     "intake.py:read_labels": "a temporary file name",
     "intake.py:take": "a refund ticket of the daily label-read cap (no right)",
+    "intake.py:_take_in_database": "a refund ticket of the daily label-read cap, kept hashed (no right)",
+    "apply/executor.py:_reader_fw": "a temporary file name",
+    "backup_crypt.py:encrypt_stream": "a backup file's salt and nonce prefix, stored in the file",
+    "native_inventory_service.py:_printer_claim": "an idempotency key for a report that sent none (grants nothing)",
     "intake_history.py:record_save": "a history id",
     "intake_history.py:revise": "a history id",
     "pairing.py:_new_token": "device_token",
@@ -324,12 +363,15 @@ NOT_CREDENTIALS = {
     "setup_console/enterprise/routes_sso.py:oidc_backchannel_logout": "an error reference",
     "setup_console/enterprise/context.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
                                                              "becomes a pkce_code, re-checked there",
+    "storage_api.py:_job_id": "the id of a storage save's job: it tells jobs apart, gives no right and names no file",
+    "setup_console/device_tab.py:_RUN": "a per-process number for comparing two reads of the readers (grants nothing)",
     "setup_console/enterprise/routes_sso.py:scim_token": "scim_token",
     "station/page.py:make_proof": "a proof nonce of the station's own page",
     "station/page.py:new_ticket": "the station's own LAN page (station process, no Hub or Enterprise right)",
     "station/page.py:open_session": "the station's own LAN page (station process, no Hub or Enterprise right)",
     "station/pair_request.py:run_once": "a pairing request id and nonce (owner approves on the Hub)",
     "station/panel_setup.py:new_token": "the station panel's serial-link token (hardware, no Hub right)",
+    "station_requests.py:_CLAIM_OWNER": "a per-process identifier for detecting stale claims after a restart",
     "station_requests.py:_ask": "a pairing request id and nonce (owner approves on the Hub)",
     "storage.py:_tmp_name": "a temporary file name",
     "trusted.py:add": "trusted_computer",
@@ -387,19 +429,111 @@ _SITE_KINDS = {"session": ("session", "seal"), "device_token": ("device_token", 
                "mcp_access": ("mcp_access", "mcp_refresh")}
 
 
+# The names of secrets_store that give or lead to a key and that code outside it uses, by file. No use reads the key
+# file; web/push.py asks for the web key (derived from the master key) and only compares it with None.
+# Limits of the check: it sees a path read, or a web key kept, in the expression that asks for it, not through a
+# variable that holds the path; a module passed on as an argument under another name; a name built at run time.
+_PRIVATE_KEY_USES = {
+    "apply/executor.py:_master_key_path": "the key file's path in a message",
+    "cli/enterprise_ops.py:_master_key_path": "the key file's path in a message",
+    "enterprise/store/restore/command.py:_master_key_path": "whether a key file is there, before an install",
+    "enterprise/store/restore/command.py:_new_master_key_path": "whether a rotation's new key file is there",
+    "web/push.py:_loaded_web_key": "whether this process was given the web key; the key is not kept",
+}
+
+
+_PUBLIC_KEY_NAMES = ("prepare_new_kek",)    # public names that return a key
+_READS = ("read_bytes", "read_text", "open")    # a key path followed by one of these reads the key
+
+
+def _key_name(name: str) -> bool:
+    return name.startswith("_") or name in _PUBLIC_KEY_NAMES
+
+
+def _key_misuses(tree, names: set[str]):
+    """What a file does with secrets_store that the list of uses cannot hold."""
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if (isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and isinstance(node.value, (ast.Name, ast.Attribute))
+                and ast.unparse(node.value).split(".")[-1] in names):
+            yield "the module held in a variable"
+        elif (isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("import_module", "__import__")
+                and "secrets_store" in ast.unparse(node)):
+            yield "the module imported by name"
+        elif isinstance(node, ast.Attribute) and ast.unparse(node.value).split(".")[-1] in names:
+            call = parents.get(node)
+            if not (isinstance(call, ast.Call) and call.func is node):
+                continue
+            use = parents.get(call)
+            opened = (isinstance(use, ast.Call) and ast.unparse(use.func) in ("open", "io.open")
+                      and node.attr.endswith("_path"))    # the path handed to open()
+            if opened or isinstance(use, ast.Attribute) and use.attr in _READS:
+                yield f"{node.attr} read"
+            elif node.attr == "_loaded_web_key" and not (
+                    isinstance(use, ast.Compare) and isinstance(use.ops[0], (ast.Is, ast.IsNot))):
+                yield "the web key kept"
+
+
+def _private_key_uses() -> set[str]:
+    """File and name for each private name of secrets_store, or public one that returns a key, that a file of the
+    package imports or reaches through the module; with them each use `_key_misuses` names."""
+    out: set[str] = set()      # "file:name"
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG).as_posix()
+        if rel == "enterprise/secrets_store.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {"secrets_store"} | {       # what the module is called in this file
+            node.asname for node in ast.walk(tree)
+            if isinstance(node, ast.alias) and node.asname and node.name.split(".")[-1] == "secrets_store"}
+        out.update(f"{rel}:{what}" for what in _key_misuses(tree, names))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and _key_name(node.attr)
+                    and ast.unparse(node.value).split(".")[-1] in names):
+                out.add(f"{rel}:{node.attr}")
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "secrets_store":
+                out.update(f"{rel}:{alias.name}" for alias in node.names if _key_name(alias.name))
+    return out
+
+
+_MINTS = ("secrets.token_urlsafe", "secrets.token_hex", "secrets.token_bytes", "os.urandom")    # what mints a value
+
+
+def _hidden_mints() -> list[str]:
+    """Imports that would let a mint be called under a name `_mint_sites` does not know."""
+    found = []    # "file:line" of each
+    for path in sorted(PKG.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            renamed = isinstance(node, ast.Import) and any(
+                alias.name in ("secrets", "os") and alias.asname not in (None, alias.name)
+                for alias in node.names)
+            taken = isinstance(node, ast.ImportFrom) and node.level == 0 and any(
+                f"{node.module}.{alias.name}" in _MINTS or (node.module, alias.name) == ("secrets", "*")
+                for alias in node.names)
+            if renamed or taken:
+                found.append(f"{path.relative_to(PKG).as_posix()}:{node.lineno}")
+    return found
+
+
 def _mint_sites() -> dict[str, int]:
-    """module:function -> line of every call to secrets.token_urlsafe/token_hex/token_bytes in the package."""
+    """File and function or module-level assignment name for each mint. A site is listed once: a second mint in a
+    listed function is not seen."""
     out: dict[str, int] = {}
 
-    def walk(node, rel: str, fn: str) -> None:
+    def walk(node, rel: str, fn: str, assignment: str | None = None) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 walk(child, rel, child.name)        # the innermost function names the site
                 continue
+            if isinstance(node, ast.Module) and isinstance(child, (ast.Assign, ast.AnnAssign)):
+                targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                if len(targets) == 1 and isinstance(targets[0], ast.Name) and isinstance(child.value, ast.Call):
+                    walk(child, rel, fn, targets[0].id)
+                    continue
             if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
-                    and child.func.attr in ("token_urlsafe", "token_hex", "token_bytes")
-                    and ast.unparse(child.func.value) == "secrets"):
-                out.setdefault(f"{rel}:{fn}", child.lineno)
+                    and ast.unparse(child.func) in _MINTS):
+                site = assignment if assignment and child is node.value else fn
+                out.setdefault(f"{rel}:{site}", child.lineno)
             walk(child, rel, fn)
 
     for path in sorted(PKG.rglob("*.py")):
@@ -407,9 +541,8 @@ def _mint_sites() -> dict[str, int]:
     return out
 
 
-_PG_AUTH_MINT_PREFIXES = (
+_PG_AUTH_MINT_PREFIXES = (     # where a mint is a sign-in secret by its place; the store is classified by name
     "enterprise/auth/",
-    "enterprise/store/",
     "enterprise/sessions.py:",
     "enterprise/root_mfa.py:",
     "enterprise/mfa.py:",
@@ -422,6 +555,7 @@ _PG_AUTH_MINT_PREFIXES = (
 
 def test_p7_every_minted_secret_is_classified_and_every_kind_decided_for_every_change():
     """Completeness (AST over the package): every minted secret is classified and every KINDS entry covers all CHANGES."""
+    assert _hidden_mints() == [], "import secrets and os.urandom under their own names"
     sites = _mint_sites()
     missing = sorted(
         s for s in set(sites) - set(NOT_CREDENTIALS)
@@ -444,6 +578,7 @@ def test_p7_every_minted_secret_is_classified_and_every_kind_decided_for_every_c
         )
     )
     assert kek_callers == [], f"the master key is loaded outside secrets_store: {kek_callers}"
+    assert _private_key_uses() == set(_PRIVATE_KEY_USES), "a private name of secrets_store is used outside it"
     for kind, rows in KINDS.items():
         for change in CHANGES:
             got = rows.get(change, rows.get("*", ""))
@@ -1618,3 +1753,43 @@ def test_f116_console_mfa_verify_outside_the_allowlist_answers_a_right_code_as_a
                    json={"mfa_token": _make_pending_mfa(admin, kind="browser"), "code": _wrong_code(secret)})
     assert right.status_code == wrong.status_code == 401
     assert right.content == wrong.content
+
+
+# ---------------------------------------------------------------- an open camera stream ends with its sign-in
+
+@pytest.mark.parametrize("who", ["user", "service_account"])
+def test_an_open_camera_stream_ends_when_the_session_or_the_account_ends(tmp_path, monkeypatch, who):
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2, raising=False)
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True, "printers": True}})
+    user = users.create_user("op_cam", "operator", password=OP_PW)
+    _toggles()
+    if who == "user":
+        token, end = _session(user), sessions.revoke_all_sessions
+    else:
+        token, account = service_accounts.create_service_account("cam-bot", "operator", expires_in_days=30,
+                                                                 created_by="cli")
+
+        def end():
+            service_accounts.revoke_service_account(account["id"])
+
+    printer = Printer("P1", "Garage P1S", "C12", "127.0.0.1", "13572468", True)
+    hub = camera.Hub(lookup={"P1": printer}.get, runtime_dir=tmp_path / "cam", idle_stop=0.2,
+                     sources={"hls": TickingSource, "mjpeg": TickingSource})
+    server, t, base = serve_app(api.create_app(sm=object(), camera_hub=hub))
+    try:
+        with httpx.stream("GET", f"{base}/api/printers/P1/camera.mjpeg", headers=_h(token), timeout=10) as r:
+            assert r.status_code == 200, r.read()
+            chunks = r.iter_bytes()
+            started = time.monotonic()
+            for _ in chunks:                      # still signed in: it goes on over several checks
+                if time.monotonic() - started > 1:
+                    break
+            assert time.monotonic() - started > 1, "the stream of a signed-in caller ended"
+            end()
+            started = time.monotonic()
+            for _ in chunks:
+                assert time.monotonic() - started < 10, "the stream went on after the sign-in ended"
+    finally:
+        hub.shutdown()
+        server.should_exit = True
+        t.join(5)

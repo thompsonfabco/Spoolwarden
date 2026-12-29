@@ -18,13 +18,17 @@ import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
+from starlette.testclient import TestClient
 
 from fakes import serving
-from spoolwarden import config, intake_history, inventory, modules
+from spoolwarden import config, intake_history, inventory, modules, pairing
+from spoolwarden.api import create_app
+from spoolwarden.bridge import registry, status as bridge_status
 from spoolwarden.profiles import lines
 from spoolwarden.spoolman import Spoolman
 from spoolwarden.web import mcp_tools
 from spoolwarden.web.intake import IntakeApp
+from test_hub_presets_ui import _drive as _page_drive
 from test_web_printers import SERIAL, FakeKit
 
 pytestmark = pytest.mark.browser_audit      # tools/testenv runs the browser audits as a group of 2 workers
@@ -262,9 +266,9 @@ def _serve_printers(tmp_path, monkeypatch, spoolman_url, kit):
 
 
 @pytest.fixture
-def served_printers(tmp_path, monkeypatch, spoolman_url):
+def served_printers(tmp_path, monkeypatch, spoolman_url, request):
     """The same state with the Printers module on, over a fake kit (no printer, no kit server)."""
-    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, PrintersKit)
+    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, getattr(request, "param", PrintersKit))      # indirect: another kit
     try:
         yield running.url + "/intake"
     finally:
@@ -573,6 +577,13 @@ const ITEMS = [{ index: 0, vendor: 'Elegoo', name: 'PLA Red', filament: 'new', f
 const PREVIEWED = () => reply({ exit_code: 0, output: 'Would add 1 spool of Elegoo PLA Red', items: ITEMS, dry: true });
 const ADDED = () => reply({ exit_code: 0, output: 'Added 1 spool of Elegoo PLA Red', spool_ids: [7], items: ITEMS.map((i) => ({ ...i, spool_ids: [7] })) });
 const spyAdd = (answer) => { const real = window.fetch.bind(window); window.fetch = (u, i) => { if (String(u).includes('/api/add')) { sent.push(JSON.parse(i.body)); return answer ? answer(sent.length) : real(u, i); } return real(u, i); }; };
+const SENT = 'spoolwarden.draft.add-sent';                                // where the page keeps the Add without an answer
+// A Hub that knows save ids; `other` may answer the n-th call instead
+const SAVES = (other) => spyAdd((n) => other(n) || (sent[n - 1].dry_run === true ? reply({ exit_code: 0, output: '', items: ITEMS, dry: true, save_replay_v1: true, save_sender: 'me' }) : ADDED()));
+// What another tab writes: the value and the event the browser sends to this page. null: it is removed
+const TELL = (key, value) => { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(value)); window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })); };
+const WHOLE = { vendor: 'Elegoo', name: 'PLA Red', material: 'PLA', count: 1, net: 1000, tare: 160, density: 1.24, sealed: true };   // a card that can be added
+const press = async (n) => { const b = $('.add__bar-btn'); await until('ready for call ' + n, () => !busy() && b.getAttribute('aria-disabled') !== 'true'); b.click(); await until('call ' + n, () => sent.length === n && !busy()); };
 const busy = () => $('.add__bar-btn').getAttribute('aria-busy') === 'true';
 const reading = async (answer) => { stub('read', answer); await give(2); button('Read labels').click(); };
 """
@@ -994,6 +1005,165 @@ READY = {
   $('.add__bar-btn').click(); await until('the add', () => text('.add__added').includes('Added 1 spool:'));
   need('the add sends the same items with dry_run false', sent.length === 2 && sent[1].dry_run === false && JSON.stringify(sent[1].items) === JSON.stringify(sent[0].items));
 """,
+    "save_lost": r"""
+  await waitPage(); SAVES((n) => n === 2 || n === 3 ? reply({ error: 'Lost reply' }, 500) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  await press(1); await press(2);
+  const first = JSON.stringify(sent[1]), id = sent[1].save_replay_v1.save_id;
+  need('a preview has no id and an Add has one, in its envelope only', sent[0].items && !sent[0].save_id && Object.keys(sent[1]).length === 1 && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id));
+  need('it says whose it is and what it adds', sent[1].save_replay_v1.save_sender === 'me' && JSON.stringify(sent[1].save_replay_v1.items) === JSON.stringify(sent[0].items));
+  need('the bar offers the same Add', $('.add__bar-btn').textContent.trim() === 'Try again' && text('.add__bar-text').startsWith('Your last Add has no answer yet.'));
+  need('its card cannot be changed', $('.add__card').inert);
+  typeIn(field('Net weight', $('.add__card')).querySelector('input'), '900');
+  await newFilament('Prusament', 'PETG Blue', 'PETG', '200');
+  await press(3); await press(4);
+  need('the same bytes every time', JSON.stringify(sent[2]) === first && JSON.stringify(sent[3]) === first);
+  await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('only its own card is gone and nothing waits', $$('.add__card').length === 1 && $('.add__card').textContent.includes('PETG Blue') && !$('.add__card').inert && !localStorage.getItem(SENT));
+  await press(5); await press(6);
+  need('the next Add has an id of its own', sent[4].dry_run && sent[5].save_replay_v1.save_id !== id);
+""",
+    "save_lost_reload": r"""
+  await waitPage(); const mark = 's62-reload';
+  if (!sessionStorage.getItem(mark)) {                         // the first pass loses the answer; the next ones load the page again
+    SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
+    await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+    need('the Add without an answer is kept', !!localStorage.getItem(SENT));
+    sessionStorage.setItem(mark, JSON.stringify(sent[1])); return;
+  }
+  SAVES(() => null);
+  if (!localStorage.getItem(SENT)) { need('a finished Add is not offered again', !text('.add__bar-text').includes('no answer')); return; }
+  need('the Add waits after a reload', $('.add__bar-btn').textContent.trim() === 'Try again');
+  button('Restore them', $('.add__draft')).click(); await until('the card', () => $('.add__card'));
+  need('a restored card of it cannot be changed', $('.add__card').inert);
+  await press(1);
+  need('exactly the request of before the reload', JSON.stringify(sent[0]) === sessionStorage.getItem(mark));
+  await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('its card and its draft are gone', !$('.add__card') && !localStorage.getItem('spoolwarden.draft.add') && !localStorage.getItem(SENT));
+""",
+    "save_lost_unrestored": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's62-unrestored';
+  if (!sessionStorage.getItem(mark)) {
+    sessionStorage.setItem(mark, '1'); SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
+    await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+    need('the Add without an answer is kept', !!localStorage.getItem(SENT)); return;
+  }
+  if (!localStorage.getItem(SENT)) return;
+  SAVES(() => null); await press(1); await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('the draft that was not restored does not offer the saved spools again', !localStorage.getItem(KEY) && !button('Restore them'));
+""",
+    "save_answers": r"""
+  await waitPage(); let state = 'none';
+  SAVES((n) => n === 2 || n === 4 ? reply({ error: 'Refused', save_state: state }, state === 'open' ? 503 : 409) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160');
+  const waits = () => !!localStorage.getItem(SENT);
+  await press(1); await press(2);
+  await until('the refusal is shown', () => text('.add').includes('Nothing was added.'));     // a result's words come a moment after the button is free
+  need('nothing was saved: the id is free and the card can be changed', !waits() && !$('.add__card').inert && text('.add').includes('Nothing was added.') && $('.add__bar-btn').textContent.trim() === 'Preview');
+  state = 'over'; await press(3); await press(4);
+  need('a save that is over is not sent again', !waits() && !text('.add').includes('Nothing was added.') && $('.add__bar-btn').textContent.trim() === 'Preview');
+  need('each has an id of its own', sent[1].save_replay_v1.save_id !== sent[3].save_replay_v1.save_id);
+""",
+    "save_open": r"""
+  await waitPage(); SAVES((n) => n >= 2 ? reply({ error: 'The inventory has not answered.', save_state: 'open' }, 503) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2); await press(3);
+  need('the same save', JSON.stringify(sent[1]) === JSON.stringify(sent[2]) && !!localStorage.getItem(SENT));
+  button('Discard').click(); await until('the sheet', () => $('dialog[open]'));
+  need('it warns', text('dialog[open] .dialog__text').startsWith('These spools may be in the list already.'));
+  button('Discard', $('dialog[open]')).click(); await until('it is gone', () => !localStorage.getItem(SENT));
+  need('the card is free again', !$('.add__card').inert && $('.add__bar-btn').textContent.trim() === 'Preview');
+""",
+    "save_older_hub": r"""
+  await waitPage(); spyAdd((n) => n % 2 ? PREVIEWED() : reply({ error: 'Lost reply' }, 500));
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+  need('a Hub without ids gets the Add it knows', sent[1].items && sent[1].dry_run === false && !('save_replay_v1' in sent[1]) && !localStorage.getItem(SENT));
+  need('and the bar asks for a preview as before', $('.add__bar-btn').textContent.trim() === 'Preview');
+""",
+    "save_older_hub_later": r"""
+  await waitPage(); SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : n === 3 ? reply({ error: 'Nothing to add.' }, 400) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2); await press(3);
+  need('a refusal that does not name the save does not free it', !!localStorage.getItem(SENT) && JSON.stringify(sent[2]) === JSON.stringify(sent[1]) && $('.add__card').inert);
+  localStorage.removeItem(SENT);                               // the next pass of the run starts without it
+""",
+    "save_other_tab": r"""
+  await waitPage(); SAVES(() => null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1);
+  const theirs = { v: 1, id: 'theirs', count: 2, body: { save_replay_v1: { items: [], save_id: 'theirs' } } };
+  localStorage.setItem(SENT, JSON.stringify(theirs));
+  await press(2);
+  need('the Add of another tab goes first, as it was', JSON.stringify(sent[1]) === JSON.stringify(theirs.body));
+  await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('this tab keeps its card', $$('.add__card').length === 1 && !localStorage.getItem(SENT));
+""",
+    "save_closed_tab": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add'; SAVES(() => null);
+  const sender = { save_replay_v1: { items: [], save_id: 'theirs' } }, card = (name, more) => ({ ...WHOLE, name, ...more });
+  TELL(KEY, { v: 1, tab: 'closed', started: Date.now(), changed: Date.now(), items: [card('Sent', { _save: 'theirs' }), card('Not sent')], note: '' });
+  TELL(KEY + '-new', { v: 1, tab: 'closed', started: Date.now(), changed: Date.now(), items: [card('Sent', { _save: 'theirs' })], note: '' });
+  TELL(SENT, { v: 1, id: 'theirs', count: 1, body: sender });
+  await press(1); await until('the result', () => text('.add__added').includes('Added 1 spool:'));
+  need('the Add of the closed tab was sent as it was', JSON.stringify(sent[0]) === JSON.stringify(sender) && !localStorage.getItem(SENT));
+  need('its saved spool is in no draft, the other one is', JSON.parse(localStorage.getItem(KEY)).items.map((i) => i.name).join() === 'Not sent' && !localStorage.getItem(KEY + '-new'));
+  localStorage.removeItem(KEY);                                // the next pass of the run starts without it
+""",
+    "save_offered_elsewhere": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's63-offered';
+  const draft = (...items) => ({ v: 1, tab: 'other', started: Date.now(), changed: Date.now(), items, note: '' });
+  if (!sessionStorage.getItem(mark)) {                         // another tab's Add waits; the next passes load the page meanwhile
+    sessionStorage.setItem(mark, '1');
+    localStorage.setItem(KEY, JSON.stringify(draft({ ...WHOLE, _save: 'theirs' })));
+    localStorage.setItem(SENT, JSON.stringify({ v: 1, id: 'theirs', count: 1, body: { save_replay_v1: { items: [], save_id: 'theirs' } } })); return;
+  }
+  if (sessionStorage.getItem(mark) === '2') { need('a finished Add is not offered', !button('Restore them')); return; }
+  sessionStorage.setItem(mark, '2');
+  need('it is offered while it waits', button('Restore them') && $('.add__bar-btn').textContent.trim() === 'Try again');
+  TELL(KEY, draft({ ...WHOLE, name: 'Not sent' })); TELL(SENT, null);
+  need('what the other tab has left is offered', text('.add__draft').includes('1 spool') && $('.add__bar-btn').textContent.trim() === 'Preview');
+  button('Restore them').click(); await until('the card', () => $('.add__card'));
+  need('only the spool that was not saved comes back', $$('.add__card').length === 1 && field('Name', $('.add__card')).querySelector('input').value === 'Not sent');
+  localStorage.removeItem(KEY);
+""",
+    "save_offered_then_done": r"""
+  await waitPage(); const KEY = 'spoolwarden.draft.add', mark = 's63-done';
+  if (!sessionStorage.getItem(mark)) {
+    sessionStorage.setItem(mark, '1');
+    localStorage.setItem(KEY, JSON.stringify({ v: 1, tab: 'other', started: Date.now(), changed: Date.now(), items: [{ ...WHOLE, _save: 'theirs' }], note: '' }));
+    localStorage.setItem(SENT, JSON.stringify({ v: 1, id: 'theirs', count: 1, body: { save_replay_v1: { items: [], save_id: 'theirs' } } })); return;
+  }
+  if (!localStorage.getItem(KEY)) return;
+  TELL(KEY, null); TELL(SENT, null);                           // the other tab got its answer
+  need('the finished Add is not offered again', !button('Restore them') && !text('.add__bar-text').includes('no answer'));
+""",
+    "save_no_storage": r"""
+  await waitPage(); Storage.prototype.setItem = function () { throw new DOMException('full', 'QuotaExceededError'); };
+  SAVES((n) => n === 2 ? reply({ error: 'Lost reply' }, 500) : null);
+  await newFilament('Elegoo', 'PLA Red', 'PLA', '160'); await press(1); await press(2);
+  need('the page says that it cannot keep anything', text('.add__notes').includes('Finish before leaving the page.'));
+  await press(3);
+  need('within the page the same Add is sent again', JSON.stringify(sent[2]) === JSON.stringify(sent[1]));
+""",
+    "save_tag": r"""
+  await waitPage(); const READ = { items: [{ vendor: 'Elegoo', name: 'PLA Red', material: 'PLA', count: 1, net: 1000, tare: 160, sealed: true }], read_id: 'r1', tag: { nfc_id: '04:A2:2B:33:44:55:66' } };
+  stub('read', () => reply(READ)); await give(1); button('Read labels').click(); await until('the card', () => $('.add__card'));
+  SAVES((n) => n === 2 ? reply({ error: 'Another tag is on the reader now.', code: 'tap_changed', save_state: 'none' }, 409)
+    : n === 4 ? reply({ exit_code: 0, output: '', spool_ids: [7], items: ITEMS, tag_text: 'Spool 7 is saved, but its tag is not linked.', finishing: true }) : null);
+  await press(1); await press(2);
+  need('the tag was sent', sent[1].save_replay_v1.link_tag === READ.tag.nfc_id);
+  button('Add without the tag').click(); await until('the preview', () => sent.length === 3 && !busy());
+  need('without the tag it is previewed first', sent[2].dry_run === true && sent[2].link_tag === null);
+  await press(4);
+  need('and is a save of its own', sent[3].save_replay_v1.link_tag === null && sent[3].save_replay_v1.save_id !== sent[1].save_replay_v1.save_id);
+  await until('the notes', () => text('.add__added').includes('its tag is not linked') && text('.add__added').includes('The Hub is still writing the history.'));
+""",
+    "save_tag_preview": r"""
+  await waitPage(); const READ = { items: [{ vendor: 'Elegoo', name: 'PLA Red', material: 'PLA', count: 1, net: 1000, tare: 160, sealed: true }], read_id: 'r1', tag: { nfc_id: '04:A2:2B:33:44:55:66' } };
+  stub('read', () => reply(READ)); await give(1); button('Read labels').click(); await until('the card', () => $('.add__card'));
+  SAVES((n) => n === 1 ? reply({ exit_code: 0, output: '', items: ITEMS, dry: true, save_replay_v1: true, save_sender: 'me', tag_text: 'This tag is on spool 3.' }) : null);
+  await press(1);
+  need('the preview is shown and says what the tag would do', text('.add').includes('This tag is on spool 3.') && !text('.add').includes('could not'));
+  button('Add without the tag').click(); await until('the preview without it', () => sent.length === 2 && !busy());
+  need('it is previewed again without the tag', sent[1].dry_run === true && sent[1].link_tag === null && !text('.add').includes('This tag is on spool 3.'));
+""",
     "edit_during_add": r"""
   await waitPage(); const g = gate(); let n = 0;
   stub('add', async () => { n++; if (n === 2) await g.wait; return n === 1 ? PREVIEWED() : ADDED(); });
@@ -1284,7 +1454,8 @@ def _states(url: str, name: str, *extra: str) -> dict:
     return out
 
 
-MULTI_PASS = ("draft", "draft_restored", "draft_discard", "draft_waiting", "draft_corrupt", "draft_partial", "restore_during_add", "draft_text_in_progress", "draft_number_text", "draft_no_counts")
+MULTI_PASS = ("draft", "draft_restored", "draft_discard", "draft_waiting", "draft_corrupt", "draft_partial", "restore_during_add", "draft_text_in_progress", "draft_number_text", "draft_no_counts",
+              "save_lost_reload", "save_lost_unrestored", "save_offered_elsewhere", "save_offered_then_done")  # the states that load the page more than once
 
 
 @pytest.mark.parametrize("name", [n for n in READY if n not in MULTI_PASS])
@@ -1556,6 +1727,33 @@ SP_INVENTORY = {   # the audit states for the inventory screens of the web app (
   await until('the empty line', () => $('.inventory__api-clients [data-empty="api-clients"]'));
   need('an empty list says so and that the console changes it', $('.inventory__api-clients [data-empty]').textContent === 'No other tools are listed. The list is changed in the Hub console.' && !$('.inventory__api-clients li'));
   need('the hand-off is still there', !!$('.inventory__api-clients [data-action="handoff-api_clients"]'));
+""",
+    "inventory_security": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const row = (id, kind, state, value) => ({ id, group: 'reach', kind, label: 'settings_security_' + id + '_label', explain: 'settings_security_' + id + '_explain', state, value });
+  stub(/^security$/, () => reply({ console_path: '#settings/security', rows: [
+    row('push', 'bool', 'ok', true), row('public_changes', 'bool', 'ok', false), row('lan', 'list', 'ok', { count: 2 }),
+    row('passphrase', 'action', 'ok', { set: false }), row('update_schedule', 'choice', 'ok', 'weekly'),
+    row('hosts', 'list', 'unknown'), row('trusted', 'bool', 'governed'),
+    row('mdns', 'dial', 'ok', 1), row('private_only', 'bool', 'later', true)] }));
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-security.js', src).href);
+  $('main').append(mod.securityGroup());
+  await until('the Security rows', () => $('.security [data-setting]'));
+  const got = Object.fromEntries($$('.security [data-setting]').map((r) => [r.dataset.setting, r.firstChild.textContent.split(' · ')[1]]));
+  need('each row says its state, an unknown kind or state is left out', JSON.stringify(got) === JSON.stringify({ push: 'On', public_changes: 'Off', lan: '2', passphrase: 'Not set', update_schedule: 'Every week', hosts: 'Not known', trusted: 'Set by Enterprise policy' }));
+  need('nothing can be switched or typed', !$('.security input, .security select, .security button, .security [role="switch"]'));
+""",
+    "inventory_security_absent": INV_STATE.replace("__EMPTY__", "false") + r"""
+  await waitPage();
+  const src = [...document.querySelectorAll('script[type=module]')].map((x) => x.src).find((u) => /app\.js/.test(u));
+  const mod = await import(new URL('app-security.js', src).href);
+  for (const status of [404, 403]) {
+    stub(/^security$/, () => reply({ error: status === 403 ? 'home_only' : 'not_found' }, status));
+    const group = mod.securityGroup();
+    $('main').append(group);
+    await until('no group on ' + status, () => group.hidden);
+  }
 """,
 }
 SP_READY = {   # the Spools page states that run once the page has drawn (each is a script and the audit pass it gets)
@@ -2299,8 +2497,44 @@ def test_a_phone_from_0_5_moves_its_alerts_to_the_registration_of_the_app_path(s
     base = out["base"]
     assert out["own"]                                           # the lookup for alerts picks the registration whose scope is the path
     assert out["subscribed"] == ["printers/push/key ", "subscribe 3", 'printers/push/subscribe {"subscription":{"endpoint":"new"}}',
-                                 'printers/push/unsubscribe {"endpoint":"old"}', "unsub old", f"unregister {base}/"]
+                                 'printers/push/unsubscribe {"subscription":{"endpoint":"old"}}', "unsub old", f"unregister {base}/"]
     assert out["quiet"] == [f"unregister {base}/"] and out["none"] == []     # no alerts on: only the stale one goes
+
+
+# the page script: the first subscription the browser makes is refused
+TAKEN = r"""
+const log = [], base = BASE;
+let held = null, made = 0;
+const fakeSub = (ep) => ({ endpoint: ep, unsubscribe: async () => { log.push("unsub " + ep); held = null; }, toJSON: () => ({ endpoint: ep }) });
+const reg = { scope: location.origin + base, active: {}, pushManager: { getSubscription: async () => held, subscribe: async () => (held = fakeSub("s" + ++made)) } };
+const real = window.fetch;
+window.fetch = async (u, o) => {
+  if (!String(u).includes("/api/printers/push/")) return real(u, o);
+  const path = String(u).split("/push/")[1], body = (o && o.body) || "";
+  if (path !== "preferences") log.push((path + " " + body).trim());
+  const no = path === "subscribe" && body.includes('"s1"');
+  return new Response(JSON.stringify(no ? { error: "Subscription is unavailable." } : { key: "AQID", ok: true, schedule: {}, conditions: [] }),
+    { status: no ? 400 : 200, headers: { "Content-Type": "application/json" } });
+};
+Notification.requestPermission = async () => "granted";
+Object.defineProperty(Notification, "permission", { get: () => "granted" });
+navigator.serviceWorker.register = async () => reg;
+navigator.serviceWorker.getRegistrations = async () => [reg];
+Object.defineProperty(navigator.serviceWorker, "ready", { get: () => Promise.resolve(reg) });
+const panel = (await import(base + "/printers.js")).alertsPanel();
+document.body.append(panel);
+panel.querySelector("input[type=checkbox], [role=switch]").click();
+for (let i = 0; i < 100 && log.filter((x) => x.startsWith("subscribe")).length < 2; i++) await new Promise((r) => setTimeout(r, 50));
+await new Promise((r) => setTimeout(r, 300));
+return { log };
+"""
+
+
+@pytest.mark.parametrize("served_web", ["waiting"], indirect=True)
+def test_a_refused_subscription_is_dropped_and_made_once_more(served_web, tmp_path):
+    out = _drive(served_web.url, tmp_path, TAKEN, 1280, "light")
+    assert [x.split(' {')[0] for x in out["log"]] == ["key", "subscribe", "unsub s1", "subscribe"]
+    assert '"s2"' in out["log"][-1]
 
 
 @pytest.mark.parametrize("width", [375, 768])
@@ -2600,6 +2834,27 @@ def served_months(tmp_path, monkeypatch, spoolman_url):
         running.stop()
 
 
+class UncertainKit(PrintersKit):
+    """PrintersKit with an older deduction nobody can judge."""
+
+    def get(self, path):
+        got = super().get(path)
+        if path.startswith(f"/api/printers/{SERIAL}/usage"):
+            got["entries"].append({"id": "u9", "at": "2026-10-01T10:00:00", "job": "Lid", "slot": "A2", "grams": 9.6, "spool_id": 7, "undone": False,
+                                   "spool": {"id": 7, "vendor": "Polymaker", "name": "PolyTerra PLA"},
+                                   "error": "deduction_uncertain", "attempt": 1})
+        return got
+
+
+@pytest.fixture
+def served_uncertain(tmp_path, monkeypatch, spoolman_url):
+    running = _serve_printers(tmp_path, monkeypatch, spoolman_url, UncertainKit)
+    try:
+        yield running.url + "/intake"
+    finally:
+        running.stop()
+
+
 USED_OPEN = """
 const log = [];
 document.addEventListener("click", (e) => { const a = e.target.closest && e.target.closest("a[download]"); if (a) { log.push(a.getAttribute("href")); e.preventDefault(); } }, true);
@@ -2665,6 +2920,28 @@ if (out.svg) {
 }
 return out;
 """
+# Answers "Not taken off" on the uncertain row and reads the list after it.
+USED_SETTLE = """
+const out = { first: text($(".pused__row")), buttons: all(".pused__settle .btn").map(text),
+  sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth };
+const realFetch = window.fetch.bind(window), sent = [];
+const json = (data) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+window.fetch = async (url, init) => {                  // the test server's address may not write: the answer is given here
+  if (String(url).endsWith("/settle")) { sent.push([String(url).split("/api/")[1], JSON.parse(init.body)]); return json({ entry: { id: "u9" } }); }
+  const r = await realFetch(url, init);
+  if (!sent.length || !String(url).includes("/usage?days=")) return r;
+  const d = await r.json();
+  for (const e of d.entries) if (e.id === "u9") { e.error = undefined; e.attempt = undefined; }
+  return json(d);
+};
+$('[data-action="settle-not-taken"]').click();
+const dialog = await waitFor(() => $("dialog[open]"), "the question");
+out.body = text(dialog.querySelector(".dialog__text"));
+dialog.querySelector('[data-action="confirm"]').click();
+await waitFor(() => !$(".pused__settle") && $(".pused__row .result__text"), "the settled list with its line");
+out.sent = sent; out.row = text(all(".pused__row").at(-1));
+return out;
+"""
 USED_AUDIT = "const found = " + (ROOT / "tests" / "page_audit.js").read_text(encoding="utf-8").rstrip().rstrip(";") + ";"
 USED_AUDITED = """
 toggle().click();
@@ -2702,6 +2979,16 @@ def test_by_month_on_a_printer_is_drawn_as_bars_from_tablet_width_and_as_a_table
     assert out["button"]["height"] == out["button"]["like"] >= 40, json.dumps(out)          # as tall as the By month button beside it
     assert out["hiddenAfter"] == {"text": "Show as table", "expanded": "false", "table": True}, json.dumps(out)
     assert out["reopened"] == {"text": "Hide the table", "expanded": "true", "table": True}, json.dumps(out)
+
+
+@pytest.mark.parametrize("width", [375, 820])
+def test_an_uncertain_deduction_comes_first_and_is_settled_by_the_owners_answer(served_uncertain, tmp_path, width):
+    out = _used(served_uncertain, tmp_path, USED_SETTLE, width)
+    assert "Lid" in out["first"] and "not known whether this was taken off the spool" in out["first"], json.dumps(out)
+    assert out["buttons"] == ["Taken off", "Not taken off"] and not out["sideways"], json.dumps(out)
+    assert out["body"].startswith("Are the 9.6 g still on spool 7? (Lid, A2, "), json.dumps(out)
+    assert out["sent"] == [[f"printers/{SERIAL}/usage/u9/settle", {"taken_off": False, "attempt": 1}]], json.dumps(out)
+    assert "Lid" in out["row"] and "9.6 g taken off spool 7." in out["row"], json.dumps(out)
 
 
 @pytest.mark.parametrize("width", [375, 820])
@@ -2803,3 +3090,55 @@ def test_web_app_return_printer_notified_false_and_history_thumbnails_use_thumb_
     out = _drive(served_months, tmp_path, script, 375, "light", None, FREEZE_JS, block_install=True, timeout=150)
     assert "The printer could not be told to clear its slot." in out["text"], json.dumps(out)
     assert out["thumbSrc"].endswith("/photos/1?thumb=1"), json.dumps(out)
+
+
+# ---- a printer's page over the answer a real Hub gives (temps are an object of nozzles, bed and chamber, not a list) ----
+class HubAnswerKit(PrintersKit):
+    """PrintersKit whose one printer is answered by the Hub API itself, from a real H2D report."""
+
+    def __init__(self):
+        super().__init__()
+        registry.upsert(registry.Printer(SERIAL, "H2D", "O1D", "10.0.0.1", "12345678", True))
+        report = json.loads((ROOT / "server" / "tests" / "data" / "h2d_pushall.json").read_text(encoding="utf-8"))["print"]
+        held = bridge_status.summarize(report, [], printer_name="H2D", model="O1D")
+        manager = SimpleNamespace(state=lambda serial: "connected", status=lambda serial: held)
+        pairing.make_cert("fkhost", [], config.paths().etc)
+        client = TestClient(create_app(object(), printers=manager))
+        answer = client.get(f"/api/printers/{SERIAL}", headers={"Authorization": "Bearer " + pairing.redeem_code(pairing.issue().code)})
+        assert answer.status_code == 200, answer.text
+        self.hub_answer = answer.json()      # what GET /api/printers/{serial} really says
+
+    def get(self, path):
+        if path == f"/api/printers/{SERIAL}":
+            return self.hub_answer
+        return super().get(path)
+
+
+# waits for the slot rows of a printer's page, then says how many there are and what the temperature line reads
+PRINTER_PAGE = r"""const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+for (let i = 0; i < 150 && !document.querySelector(".pslot"); i++) await sleep(100);
+const temps = document.querySelector(".printer__temps");
+return { slots: document.querySelectorAll(".pslot").length, temps: temps ? temps.textContent : null };
+"""
+
+
+@pytest.mark.parametrize("served_printers", [HubAnswerKit], indirect=True)
+def test_a_printers_page_shows_temperatures_and_slots_from_a_real_hub_answer(served_printers, tmp_path):
+    page = _page_drive(f"{served_printers}#printers/{SERIAL}", tmp_path, PRINTER_PAGE, 1280)
+    assert page["slots"] > 0
+    assert page["temps"].count("Nozzle") == 2 and "Bed" in page["temps"] and "undefined" not in page["temps"]
+
+
+class SensorEmptyKit(PrintersKit):
+    """PrintersKit with a spool set on A1 whose filament sensor reads empty."""
+
+    def __init__(self):
+        super().__init__()
+        self.status["ams"][0]["slots"][0].update(present=None, sensor_empty=True)
+
+
+@pytest.mark.parametrize("served_printers", [SensorEmptyKit], indirect=True)
+def test_a_slot_whose_sensor_reads_empty_still_shows_its_spool(served_printers, tmp_path):
+    script = PRINTER_PAGE.replace("return {", 'return { first: document.querySelector(".pslot").innerText, ')
+    first = _page_drive(f"{served_printers}#printers/{SERIAL}", tmp_path, script, 1280)["first"]
+    assert "PolyTerra PLA Charcoal Black" in first and "612" in first and "Sensor reads empty" in first

@@ -73,7 +73,7 @@ KEEP | server/spoolwarden/api/middleware.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | 
 KEEP | server/spoolwarden/plugins/print_management/gateway/media_relay.py | \bfk(?:a|s|cam)_|"fk_" | 0 | K4 | issued token prefixes
 KEEP | server/spoolwarden/station_requests.py | filament-kit station pairing | 2 | K5 | pairing domain strings, hashed on both ends
 KEEP | server/spoolwarden/backup_crypt.py | FKENC1 | 0 | K6 | encrypted backup magic
-KEEP | server/spoolwarden/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 6 | K6 | old backup names and roots restore forever
+KEEP | server/spoolwarden/backup/archive.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 7 | K6 | old backup names and roots restore forever
 KEEP | server/spoolwarden/backup/policy.py | filament-kit-backup|(?:etc|var/lib)/filament-kit | 18 | K6 | old backup names and roots restore forever
 KEEP | server/spoolwarden/backup/verifier.py | filament-kit-backup|etc/filament-kit | 4 | K6 | old backup names and roots restore forever
 KEEP | reader/lib/reader_core/src/ota_digest.h | fk-reader-ota | 2 | K7 | installed readers: OTA signing domain
@@ -102,7 +102,7 @@ KEEP | server/spoolwarden/local_intake_install.py | filament-kit-vision | 5 | K1
 KEEP | services/vision/install/spoolwarden-vision.sh | ^LEGACY_SERVICE_NAME="filament-kit-vision"$ | 1 | K15 | locate previous reader service and state
 KEEP | services/vision/src/spoolwarden_vision/service/cli.py | ^_LEGACY_JSON_FORMAT = "filament-kit"$ | 1 | K20 | keep the accepted reader command option
 KEEP | services/vision/src/spoolwarden_vision/xml_io.py | ^    to_filament_kit_(?:item|dict) = to_intake_(?:item|response) | 2 | K15 | keep reader serialization aliases
-KEEP | install/uninstall.sh | filament-kit-vision|written by filament-kit mcp-route | 5 | K15 | uninstall handles both name sets
+KEEP | install/uninstall.sh | filament-kit-vision|written by filament-kit mcp-route | 6 | K15 | uninstall handles both name sets
 KEEP | install/remote/mcp-route | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
 KEEP | server/spoolwarden/remote.py | written by filament-kit mcp-route | 1 | K15 | nginx marker recognition
 KEEP | android/app/src/main/java/com/thompsonfabco/spoolwarden/update/GitHubUpdateSource.kt | filament-kit\.apk | 2 | K16 | old release asset fallback
@@ -112,7 +112,7 @@ KEEP | release-notes/v0.[4-7].* | . | 139 | K18 | release notes of past versions
 KEEP | server/tests/test_readme.py | thompsonfabco/filament-kit | 3 | K19 | no new repository under the old name
 KEEP | install/spoolwarden-cli.sh | venv/bin/filament-kit | 1 | K20 | console script every updater runs after an install
 KEEP | tools/make_release.sh | ^OLD_DIST=filament-kit  | 1 | K20 | console script name the stub dist declares (--script "$OLD_DIST=...")
-KEEP | install/systemd/filament-kit* | filament-kit | 74 | H1 | Hub host layout names stay in Part 1
+KEEP | install/systemd/filament-kit* | filament-kit | 75 | H1 | Hub host layout names stay in Part 1
 KEEP | install/avahi/filament-kit.service | filament-kit | 0 | H1 | Hub host layout names stay in Part 1
 KEEP | install/filament-kit-wrapper.sh | filament-kit | 2 | H1 | Hub host layout names stay in Part 1
 
@@ -131,6 +131,7 @@ KEEP | server/spoolwarden/moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 7
 KEEP | server/tests/test_moonraker_takeover.py | (?i)spoolman|7912|/api/v1/ | 50 | S2 | 7912 listener tests: Moonraker's own section name and the 0.7.7 parser source
 KEEP | server/spoolwarden/spoolman.py | (?i)spoolman|7912|/api/v1/ | 15 | S3 | internal 7913 protocol client re-export, through 0.8.x
 KEEP | server/tests/fakes/spoolman_fake.py | (?i)spoolman|7912|/api/v1/ | 14 | S3 | test fake of the Spoolman protocol the Hub serves and reads
+KEEP | server/spoolwarden/inventory/look_replay.py | /api/v1/ | 7 | S3 | replays the internal inventory protocol to compare both stores
 KEEP | server/spoolwarden/inventory_migration.py | (?i)spoolman|7912|/api/v1/ | 123 | S4 | importer, retire 0.9.0
 KEEP | tools/capture-inventory.py | (?i)spoolman|7912|/api/v1/ | 7 | S4 | importer capture tool, retire 0.9.0
 KEEP | server/spoolwarden/backup/restore_flow.py | (?i)spoolman|7912|/api/v1/ | 27 | S4 | Spoolman archives are imported, retire 0.9.0
@@ -146,6 +147,9 @@ BRIDGE | server/spoolwarden/update_migration.py | (?i)spoolman|7912|/api/v1/ | 2
 BRIDGE | server/spoolwarden/cli/cmd_update_migrate.py | (?i)spoolman|7912|/api/v1/ | 2 | S10 | 0.9.0
 BRIDGE | tests/test_update_migration.py | (?i)spoolman|7912|/api/v1/ | 131 | S10 | 0.9.0
 KEEP | release-notes/* | (?i)spoolman|7912|/api/v1/ | 29 | S6 | release notes are history
+KEEP | docs/claims.json | install/systemd/filament-kit\.service | 1 | H1 | the service file's name in the 0.8.2 tag, which a proof reads
+KEEP | docs/claims.json | /spoolman/|guides/spoolman- | 3 | S6 | addresses of website pages that state a claim
+KEEP | docs/claims.json | (going-back-to|update-from)-spoolman.md|Spoolman API|Spoolman-compatible API|7912 | 6 | S6 | the compatible-API row, and two guides listed as making no claim
 KEEP | docs/compatible-inventory-api.md | (?i)spoolman|7912|/api/v1/ | 8 | S6 | the page that names the Spoolman API the Hub serves
 KEEP | server/spoolwarden/setup_static/setup_inventory_screens.js | (?i)spoolman|7912|/api/v1/ | 6 | S4 | importer screens: Import from Spoolman, Remove old Spoolman data, port 7912
 KEEP | server/spoolwarden/setup_console/inventory_state.py | (?i)spoolman|7912|/api/v1/ | 4 | S4 | importer screens: the managed Spoolman's data folder, Import from Spoolman
@@ -154,6 +158,50 @@ KEEP | server/spoolwarden/cli/cmd_inventory.py | (?i)spoolman|7912|/api/v1/ | 8 
 KEEP | tools/e2e/fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 16 | S9 | pinned fixture Spoolman v0.27.0, import source for e2e only, removed after each run
 KEEP | tools/e2e/scenarios_import.py | (?i)spoolman|7912|/api/v1/ | 15 | S9 | e2e scenarios V5, V7, V8: imports from the fixture Spoolman
 KEEP | tools/e2e/test_fixture_spoolman.py | (?i)spoolman|7912|/api/v1/ | 13 | S9 | tests of the fixture Spoolman and of the import scenarios' refusal rule
+# The at02 names below were put together while the program ran (step 11a); they are written in full so the check sees them.
+KEEP | server/tests/at02/conftest.py | "FK_[A-Z_]+" | 8 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | server/tests/at02/endpoint_cases.py | "FK_[A-Z_]+" | 5 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | server/tests/at02/outage_cases.py | "FK_[A-Z_]+" | 3 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | server/tests/at02/pg_fixture.py | "FK_[A-Z_]+" | 1 | K9 | older environment names the product and fixtures still read, set beside or instead of the current ones
+KEEP | tools/at02/lifecycle_guest.py | (?:"|/etc/|/opt/|/run/)filament-kit | 8 | H1 | the guest script reads the installed layout; Hub host layout names stay in Part 1
+KEEP | server/tests/at02/compat_cases.py | ^[ \t]*response = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
+KEEP | server/tests/at02/mode_cases.py | ^[ \t]*r = client\.get\("/api/v1/spool/1"\)\r?$ | 1 | S3 | Spoolman-compatible wire path for inventory spool lookup
+KEEP | server/tests/at02/mode_cases.py | ^[ \t]*demo\.start\(spoolman=SimpleNamespace\(get=lambda path: \[\]\), registry_load=lambda: \{\}\)\r?$ | 1 | S3 | Required keyword-only argument to the demo API
+KEEP | server/tests/test_datastore_deferred.py | ^[ \t]*assert "/private/store" not in caplog\.text and "Spoolman could not follow" not in caplog\.text\r?$ | 1 | S3 | Exact historical diagnostic whose absence is asserted
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*@pytest\.mark\.parametrize\("name", \["inventory-spools", "spoolman-spools", "spoolman-filaments"\]\)\r?$ | 1 | S3 | Published export key or download URL
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*rc = cli\.main\(\["--json", "export", "spoolman-spools"\], sm_factory=lambda: sm\)\r?$ | 1 | S3 | Published export key or download URL
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*monkeypatch\.setattr\(history_tab, "_spoolman", lambda page: sm\)\r?$ | 1 | S3 | Existing setup console client factory monkeypatch
+KEEP | server/tests/test_datastore_deferred_retries.py | ^[ \t]*response = client\(app\)\.get\("/setup/api/export/spoolman-spools\.csv", headers=\{"X-Setup-Code": CODE\}\)\r?$ | 1 | S3 | Published export key or download URL
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*from test_inventory_migration import spoolman_zip  # noqa: F401  \(a whole-Hub backup with a real Spoolman database\)\r?$ | 1 | S4 | Existing backup fixture registration and lookup
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*e\.mp\.setattr\(inventory_backends, "names_spoolman", lambda raw: False\)\r?$ | 1 | S4 | Existing inventory selection predicate monkeypatch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*_stop\(e\.mp, restore_flow\.bio, "put_spoolman_db"\)\r?$ | 2 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*_stop\(e\.mp, restore_flow\.bio, "plain_put_spoolman_db"\)\r?$ | 2 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*return \(prep, lambda e, _: restore_flow\._put_spoolman_db\(None, e\.target, SimpleNamespace\(mode=0o600\), native=True\),\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*_stop\(e\.mp, archive, "_spoolman_pin"\)\r?$ | 1 | S4 | Existing source pinning hook monkeypatch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*return \(prep, lambda e, _: archive\._spoolman_copy\(None, e\.tmp\), \["I01"\], lambda e, _: True\)\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*"backup\.restore_flow\._put_spoolman_db": _c_restore_inventory_db,\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*"backup\.archive\._spoolman_copy": _c_copy_inventory,\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*env\.mp\.setattr\(restore_flow\.bio, "put_spoolman_db", lambda \*a, \*\*k: None\)\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*env\.mp\.setattr\(restore_flow\.bio, "plain_put_spoolman_db", lambda \*a, \*\*k: None\)\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*restore_flow\._put_spoolman_db\(None, env\.tmp / "spoolman\.db", SimpleNamespace\(mode=0o600\), native=False\)\r?$ | 1 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*real = restore_flow\._put_spoolman_db\r?$ | 2 | S4 | Existing restore writer, writer ID or exact I/O function patch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*env\.mp\.setattr\(inventory_backends, "names_spoolman", lambda raw: False\)\r?$ | 1 | S4 | Existing inventory selection predicate monkeypatch
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*return request\.getfixturevalue\("spoolman_zip"\)\r?$ | 1 | S4 | Existing backup fixture registration and lookup
+KEEP | server/tests/test_datastore_guard_g3.py | ^[ \t]*@pytest\.mark\.parametrize\("copy", \[archive\._spoolman_copy, archive\._meta_copy\]\)\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_guard_s0.py | ^[ \t]*return InventoryError\("spoolman GET /spool -> 503", status=503, body=body\)\r?$ | 1 | S3 | Exact simulated upstream HTTP error
+KEEP | server/tests/test_datastore_guard_s0.py | ^[ \t]*assert status == 502 and body\["error"\] == "spoolman_error"\r?$ | 1 | S3 | Exact upstream API error asserted independently of production
+KEEP | server/tests/test_datastore_guard_s0.py | ^[ \t]*raise AddFailed\(f"spoolman failed part-way: \{c\}", AddResult\(spool_ids=\[7, 8\]\)\) from c\r?$ | 1 | S3 | Exact partial write failure detail
+KEEP | server/tests/test_datastore_refusal_from.py | ^[ \t]*assert body\["error"\] == "spoolman_error"\r?$ | 1 | S3 | Exact upstream API error asserted independently of production
+KEEP | server/tests/test_datastore_residual_rename.py | ^[ \t]*monkeypatch\.setattr\("spoolwarden\.setup_console\.storage_tab\.Spoolman", lambda url: sm\)\r?$ | 1 | S3 | Existing setup console client factory monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*_seal\(mig\.backup\.spoolman_db\(\)\)\r?$ | 3 | S4 | Existing source database path helper or its monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(mig, "_spoolman_pin", _forbidden\)\r?$ | 3 | S4 | Existing source pinning hook monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(config, "load", lambda: \{"inventory_backend": "spoolman", "spoolman_url": mig\.SOURCE_URL\}\)\r?$ | 1 | S4 | Existing source URL field in a compatibility settings object
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(archive, "spoolman_db", lambda: tmp_path / "source\.db"\)\r?$ | 1 | S4 | Existing source database path helper or its monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*monkeypatch\.setattr\(archive, "_spoolman_pin", _forbidden\)\r?$ | 1 | S4 | Existing source pinning hook monkeypatch
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*path, copy = \{OLD\["inventory_backend"\]: \(archive\.spoolman_db\(\), archive\._spoolman_copy\),\r?$ | 1 | S4 | Existing archive copy entry point or writer ID
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*target = scratch / \("flat\.db" if flatten else "spoolman\.db"\)\r?$ | 1 | S4 | Exact incoming backup filename
+KEEP | server/tests/test_datastore_restore_sources.py | ^[ \t]*copy = scratch / "spoolman\.db"\r?$ | 1 | S4 | Exact incoming backup filename
+KEEP | server/tests/test_hub_datastore_residual_setup.py | ^[ \t]*out\.outage = !!\$\('#set-storage \[data-notice="spoolman_unreachable"\]'\);\r?$ | 1 | S3 | Exact UI notice selector for the ordinary outage case
 
 # Work-package ownership of raising a COUNT (the gate reads these from the merge base).
 OWNS | B0 | N1 | server/
@@ -252,9 +300,19 @@ OWNS | NI-13 | N7 | get.sh
 OWNS | NI-13 | N7 | server/spoolwarden/update_migration.py
 OWNS | NI-13 | N7 | server/spoolwarden/cli/cmd_update_migrate.py
 OWNS | NI-13 | N7 | tests/test_update_migration.py
+OWNS | NI-15 | N7 | server/tests/at02/compat_cases.py
+OWNS | NI-15 | N7 | server/tests/at02/mode_cases.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_deferred.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_deferred_retries.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_guard_g3.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_guard_s0.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_refusal_from.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_residual_rename.py
+OWNS | NI-15 | N7 | server/tests/test_datastore_restore_sources.py
+OWNS | NI-15 | N7 | server/tests/test_hub_datastore_residual_setup.py
 
 # COUNT lines: generated by `tools/check_old_names.py --baseline`, lowered by `--tighten`
-COUNT | N1 |  | 16
+COUNT | N1 |  | 32
 COUNT | N3 |  | 0
 COUNT | N4 |  | 9
 COUNT | N6 |  | 7
@@ -263,28 +321,36 @@ COUNT | N1 | .github/ | 6
 COUNT | N3 | .github/ | 0
 COUNT | N4 | .github/ | 24
 COUNT | N7 | .github/ | 0
-COUNT | N1 | android/ | 27
+COUNT | N1 | android/ | 31
 COUNT | N2 | android/ | 26
 COUNT | N4 | android/ | 6
 COUNT | N5 | android/ | 21
 COUNT | N6 | android/ | 3
-COUNT | N7 | android/ | 68
-COUNT | N7 | android/app/src/main/ | 44
-COUNT | N7 | android/app/src/main/res/values/strings.xml | 52
-COUNT | N1 | docs/ | 170
+# 0.9.0 against 0.8.2, +1: Android tests answer with the Hub's wire error codes and texts (spoolman_unreachable), which apps read
+COUNT | N7 | android/ | 69
+COUNT | N7 | android/app/src/main/ | 36
+COUNT | N7 | android/app/src/main/res/values/strings.xml | 32
+# +3: the dry walk's commands name the program folder and the inventory unit as they are on a Hub
+# +5: the developer commands name the Hub's own Python under the program folder
+COUNT | N1 | docs/ | 169
 COUNT | N2 | docs/ | 1
-COUNT | N3 | docs/ | 3
-COUNT | N4 | docs/ | 15
+COUNT | N3 | docs/ | 0
+COUNT | N4 | docs/ | 9
 COUNT | N5 | docs/ | 3
 COUNT | N6 | docs/ | 1
-COUNT | N7 | docs/ | 91
-COUNT | N1 | get.sh | 5
-COUNT | N4 | get.sh | 46
+# +1: the Klipper guide quotes Fluidd's own notice, which names Spoolman (the user sees those words and searches for them)
+COUNT | N7 | docs/ | 92
+COUNT | N1 | get.sh | 6
+# +1: the installed marker's name, asked before a half-written program is run
+COUNT | N4 | get.sh | 47
 COUNT | N7 | get.sh | 0
-COUNT | N1 | install/ | 84
-COUNT | N4 | install/ | 38
-COUNT | N6 | install/ | 36
-COUNT | N7 | install/ | 27
+COUNT | N1 | install/ | 90
+# +3: the installed marker's name and variable (install.sh: the oldest release kept, the repair run)
+# +4: uninstall.sh keeps the oldest release the database allows (its program, folder and installed marker)
+COUNT | N4 | install/ | 53
+COUNT | N6 | install/ | 35
+# 0.9.0 against 0.8.2, +2: uninstall.sh removes and skips the folders and unit an older release installed under these names
+COUNT | N7 | install/ | 29
 COUNT | N7 | install/install.sh | 4
 COUNT | N7 | install/migrate_preflight.py | 0
 COUNT | N1 | pc-sync/ | 89
@@ -298,42 +364,80 @@ COUNT | N3 | printer-pack/ | 0
 COUNT | N4 | printer-pack/ | 169
 COUNT | N6 | printer-pack/ | 11
 COUNT | N7 | printer-pack/ | 104
-COUNT | N1 | release-notes/ | 10
-COUNT | N4 | release-notes/ | 1
+COUNT | N1 | release-notes/ | 0
+COUNT | N4 | release-notes/ | 0
 COUNT | N7 | release-notes/ | 0
 COUNT | N4 | server/ | 0
 COUNT | N7 | server/ | 0
-COUNT | N1 | server/spoolwarden/ | 331
+# +9: F100: the installed job units' names (drop-ins, db upgrade stop list, the status rows)
+# +1: F107: the Hub's job socket is in the Hub unit's runtime directory
+# +1: apply/packages.py: the program's earlier distribution name, never laid new by a repair
+COUNT | N1 | server/spoolwarden/ | 348
 COUNT | N2 | server/spoolwarden/ | 5
 COUNT | N3 | server/spoolwarden/ | 0
-COUNT | N4 | server/spoolwarden/ | 96
+# +2: the installer's two marks of an update or a repair, read under both names
+COUNT | N4 | server/spoolwarden/ | 99
 COUNT | N5 | server/spoolwarden/ | 29
-COUNT | N6 | server/spoolwarden/ | 404
-COUNT | N7 | server/spoolwarden/ | 499
-COUNT | N7 | server/spoolwarden/api/ | 19
+COUNT | N6 | server/spoolwarden/ | 403
+# +2: a stored configuration key kept in the bootstrap files (config.py) and an import of the adapter module (inventory/save_intent.py)
+# +1: T06-1's inventory import reads the stored attempt error "spoolman_failed" of the old store format
+# -22: new comments, imports and uses of the client's error moved to the present names; below 0.8.2's 499
+COUNT | N7 | server/spoolwarden/ | 479
+COUNT | N7 | server/spoolwarden/api/ | 18
 COUNT | N7 | server/spoolwarden/backup/ | 13
 COUNT | N1 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N4 | server/spoolwarden/bridge/klipper/ | 3
 COUNT | N6 | server/spoolwarden/bridge/klipper/ | 30
-COUNT | N7 | server/spoolwarden/bridge/klipper/ | 79
-COUNT | N7 | server/spoolwarden/cli/ | 74
+# +5: the usage warning is worked out again after a switched listener (the field and Moonraker section keep their names)
+COUNT | N7 | server/spoolwarden/bridge/klipper/ | 83
+COUNT | N7 | server/spoolwarden/cli/ | 68
 COUNT | N7 | server/spoolwarden/cli/cmd_update_migrate.py | 0
 COUNT | N7 | server/spoolwarden/helper/_jobs.py | 0
 COUNT | N7 | server/spoolwarden/inventory_migration.py | 0
 COUNT | N7 | server/spoolwarden/moonraker_takeover.py | 0
 COUNT | N7 | server/spoolwarden/native_inventory_service.py | 0
-COUNT | N7 | server/spoolwarden/setup_console/ | 78
-COUNT | N7 | server/spoolwarden/setup_static/ | 20
-COUNT | N7 | server/spoolwarden/shared_static/strings.js | 50
+COUNT | N7 | server/spoolwarden/setup_console/ | 76
+COUNT | N7 | server/spoolwarden/setup_static/ | 17
+COUNT | N7 | server/spoolwarden/shared_static/strings.js | 32
 COUNT | N7 | server/spoolwarden/update_migration.py | 0
-COUNT | N7 | server/spoolwarden/web/ | 41
-COUNT | N1 | server/tests/ | 837
+COUNT | N7 | server/spoolwarden/web/ | 38
+# +1: the installed Hub unit name in the first-enable plan of test_w01_t07_8.py
+# +19: F100: the installed unit names in test_w01_unit_rights.py
+# +18: the installed unit and folder names in the purge tests (test_w01_purge_cut.py, test_installer_fixes.py)
+# +6, +3 (N4): both sides counted together; +1: the half-removed program of the cut purge test (test_w01_purge_cut.py)
+# +1: test_w01_install_ways.py: an installed path
+COUNT | N1 | server/tests/ | 889
 COUNT | N2 | server/tests/ | 32
 COUNT | N3 | server/tests/ | 0
-COUNT | N4 | server/tests/ | 1008
-COUNT | N5 | server/tests/ | 42
-COUNT | N6 | server/tests/ | 296
-COUNT | N7 | server/tests/ | 1912
+# +3: db/line and the purge branch counted anew (F100 names and the purge tests)
+# +2: the same tests
+# +1: test_w01_install_ways.py: the installed marker's name
+# +5: the folders and settings the guide walk tests point at (test_guide_walk_faults.py)
+COUNT | N4 | server/tests/ | 1032
+# +4: F100: test_w01_unit_rights.py names the units and their folders
+COUNT | N5 | server/tests/ | 49
+COUNT | N6 | server/tests/ | 297
+# +1: the stored configuration keys name the outside inventory (test_w01_t03_4.py)
+# +1: the route Moonraker itself calls on the printer listener (test_w01_t04_3.py), an installed path
+# +3: the real retire action and its unit name in the first-enable plan (test_w01_t07_8.py)
+# +1: the command line's API client of a test Hub (server/tests/fakes/command_hub.py)
+# 0.9.0 against 0.8.2, 1912 before: the new tests call the compatible API (/api/v1, port 7912), assert the stored
+# keys and wire codes (spoolman_url, spoolman_unreachable) and use product and fixture names that still carry the word
+# +1: the route Moonraker itself calls, for a reused number (test_reused_usage.py)
+# +1: the caught-up job test patches the usage report's Spoolman call (test_klipper_usage.py)
+# +12: tests of the same warning (Moonraker [spoolman] addresses on port 7912)
+# +14: the listener off, on and off with another Spoolman on the Hub's own port 7912 (test_klipper_usage.py)
+COUNT | N7 | server/tests/ | 1999
+COUNT | N7 | server/tests/at02/compat_cases.py | 0
+COUNT | N7 | server/tests/at02/mode_cases.py | 0
+COUNT | N7 | server/tests/test_datastore_deferred.py | 0
+COUNT | N7 | server/tests/test_datastore_deferred_retries.py | 0
+COUNT | N7 | server/tests/test_datastore_guard_g3.py | 0
+COUNT | N7 | server/tests/test_datastore_guard_s0.py | 0
+COUNT | N7 | server/tests/test_datastore_refusal_from.py | 0
+COUNT | N7 | server/tests/test_datastore_residual_rename.py | 0
+COUNT | N7 | server/tests/test_datastore_restore_sources.py | 0
+COUNT | N7 | server/tests/test_hub_datastore_residual_setup.py | 0
 COUNT | N7 | server/tests/test_inventory_capture.py | 5
 COUNT | N7 | server/tests/test_inventory_migration.py | 0
 COUNT | N7 | server/tests/test_moonraker_takeover.py | 0
@@ -342,19 +446,22 @@ COUNT | N1 | station/ | 4
 COUNT | N4 | station/ | 1
 COUNT | N6 | station/ | 6
 COUNT | N7 | station/ | 0
-COUNT | N7 | strings/ | 210
+COUNT | N7 | strings/ | 128
 COUNT | N1 | tests/ | 19
 COUNT | N4 | tests/ | 1
 COUNT | N6 | tests/ | 2
+# +1: the port page test reads docs/update-from-spoolman.md, a guide that keeps its name
 COUNT | N7 | tests/ | 5
 COUNT | N1 | tests/allowlists/ | 8
 COUNT | N2 | tests/allowlists/ | 1
-COUNT | N7 | tests/allowlists/ | 9
+COUNT | N7 | tests/allowlists/ | 8
 COUNT | N7 | tests/test_update_migration.py | 0
-COUNT | N1 | tools/ | 89
+COUNT | N1 | tools/ | 88
 COUNT | N4 | tools/ | 100
 COUNT | N6 | tools/ | 46
-COUNT | N7 | tools/ | 4
+# +1: Moonraker's own route of the printer capture (capture_klipper.py), a name this project does not own
+# 0.9.0 against 0.8.2, +1: sw_epg.py seeds the stored source kind of an import report
+COUNT | N7 | tools/ | 5
 COUNT | N7 | tools/capture-inventory.py | 0
 COUNT | N7 | tools/e2e/ | 96
 COUNT | N1 | tools/make_release.sh | 13

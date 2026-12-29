@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import sw_pg
+import sw_leftovers
 from fakes import serving
 from spoolwarden.enterprise.store import remote
 from spoolwarden.enterprise.store.errors import RoleCheckError
@@ -30,6 +31,8 @@ _CUSTOM_ROLES: dict[str, str] = {
     "helper_r": "hub_helper_r",
     "helper_w": "hub_helper_w",
     "backup": "hub_backup",
+    "inventory_r": "hub_inventory_r",
+    "inventory_w": "hub_inventory_w",
 }
 
 
@@ -390,7 +393,9 @@ def test_render_remote_dropins_cert_auth() -> None:
     web_path = Path("/etc/systemd/system/filament-kit-web.service.d/41-enterprise-db-remote.conf")
     helper_path = Path("/etc/systemd/system/filament-kit-setup@.service.d/41-enterprise-db-remote.conf")
 
-    assert set(dropins.keys()) == {kit_path, web_path, helper_path}
+    jobs = {Path(f"/etc/systemd/system/filament-kit-{job}.service.d/41-enterprise-db-remote.conf")    # the Hub account's jobs
+            for job in ("build", "library")}
+    assert set(dropins.keys()) == {kit_path, web_path, helper_path, *jobs}
 
     kit = dropins[kit_path]
     assert "LoadCredential=db_r.crt:/etc/filament-kit/enterprise/db/service_r.crt\n" in kit
@@ -447,27 +452,31 @@ def test_render_remote_dropins_refuses_invalid_cfg() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_render_dba_script_contains_all_11_roles_grants_settings_and_hba() -> None:
+def test_render_dba_script_contains_all_13_roles_grants_settings_and_hba() -> None:
     sql = remote.render_dba_script(_valid_cfg(auth="cert", client_cidr="10.20.0.40/32"))
 
     for role_name in _CUSTOM_ROLES.values():
-        assert f"CREATE ROLE {role_name} " in sql
+        assert (f"SELECT 'CREATE ROLE {role_name}' WHERE NOT EXISTS "
+                f"(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{role_name}') \\gexec\n") in sql
+        assert f"ALTER ROLE {role_name} " in sql
 
-    assert "CREATE ROLE hub_mint NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;" in sql
+    assert "ALTER ROLE hub_mint NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;" in sql
     assert "GRANT hub_views TO hub_owner WITH INHERIT FALSE, SET TRUE;" in sql
     assert "GRANT hub_ctx TO hub_owner WITH INHERIT FALSE, SET TRUE;" in sql
     assert "GRANT hub_mint TO hub_owner WITH INHERIT FALSE, SET TRUE;" in sql
     assert "GRANT hub_api TO hub_owner WITH INHERIT FALSE, SET TRUE;" in sql
     assert "GRANT pg_use_reserved_connections TO hub_helper_w, hub_owner WITH INHERIT TRUE;" in sql
     assert (
-        "CREATE DATABASE spoolwarden_hub OWNER hub_owner ENCODING 'UTF8' "
-        "LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0;"
+        "SELECT 'CREATE DATABASE spoolwarden_hub OWNER hub_owner ENCODING ''UTF8'' "
+        "LC_COLLATE ''C'' LC_CTYPE ''C'' TEMPLATE template0'\n"
+        " WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = 'spoolwarden_hub') \\gexec\n"
     ) in sql
     assert "ALTER DATABASE spoolwarden_hub SET timezone = 'UTC';" in sql
     assert "REVOKE ALL ON DATABASE spoolwarden_hub FROM PUBLIC;" in sql
     assert (
         "GRANT CONNECT ON DATABASE spoolwarden_hub TO "
-        "hub_service_r, hub_service_w, hub_web_r, hub_helper_r, hub_helper_w, hub_backup;"
+        "hub_service_r, hub_service_w, hub_web_r, hub_helper_r, hub_helper_w, hub_backup, "
+        "hub_inventory_r, hub_inventory_w;"
     ) in sql
     assert "ALTER ROLE hub_service_r SET default_transaction_read_only = on;" in sql
     assert "ALTER ROLE hub_service_r SET search_path = pg_catalog;" in sql
@@ -478,7 +487,7 @@ def test_render_dba_script_contains_all_11_roles_grants_settings_and_hba() -> No
     assert "GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO hub_mint, hub_api, hub_helper_w, hub_owner;" in sql
     assert (
         "-- hostssl  spoolwarden_hub  "
-        "hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub_helper_w,hub_owner,hub_backup  "
+        "hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub_helper_w,hub_owner,hub_backup,hub_inventory_r,hub_inventory_w  "
         "10.20.0.40/32  cert"
     ) in sql
 
@@ -486,7 +495,7 @@ def test_render_dba_script_contains_all_11_roles_grants_settings_and_hba() -> No
     assert "10.20.0.40/32  scram-sha-256" in scram_sql
 
 
-def test_render_dba_drop_script_drops_db_and_all_11_roles() -> None:
+def test_render_dba_drop_script_drops_db_and_all_13_roles() -> None:
     sql = remote.render_dba_drop_script(_valid_cfg())
     assert "DROP DATABASE IF EXISTS spoolwarden_hub WITH (FORCE);" in sql
     for role_name in _CUSTOM_ROLES.values():
@@ -701,7 +710,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
         sock_dir.mkdir(mode=0o700)
     else:
         # not below tmp_path: <sock_dir>/.s.PGSQL.<port> must stay under the 108-byte Unix socket path limit
-        sock_dir = Path(tempfile.mkdtemp(prefix="fktls-"))
+        sock_dir = sw_leftovers.own(tempfile.mkdtemp(prefix="fktls-"))
         request.addfinalizer(lambda: shutil.rmtree(sock_dir, ignore_errors=True))
     os.chmod(sock_dir, 0o700)
     # Windows has no Unix socket directory: the superuser connects over loopback TCP there
@@ -809,7 +818,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
             timeout=60,
         )
 
-        # 2. Connect over TLS verify-full + cert auth as every single one of the 7 login roles.
+        # 2. Connect over TLS verify-full + cert auth as every single one of the 9 login roles.
         for key in remote.LOGIN_ROLE_KEYS:
             role_name = _CUSTOM_ROLES[key]
             with psycopg.connect(
@@ -846,7 +855,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
                     role_attrs=live_attrs,
                 )
 
-                if key in ("service_r", "web_r", "helper_r", "backup"):
+                if key in ("service_r", "web_r", "helper_r", "backup", "inventory_r"):
                     assert ro == "on"
                 else:
                     assert ro == "off"
@@ -1034,7 +1043,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
                 role_attrs=live_attrs,
             )
 
-        # 7. Run rendered DBA drop script verbatim via psql and confirm DB + all 11 roles are removed.
+        # 7. Run rendered DBA drop script verbatim via psql and confirm DB + all 13 roles are removed.
         drop_file = tmp_path / "dba_drop.sql"
         drop_file.write_text(remote.render_dba_drop_script(cert_cfg), encoding="utf-8")
         subprocess.run(

@@ -7,7 +7,7 @@ import ipaddress
 import anyio
 from starlette.requests import Request
 
-from ... import config, demo, modules, redact
+from ... import config, datastore_mode, demo, modules, redact
 from ...enterprise import policy
 from .context import EnterpriseRouteCtx, _rbac_schema
 from .routes_audit_siem import _before_audit_change
@@ -79,7 +79,7 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         toggles = dict(pol["toggles"])
         database = await anyio.to_thread.run_sync(_db_panel_summary)
         return {
-            "enabled": "enterprise" in on,
+            "enabled": datastore_mode.enterprise_auth_forced() or "enterprise" in on,
             "toggles": toggles,
             "policy": pol,
             "counts": {"users": 0, "roles": 0, "sessions": 0},
@@ -138,7 +138,7 @@ async def overview(ctx: EnterpriseRouteCtx, request: Request, body: dict):
         cert_summary = {"configured": False, "demo": True}
     database = await anyio.to_thread.run_sync(_db_panel_summary)
     out = {
-        "enabled": "enterprise" in on,
+        "enabled": datastore_mode.enterprise_auth_forced() or "enterprise" in on,
         "toggles": toggles,
         "policy": pol,
         "counts": counts,
@@ -172,6 +172,9 @@ async def set_toggles(ctx: EnterpriseRouteCtx, request: Request, body: dict):
             raise Refused(400, "toggles must map names to true or false", field="toggles")
     if pol_arg is not None and not isinstance(pol_arg, dict):
         raise Refused(400, "policy must be an object", field="policy")
+    for asked in (toggles, (pol_arg or {}).get("toggles")):
+        if isinstance(asked, dict) and not asked.keys() <= policy.POLICY_KEYS["toggles"].keys():
+            raise Refused(400, "toggles names a switch this Hub does not have", field="toggles")
     for k, v in sections_arg.items():
         if not isinstance(v, dict):
             raise Refused(400, f"{k} must be an object", field=k)

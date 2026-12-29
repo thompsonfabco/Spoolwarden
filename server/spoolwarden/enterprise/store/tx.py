@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -165,6 +165,10 @@ class Tx:
         self._spool_source: Literal["root", "service"] = spool_source
         self._queued: list[_QueuedEvent] = []
         self._flushed: bool = False
+        self.spooled = False  # an event of this transaction went to the spool file, which a rollback does not undo
+        self._high_note: int | None = None
+        self._read_committed_chain: Callable[[int], tuple[int, str] | None] | None = None
+        self.strict_events: bool = False  # True (a moved-store write, T05-4): an event of a change is never spooled
 
     @contextmanager
     def savepoint(self) -> Iterator[None]:
@@ -174,10 +178,12 @@ class Tx:
         unchanged. If the rollback itself fails, that error propagates and the whole transaction rolls back.
         Nesting is safe: PostgreSQL resolves a repeated savepoint name to the most recent one.
         """
+        prior_note = self._high_note
         self.cur.execute("SAVEPOINT sw_sp")
         try:
             yield
         except BaseException:
+            self._high_note = prior_note
             self.cur.execute("ROLLBACK TO SAVEPOINT sw_sp")
             self.cur.execute("RELEASE SAVEPOINT sw_sp")
             raise
@@ -266,6 +272,11 @@ class Tx:
             )
         )
 
+    def _spool(self, ev: _QueuedEvent) -> None:
+        """Spool a queued event and note it, so that the transaction is not run a second time."""
+        self.spooled = True
+        _spool_queued(ev, source=self._spool_source)
+
     def _append_event_sql(self, ev: _QueuedEvent) -> Any:
         self.cur.execute(
             "SELECT api.event_append(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
@@ -303,7 +314,7 @@ class Tx:
         except Exception as exc:
             if not any_state_change and is_lock_or_operational_error(exc):
                 for ev in self._queued:
-                    _spool_queued(ev, source=self._spool_source)
+                    self._spool(ev)
                 return [None for _ in self._queued]
             translated = translate_db_error(exc)
             if translated is not None and translated is not exc:
@@ -350,7 +361,7 @@ class Tx:
                     except Exception:
                         pass
                     log.warning("standalone event %s append failed (%s); spooling", ev.kind, exc)
-                    _spool_queued(ev, source=self._spool_source)
+                    self._spool(ev)
                     appended_ids.append(None)
                 continue
 
@@ -369,10 +380,21 @@ class Tx:
                     if translated is not None:
                         raise translated from exc
                     raise
+                if self.strict_events:
+                    # the event records a change made in this transaction: both roll back (T05-4), never spooled
+                    translated = translate_db_error(exc)
+                    if translated is not None and translated is not exc:
+                        raise translated from exc
+                    raise
                 log.warning("non-security event %s append failed (%s); spooling", ev.kind, exc)
-                _spool_queued(ev, source=self._spool_source)
+                self._spool(ev)
                 appended_ids.append(None)
 
+        # Only successful, non-duplicate appends survived their savepoints.
+        for event_id in reversed(appended_ids):
+            if event_id is not None:
+                self._high_note = int(event_id)
+                break
         return appended_ids
 
 

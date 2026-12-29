@@ -67,7 +67,7 @@ def test_config_show_prints_every_group_in_the_menus_order_and_secrets_as_set_or
     rc, out, _ = run(capsys, ["config", "show"])
     assert rc == 0
     heads = ["Appearance", "General", "Storage locations", "Label Reader", "Backups and restore",
-             "Network and addresses", "Web passphrase"]       # the Catalog has no item to show
+             "Network and addresses", "Security"]       # the Catalog has no item to show
     at = [out.index(f"\n{h}\n") if h != heads[0] else out.index(h) for h in heads]
     assert at == sorted(at)
     assert re.search(r"^  Theme for new devices +Console$", out, re.M)
@@ -200,8 +200,8 @@ def test_config_set_a_choice_by_its_word_and_a_bool_by_on_or_off(capsys):
     assert run(capsys, ["config", "set", "appearance.theme", "Workbench"])[0] == 0
     assert config.load()["appearance"]["theme"] == "workbench"
     modules_on("spoolman", "server", "web")
-    assert run(capsys, ["config", "set", "web.printer_changes", "on"])[:2] == (
-        0, "Saved: Allow printer changes from the public address is on.\n")
+    assert run(capsys, ["config", "set", "web.public_changes", "on"])[:2] == (
+        0, "Saved: Allow changes from the public address is on.\n")
     assert config.load()["web"]["printer_changes"] is True
 
 
@@ -769,7 +769,7 @@ def test_config_show_json_is_the_hubs_general_values(capsys):
     hub = general_tab._view()["values"]
     assert hub["appearance.theme"] == "console" and got == {**got, **hub}
     for key in ("model", "reads_per_day", "intake.reader", "local_intake.url", "local_intake.tier", "station.tts",
-                "web.printer_changes"):
+                "web.printer_changes", "web.public_changes"):
         assert key in got, key
     assert got["intake.history_keep"] is None and "backup.keep_days" in got
 
@@ -929,3 +929,30 @@ def test_printer_load_auto_calls_auto_slot_route(capsys, monkeypatch):
     assert rc == 0
     assert seen[0] == ("/api/printers/P1/slots/auto/load", {"spool_id": 42, "dry_run": True})
     assert seen[1] == ("/api/printers/P1/slots/auto/load", {"spool_id": 42, "dry_run": False})
+
+
+def test_the_self_call_loads_no_ca_store_and_says_when_the_hub_is_down(monkeypatch):
+    import socket
+    import ssl
+
+    from spoolwarden.cli import context
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]           # nothing listens there once it is closed
+    seen = []
+    real = context.urllib.request.urlopen
+    monkeypatch.setattr(context.urllib.request, "urlopen",
+                        lambda url, **kw: seen.append(kw["context"]) or real(url, **kw))
+    for name in ("load_default_certs", "set_default_verify_paths", "load_verify_locations"):
+        monkeypatch.setattr(ssl.SSLContext, name, lambda *a, **k: pytest.fail("a CA store is loaded"), raising=True)
+    assert context._api_answers(port) == (False, f"https://127.0.0.1:{port}/api/info")
+    assert seen[0].verify_mode == ssl.CERT_NONE and not seen[0].check_hostname
+
+
+def test_config_set_null_clears_the_public_address(capsys, monkeypatch):
+    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)       # the saved setting is what is looked at
+    modules_on(web={"port": 8101, "public_url": "https://hub.example.test/filament"})
+    rc, out, err = run(capsys, ["config", "set", "web.public_url", "null"])
+    assert rc == 0, err
+    assert config.load()["web"]["public_url"] is None and "Public address is not set." in out

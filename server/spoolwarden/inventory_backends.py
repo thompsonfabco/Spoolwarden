@@ -19,7 +19,7 @@ import subprocess
 from typing import Any, Callable
 
 from .core.registry import ContributionRegistry
-from .inventory_client import names_as_text
+from .inventory_client import InventoryError, names_as_text, no_answer, refusal_text
 from .release import REPO
 from .spoolman import Spoolman, SpoolmanError
 
@@ -80,10 +80,12 @@ def _no_saved_settings(cfg: dict) -> bool:
         return True
     if not all(k in cfg for k in DEFAULTS) or any(k != "server_name" and DEFAULTS.get(k) != v for k, v in cfg.items()):
         return False
-    from . import config
+    from . import config, moved_store
 
     try:
         return not config.load_raw()
+    except moved_store.Unreachable:
+        raise                       # ENTERPRISE_PG: the database does not answer, which is not "no settings"
     except (OSError, ValueError):
         return True  # settings that cannot be read are no settings (the preflight reads them the same way)
 
@@ -153,9 +155,22 @@ class CompatibleClient(Spoolman):
             if type(data) is not bytes or len(data) > MAX_CSV_BYTES:
                 raise ValueError("invalid inventory export response")
             return data
-        except SpoolmanError as exc:
-            raise SpoolmanError("inventory export unavailable", status=exc.status) from None
-        except Exception:
+        except Exception as exc:
+            from . import datastore_mode
+
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None and refused.reason in datastore_mode.REASONS:
+                # A contributed transport may include credentials in its detail, mode or action.
+                mode = refused.mode if refused.mode in datastore_mode.MODES else datastore_mode.RECOVERY_REQUIRED
+                action = datastore_mode.RECORD_ACTIONS.get(refused.reason)
+                if refused.reason == "recovery_required" and refused.action == datastore_mode.HOME_PG_ACTION:
+                    action = datastore_mode.HOME_PG_ACTION
+                elif refused.reason == "migrating" and refused.action == datastore_mode.BUSY_ACTION:
+                    action = datastore_mode.BUSY_ACTION
+                raise datastore_mode.DatastoreRefused(refused.reason, mode=mode,
+                                                      action=action if action == refused.action else None) from None
+            if isinstance(exc, InventoryError):
+                raise InventoryError("inventory export unavailable", status=exc.status) from None
             raise SpoolmanError("spoolman_unreachable", status=None) from None
 
     def _request(self, method: str, path: str, body: Any = None) -> Any:
@@ -165,11 +180,18 @@ class CompatibleClient(Spoolman):
             return names_as_text(self._demo(method, path, body))
         try:
             return names_as_text(self._transport(method, path, body))     # a number name reads as text, as the Hub's own client does
-        except SpoolmanError:
-            raise
-        except Exception:
-            # A transport exception may carry credentials; expose only the stable error.
-            raise SpoolmanError("spoolman_unreachable", status=None) from None
+        except InventoryError as exc:
+            if exc.status is None:
+                raise no_answer(exc, unsure=exc.unsure, unsent=exc.unsent) from None
+            # Its text is the transport's own and may repeat the upstream body.
+            refused = InventoryError(refusal_text(method, path, exc.status), status=exc.status, body=exc.body,
+                                    unsure=exc.unsure)
+            refused.change = method != "GET"
+            raise refused from None
+        except Exception as exc:
+            # A transport exception may carry credentials; expose only the stable error. A write that raised may have been
+            # stored: its result is not known.
+            raise no_answer(exc, unsure=method != "GET") from None
 
 
 def configured_client(cfg: dict, *, timeout: float | None = None, default=Spoolman, hub_owned=True):

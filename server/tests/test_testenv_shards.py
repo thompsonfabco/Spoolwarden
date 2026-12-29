@@ -1,4 +1,5 @@
 """CI runs the server suite in shards (tools/testenv.sh --shard): no test file may fall between them, and the workflow may not drop one."""
+import os
 import re
 import shutil
 import subprocess
@@ -7,13 +8,14 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
-TESTS = REPO / "server/tests"
+REPO = Path(__file__).resolve().parents[2]  # the checkout under test
+TESTS = REPO / "server/tests"  # the server tests that are split
 sys.path.insert(0, str(REPO / "tools/testenv_plugin"))
 import sw_shard  # noqa: E402
 import sw_timings  # noqa: E402,F401
 
-FLOW = (REPO / ".github/workflows/server.yml").read_text(encoding="utf-8")
+FLOW = (REPO / ".github/workflows/server.yml").read_text(encoding="utf-8")  # the workflow's text
+AUDIT_JOBS = 12  # how many jobs server.yml splits the browser_audit tests over
 
 
 def _jobs():
@@ -21,6 +23,17 @@ def _jobs():
     body = FLOW.split("\njobs:\n", 1)[1]
     parts = re.split(r"^  ([\w-]+):[ \t]*$", body, flags=re.M)
     return dict(zip(parts[1::2], parts[2::2]))
+
+
+def _files(groups):
+    """The files the groups run between them, one entry each: a file of SPLIT counts once, and only with every slice of it once."""
+    entries = [e for g in groups for e in g]
+    for name, k in sw_shard.SPLIT.items():
+        slices = sorted(e for e in entries if e.split("#")[0] == name)
+        if slices:
+            assert slices == [f"{name}#{j}/{k}" for j in range(1, k + 1)], slices
+            entries = [e for e in entries if e not in slices] + [name]
+    return sorted(entries)
 
 
 def _flow_shards():
@@ -47,8 +60,8 @@ def test_the_shards_are_the_whole_set_with_no_file_twice():
     n, _ = _flow_shards()
     whole = sw_shard.all_files(TESTS)
     assert len(whole) > 200, "the glob found almost nothing: is this the repo's server/tests?"
-    taken = [f for i in range(1, n + 1) for f in sw_shard.shard(TESTS, i, n)]
-    assert sorted(taken) == whole, (set(whole) - set(taken), sorted({f for f in taken if taken.count(f) > 1}))
+    taken = _files(sw_shard.shard(TESTS, i, n) for i in range(1, n + 1))
+    assert taken == whole, (set(whole) - set(taken), sorted({f for f in taken if taken.count(f) > 1}))
     assert all(sw_shard.shard(TESTS, i, n) for i in range(1, n + 1)), "an empty shard is a job that proves nothing"
 
 
@@ -56,7 +69,7 @@ def test_the_shards_are_the_whole_set_with_no_file_twice():
 def test_any_shard_count_covers_every_file_once(n):
     shards = sw_shard.shards(TESTS, n)
     assert len(shards) == n
-    assert sorted(f for s in shards for f in s) == sw_shard.all_files(TESTS)
+    assert _files(shards) == sw_shard.all_files(TESTS)
 
 
 def test_a_new_test_file_is_taken_by_exactly_one_shard(tmp_path):
@@ -109,11 +122,48 @@ def test_the_workflow_runs_every_shard_number_once_for_the_n_it_tells_the_recipe
     assert matrix == list(range(1, n + 1)), f"the matrix is {matrix}, the shards are 1..{n}"
 
 
+def test_no_audit_job_is_longer_than_a_quarter_hour_by_the_recorded_times():
+    """testenv.sh ends a part after 1500 s. A job runs its files over AUDIT_WORKERS workers; the worst recorded job took
+    1.42 times that even share, so the share has to stay under 900 / 1.42 seconds."""
+    known = sw_shard.load_timings()["audit"]
+    workers = int(re.search(r"vars\.SW_CI_AUDIT_WORKERS \|\| '(\d+)'", FLOW).group(1))  # audit workers per job
+    shares = [sum(known.get(f, 0) for f in part) / workers for part in sw_shard.audit_shards(TESTS, AUDIT_JOBS)]
+    assert max(shares) <= 900 / 1.42, f"seconds per worker in each audit job: {[round(s) for s in shares]}"
+
+
+def test_no_server_shard_is_longer_than_its_time_by_the_recorded_times():
+    """A job is to end within 900 s; a fifth of that stays free, and a part took up to 1.2 times its even share over its workers."""
+    n, _ = _flow_shards()
+    known = sw_shard.load_timings()["server"]
+    workers = int(re.search(r'SPOOLWARDEN_TESTENV_WORKERS: "(\d+)"', FLOW).group(1))    # test workers per job
+    shares = [sum(known.get(e.split("#")[0], 0) / sw_shard.SPLIT.get(e.split("#")[0], 1) for e in part) / workers
+              for part in sw_shard.shards(TESTS, n)]
+    assert max(shares) <= 720 / 1.2, f"seconds per worker in each shard: {[round(s) for s in shares]}"
+
+
+def test_the_slices_of_a_split_file_run_each_of_its_tests_once(tmp_path):
+    name, k = next(iter(sw_shard.SPLIT.items()))
+    assert all((TESTS / f).is_file() for f in sw_shard.SPLIT), "a split file that is gone leaves its entry behind"
+    (tmp_path / name).write_text("import pytest\n@pytest.mark.parametrize('n', range(40))\ndef test_x(n):\n    pass\n")
+
+    def collected(*extra):
+        r = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", name, *extra],
+                           cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "PYTHONPATH": str(REPO / "tools/testenv_plugin")})
+        assert r.returncode in (0, 5), r.stdout + r.stderr
+        return [line for line in r.stdout.splitlines() if "::" in line]
+
+    whole = collected()
+    slices = [collected("-p", "sw_shard", f"--sw-slice={name}#{j}/{k}") for j in range(1, k + 1)]
+    assert len(whole) == 40 and all(slices) and sorted(t for s in slices for t in s) == sorted(whole)
+    assert collected("-p", "sw_shard", *(f"--sw-slice={name}#{j}/{k}" for j in range(1, k + 1))) == whole
+
+
 def test_the_workflow_runs_the_audit_group_and_every_other_suite_too():
     runs = _recipe_runs()
     commands = [cmd for _, cmd in runs]
-    assert commands.count("--shard audit:${{ matrix.audit }}/4") == 1, commands
-    assert "audit: [1, 2, 3, 4]" in _jobs()["server-audit"]
+    assert commands.count(f"--shard audit:${{{{ matrix.audit }}}}/{AUDIT_JOBS}") == 1, commands
+    assert f"audit: {list(range(1, AUDIT_JOBS + 1))}" in _jobs()["server-audit"]
     assert "fail-fast: false" in _jobs()["server-audit"]
     rest = [cmd for cmd in commands if "--shard" not in cmd]
     assert len(rest) == 1, commands
@@ -141,10 +191,10 @@ def test_a_job_that_fails_is_not_allowed_to_pass():
 def test_the_four_shards_are_balanced_and_exact():
     shards = sw_shard.shards(TESTS, 4, timings={})      # by line count: the table of measured times has its own tests
     whole = sw_shard.all_files(TESTS)
-    flat = [f for s in shards for f in s]
-    assert sorted(flat) == whole and len(flat) == len(set(flat)) == len(whole)
+    assert _files(shards) == whole
     loads = [
-        sum(sw_shard._weight((TESTS / f).read_bytes().replace(b"\r\n", b"\n"), f) for f in s)
+        sum(sw_shard._weight((TESTS / f.split("#")[0]).read_bytes().replace(b"\r\n", b"\n"), f)
+            / sw_shard.SPLIT.get(f.split("#")[0], 1) for f in s)
         for s in shards
     ]
     assert max(loads) < 2 * min(loads), f"shard imbalance: {loads}"
@@ -153,15 +203,15 @@ def test_the_four_shards_are_balanced_and_exact():
 
 
 def test_audit_shards_cover_every_file_once():
-    groups = sw_shard.audit_shards(TESTS, 4)
+    groups = sw_shard.audit_shards(TESTS, AUDIT_JOBS)
     assert all(groups)
     assert sorted(f for group in groups for f in group) == sw_shard.all_files(TESTS)
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="Linux recipe")
 def test_audit_recipe_lists_exact_partition():
-    for i, group in enumerate(sw_shard.audit_shards(TESTS, 4), 1):
-        r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/4", "--list"], capture_output=True, text=True, timeout=60)
+    for i, group in enumerate(sw_shard.audit_shards(TESTS, AUDIT_JOBS), 1):
+        r = subprocess.run(["bash", str(REPO / "tools/testenv.sh"), "--shard", f"audit:{i}/{AUDIT_JOBS}", "--list"], capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
         assert r.stdout.split() == [f"tests/{f}" for f in group]
 
@@ -211,7 +261,7 @@ def test_a_missing_or_broken_timing_table_means_line_counts(tmp_path):
 def test_the_demo_file_still_keeps_the_browser_files_out_of_its_shard_with_timings():
     times = {"server": {f: 10.0 for f in sw_shard.all_files(TESTS)}}
     shards = sw_shard.shards(TESTS, 6, timings=times)
-    assert sorted(f for s in shards for f in s) == sw_shard.all_files(TESTS)
+    assert _files(shards) == sw_shard.all_files(TESTS)
     demo = next(s for s in shards if "test_demo_sealed.py" in s)
     assert not any(sw_shard._is_browser(f) for f in demo)
 

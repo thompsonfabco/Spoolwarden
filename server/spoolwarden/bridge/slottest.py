@@ -18,6 +18,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .. import datastore_mode
 from . import ams, layout, registry, snapshot, status
 from .connection import PrinterOffline, UnknownPrinter
 
@@ -149,6 +150,8 @@ def run(manager, serial: str, on_step: Callable[[str], None],
     def step(text: str) -> None:
         try:
             on_step(text)
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:
             log.exception("slot test: progress callback failed")
 
@@ -185,6 +188,8 @@ def run(manager, serial: str, on_step: Callable[[str], None],
     try:
         snapshot.save(serial, "slottest", [{"label": t.label, "ams_id": t.ams_id, "tray_id": t.tray_id,
                                             "setting": dict(t.snap)} for t in targets], plan)
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as e:               # no snapshot on disk: never touch the printer
         log.exception("slot test on %s: cannot save the slot snapshot", registry.log_label(serial))
         res.problems.append(f"cannot save the slot snapshot ({type(e).__name__}: {e}); nothing was changed")
@@ -218,6 +223,8 @@ def run(manager, serial: str, on_step: Callable[[str], None],
             if stopping():
                 abort, reason = INTERRUPTED, "interrupted"
                 break
+            # A wait or the progress callback can change the snapshot's authority.
+            snapshot.guarded_path(serial)
             colour = plan[n - 1]
             colours.add(colour)
             current[:] = [t]
@@ -271,6 +278,9 @@ def run(manager, serial: str, on_step: Callable[[str], None],
             else:
                 res.problems.append(f"{t.label}: not confirmed (its test colour appeared on {', '.join(where)})")
                 reported.add(t.label)
+    except datastore_mode.DatastoreRefused as e:
+        interrupted = e     # restore changed slots before propagating the refusal
+        abort, reason = INTERRUPTED, "interrupted"
     except Exception as e:                  # never leave test colours behind because of a bug or callback
         log.exception("slot test on %s failed", registry.log_label(serial))
         abort, reason = "The slot test stopped on an error in the kit; the slots are put back.", "kit_error"
@@ -289,21 +299,33 @@ def run(manager, serial: str, on_step: Callable[[str], None],
         if t.label not in res.confirmed and t.label not in reported:
             res.problems.append(f"{t.label}: not confirmed ({why})")
 
-    _restore(manager, serial, res, changed, colours, step)
+    def restore_step(text: str) -> None:
+        nonlocal interrupted
+        # A refused progress write must never interrupt putting the original settings back.
+        if isinstance(interrupted, datastore_mode.DatastoreRefused):
+            return
+        try:
+            step(text)
+        except datastore_mode.DatastoreRefused as exc:
+            if interrupted is None:
+                interrupted = exc
+
+    _restore(manager, serial, res, changed, colours, restore_step, model)
+    restore_step("Slot test finished")
+    if isinstance(interrupted, datastore_mode.DatastoreRefused):
+        raise interrupted    # keep the snapshot for the next recovery check
     if res.restored:
         try:
             snapshot.clear(serial)
         except OSError:
             log.exception("slot test on %s: cannot delete the slot snapshot", registry.log_label(serial))
-    step("Slot test finished")
     if interrupted is not None:
         raise interrupted
     return res
 
 
-def _restore(manager, serial: str, res: SlotTestResult, changed: list[_Target], colours: set[str], step) -> None:
-    """Put every changed slot back to its snapshot and confirm it; then check no test colour is left anywhere."""
-    model = ams.printer_model(serial)
+def _restore(manager, serial: str, res: SlotTestResult, changed: list[_Target], colours: set[str], step, model) -> None:
+    """Restore with the original model even if the printer registry can no longer be read."""
     # unconfirmed addresses first, so a mis-addressed write is overwritten by the right slot's restore
     order = [t for t in changed if t.label not in res.confirmed] + [t for t in changed if t.label in res.confirmed]
     for t in order:

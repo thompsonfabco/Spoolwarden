@@ -26,6 +26,10 @@ text, as stored). The catalogue of kinds and value names is event_kinds.py.
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from .sqlite_backend import _Dir
+
 import contextlib
 import copy
 import errno
@@ -66,6 +70,7 @@ _BAD_CHARS = re.compile("[^\u0009\u000a\u000d -퟿-�\U00010000-\U0010ffff]"
 _END = b"</event>\n"
 FILE_MODE = int(FileMode.PUBLIC_FILE)
 CHAIN_FILE = "chain-head.xml"
+PRUNE_FILE = "pruned.xml"               # what retention removed: the last chained event of each removed month (M11)
 ZERO_HASH = "0" * 64
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _NOTE = re.compile(r"^[a-z][a-z-]{0,40}\.xml$")
@@ -91,6 +96,11 @@ _NEW = os.O_RDWR | os.O_CREAT | os.O_EXCL | _FLAGS
 
 class EventError(ValueError):
     """The call is not valid: an unknown kind, a value the kind does not have, a bad subject or actor."""
+
+
+class EventStoreUnknown(EventError):
+    """The Hub settings cannot be read on an installation that is not HOME, so its event store is not chosen. The
+    event waits in the audit spool; it never goes to the file store."""
 
 
 def _text(v) -> str:
@@ -163,7 +173,8 @@ def _replace(tmp: Path, f: Path) -> None:
 
 _cache_lock = threading.Lock()
 _parse_state = threading.local()
-_cache: dict[str, tuple[tuple[int, int, int], bool, bytes, list[dict]]] = {}  # month file -> (sig, clean, sentinel, events)
+_cache: dict[str, tuple] = {}  # month file -> (sig, clean, sentinel, events, time of the read in ns, sha256 of the content)
+_RACY_NS = 2_000_000_000  # an edit this close to a read can leave size and time as they were (file times move in steps)
 
 
 def _iso(t) -> str | None:
@@ -325,7 +336,7 @@ def _parse(raw: bytes) -> list[dict]:
 
 def _read_file(d: "_Dir", name: str) -> list[dict]:
     """The events of a month file, parsed again only when its size or time changed (a month is read often, and
-    only the newest one changes)."""
+    only the newest one changes). A file written just before it was read is compared by content instead."""
     key = str(d.path / name)
     try:
         st = d.lstat_name(name)
@@ -334,8 +345,9 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
         sig = (st.st_size, st.st_mtime_ns, st.st_ino)
         with _cache_lock:
             hit = _cache.get(key)
-        if hit is not None and hit[0] == sig:
+        if hit is not None and hit[0] == sig and hit[4] - sig[1] > _RACY_NS:
             return hit[3]
+        read_ns = time.time_ns()
         fd = d.open_name(name, _READ)
         try:
             fh = os.fdopen(fd, "rb")
@@ -346,7 +358,11 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
             st = os.fstat(fh.fileno())
             new_sig = (st.st_size, st.st_mtime_ns, st.st_ino)
             if hit is not None:
-                prev_sig, hit_clean, sentinel, prev_evs = hit
+                prev_sig, hit_clean, sentinel, prev_evs, _read_ns, prev_hash = hit
+                if new_sig == prev_sig and hashlib.sha256(fh.read()).digest() == prev_hash.digest():
+                    with _cache_lock:      # written just before the last read: the content says it is unchanged
+                        _cache[key] = (new_sig, hit_clean, sentinel, prev_evs, read_ns, prev_hash)
+                    return prev_evs
                 prev_size, _prev_mtime, prev_ino = prev_sig
                 if hit_clean and st.st_size > prev_size and (prev_ino == 0 or st.st_ino == prev_ino):
                     fh.seek(prev_size - len(sentinel))
@@ -358,8 +374,10 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
                                 tail_evs = [ev for ev in (_event(el) for el in root.iter("event")) if ev]
                                 evs = prev_evs + tail_evs
                                 new_sentinel = (sentinel + tail)[-64:]
+                                whole = prev_hash.copy()
+                                whole.update(tail)
                                 with _cache_lock:
-                                    _cache[key] = (new_sig, True, new_sentinel, evs)
+                                    _cache[key] = (new_sig, True, new_sentinel, evs, read_ns, whole)
                                 return evs
                             except ET.ParseError:
                                 pass
@@ -369,7 +387,7 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
         evs = _parse(raw)
         clean = bool(getattr(_parse_state, "clean", False) and raw.endswith(_END))
         with _cache_lock:
-            _cache[key] = (new_sig, clean, raw[-64:], evs)
+            _cache[key] = (new_sig, clean, raw[-64:], evs, read_ns, hashlib.sha256(raw))
         return evs
     except (OSError, EventError):
         with _cache_lock:

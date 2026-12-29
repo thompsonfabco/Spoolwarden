@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.nav.HubState
+import com.thompsonfabco.spoolwarden.ui.hub.HubText
+import com.thompsonfabco.spoolwarden.ui.hub.hubText
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 
 /** What the Hub connection sheet shows about the Hub (05-android-app 2.4). */
@@ -59,6 +61,9 @@ internal fun HubSheet(
         ) {
             Text(stringResource(R.string.hub_sheet_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(state.sentence, facts.name, facts.address), style = MaterialTheme.typography.bodyMedium)
+            state.todo?.let {
+                Text(hubText(HubText.Words(R.string.datastore_todo, listOf(HubText.NoTicks(HubText.Words(it))))), style = MaterialTheme.typography.bodyMedium)
+            }
             Column {
                 Text(facts.name, style = MaterialTheme.typography.titleMedium)
                 Text(facts.address, style = SpoolwardenTheme.type.data, color = SpoolwardenTheme.colors.muted)
@@ -71,11 +76,19 @@ internal fun HubSheet(
                 },
                 style = SpoolwardenTheme.type.dataSmall,
             )
+            val link = ButtonDefaults.textButtonColors(contentColor = SpoolwardenTheme.colors.accentText)
             when (state) {
-                HubState.Offline -> SheetButton(
-                    stringResource(if (checking) R.string.common_checking else R.string.common_try_again),
-                    actions.tryAgain, enabled = !checking, spinning = checking,
-                )
+                HubState.Offline, HubState.Refusing, HubState.Moving, HubState.Busy,
+                HubState.Stopped, HubState.StoppedResume, HubState.StoppedAbandon -> {
+                    SheetButton(
+                        stringResource(if (checking) R.string.common_checking else R.string.common_try_again),
+                        actions.tryAgain, enabled = !checking, spinning = checking,
+                    )
+                    // the screen says what the Hub last said about its database, or asks a Hub that refuses
+                    actions.openHubGlance?.let { open ->
+                        TextButton(onClick = open, colors = link) { Text(stringResource(R.string.hub_glance_open), style = MaterialTheme.typography.labelLarge) }
+                    }
+                }
                 HubState.CertificateChanged -> SheetButton(stringResource(R.string.common_review_certificate), actions.reviewCertificate)
                 HubState.NoLongerPaired -> SheetButton(stringResource(R.string.common_pair_again), actions.pairAgain)
                 HubState.NeedsLocalNetwork -> if (showAppSettings) {
@@ -84,7 +97,6 @@ internal fun HubSheet(
                     SheetButton(stringResource(R.string.common_allow), actions.allow)
                 }
                 HubState.Connected -> {
-                    val link = ButtonDefaults.textButtonColors(contentColor = SpoolwardenTheme.colors.accentText)
                     actions.openHubGlance?.let { open ->
                         TextButton(onClick = open, colors = link) { Text(stringResource(R.string.hub_glance_open), style = MaterialTheme.typography.labelLarge) }
                     }

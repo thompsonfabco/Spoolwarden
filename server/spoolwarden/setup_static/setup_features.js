@@ -42,6 +42,9 @@ function keptLines(p) {
     h("p", { class: "muted", "data-kept": k.module || "", textContent: KEPT_KEYS.has(k.key) ? SW.t(k.key, { title: featureName(k.module) }) : String(k.text) }));
 }
 
+// Print management must be drained before it goes off: the steps left, by the code of the Hub's refusal
+const DRAIN_REFUSALS = { print_drain_needed: "features_drain_needed", print_drain_pending: "features_drain_pending" };
+
 function featureNotes(p) {
   if (!p.name || !p.notes.length || !Array.isArray(p.after)) return p.notes;
   const was = S.modules.filter((m) => m.on).map((m) => m.name), now = new Set(p.after);
@@ -191,7 +194,7 @@ async function previewDrawer(o) {
       await needCode(async () => {
         try { r = await api(o.path, { ...o.body, settings, code: theCode() }); } catch (e) {
           if (e.locked) throw e;
-          const msg = (e.data && e.data.error) || e.message;
+          const msg = SW.unconfirmedText(e) || (e.data && e.data.error) || e.message;
           if (isRemote443(msg, e.data)) SW.result(result, "bad", [SW.t("port_remote_refusal"), " ", networkLink()]);
           else SW.result(result, "bad", hubText(msg));
         }
@@ -210,7 +213,7 @@ async function previewDrawer(o) {
   const moreAsked = o.more ? o.more().catch(() => null) : null;
   let p = null;
   try { p = await o.read(); } catch (e) {
-    const msg = (e.data && e.data.error) || e.message;
+    const msg = SW.unconfirmedText(e) || (e.data && e.data.error) || e.message;
     if (isRemote443(msg, e.data)) refuse(SW.t("port_remote_refusal"), [networkLink()]);
     else refuse(hubText(msg));
   }
@@ -236,10 +239,12 @@ async function previewDrawer(o) {
     body.replaceChildren(...[
       ...featureNotes(p).map((n) => h("p", { class: "muted", textContent: n })),
       ...keptLines(p),
+      ...(p.drain === "unknown" ? [h("p", { textContent: SW.t("features_drain_unknown", { feature: featureName("print_management") }) })] : []),
       more,
       h("p", {}, h("span", { class: "features__after", textContent: SW.t("features_drawer_afterwards") }), " ",
         p.after.length ? p.after.map(featureName).join(", ") : SW.t("features_drawer_nothing")),
       leadIn,
+      p.name === "enterprise" && p.on && h("p", { class: "features__lead", textContent: SW.t("features_enterprise_first_on") }),
       ...fields,
     ].filter(Boolean));
     apply.removeAttribute("aria-disabled");
@@ -251,14 +256,18 @@ async function previewDrawer(o) {
   return r;
 }
 
+// tells the shell that an Apply was sent: the Hub may restart before anything has noticed
+const applySent = () => document.dispatchEvent(new CustomEvent("sw:applied"));
+
 // after a saved change: the region is read again, the change is said as a toast, the job strip follows the apply
-async function featureSaved(opener, turningOnReader = false) {
+async function featureSaved(opener, reply, turningOnReader = false) {
   if (turningOnReader) watchReaderApply();
   else { clearReaderWatch(); window.__swReaderLeftEarly = false; }
   const row = opener.closest ? opener.closest("[data-key]") : null;
+  applySent();
   await refreshHook(opener.isConnected ? opener : undefined);
   SW.toast(SW.t("common_saved_applying"));
-  followApply(true, "apply");
+  followApply(true, reply, "apply");
   // the button changed its words with the new state, so the focus it had is found again by the row
   const a = document.activeElement;
   if (row && (!a || a === document.body || a === document.getElementById("pageTitle"))) {
@@ -275,10 +284,10 @@ function featureDrawer(m, opener) {
     read: () => api(`modules/preview?name=${encodeURIComponent(m.name)}`),
     more: m.name === READER_FEATURE && m.on ? corrWarn : null,       // setup_corrections.js: corrections waiting go with the reader
     // the one refusal of switching the server module off is known by the module (or its code), not by its English words
-    refusal: (p) => (p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
+    refusal: (p) => (DRAIN_REFUSALS[p.code] ? SW.t(DRAIN_REFUSALS[p.code], { feature: featureName("print_management") }) : p.code === "server_module" || (m.name === "server" && m.on) ? SW.t("features_drawer_refused_server") : hubText(p.refused)) })
     .then(async (r) => {
       if (!r) return null;
-      await featureSaved(opener, turningOnReader);
+      await featureSaved(opener, r, turningOnReader);
       // Enterprise on without a backup password stops the backups: ask for one now (the reply's notes say it too)
       if (turningOnEnterprise) await offerBackupPassword(opener.isConnected ? opener : document.activeElement, r.notes || []);
       return null;
@@ -292,7 +301,7 @@ async function setupDrawer(mode, opener) {
   const r = await previewDrawer({ title, place: "setup-" + mode, opener, path: "modules/mode", body: { mode },
     read: () => api(`modules/preview?mode=${encodeURIComponent(mode)}`),
     refusal: () => `${SW.t("features_setup_station_note")} \`${command}\`` });
-  if (r) await featureSaved(opener);
+  if (r) await featureSaved(opener, r);
   return !!r;
 }
 
@@ -423,13 +432,59 @@ export function modulesCard() {
   return card(SW.t("nav_features"), h("div", { class: "coll__toolbar" }, filter), list, emptyFiltered);
 }
 
+// ----- breaks in the event trail: the list the last apply stopped with, and the word to go on past exactly it -----
+// the lines `trail_word.listing` writes into the apply log; the log wraps them, so it is read with single spaces
+const TRAIL_BREAK = /not explained: (?:events (\d+) to (\d+)|no number, before event (\d+)); (\S+) to ([^\s;]+); ([a-z_]+):/g;    // one listed entry: ids, dates, kind
+const TRAIL_CODE = /--trail-word ([0-9A-F]{5}-[0-9A-F]{5})/;    // the line that gives the word
+
+async function applyLog() {
+  let at = 0, all = "";
+  for (;;) {
+    const r = await api("apply?from=" + at);
+    if (r.name !== "apply" || r.running) return "";
+    all += r.text;
+    if (r.next === at) return all;
+    at = r.next;
+  }
+}
+
+async function showTrail(place, box) {
+  let text = "";
+  try { text = await applyLog(); } catch { return; }      // no log to read: nothing to show
+  const flat = text.replace(/\s+/g, " ");
+  const last = flat.slice(flat.lastIndexOf("Nothing was changed. Not explained:"));
+  const word = TRAIL_CODE.exec(last);
+  const items = [...last.matchAll(TRAIL_BREAK)].map(([, first, end, before, from, to, kind]) => {
+    const values = { first: first || before, last: end, from: from === "start" ? SW.t("features_trail_start") : from, to };
+    const where = SW.t(first ? "features_trail_break" : "features_trail_none", values);
+    return h("li", { textContent: [where, SW.t(`features_trail_kind_${kind}`)].join(": ") });
+  });
+  if (!word || !items.length) return;
+  const field = SW.field({ label: SW.t("features_trail_field", { code: word[1] }), mono: true, name: "trail_word" });
+  place.replaceChildren(
+    h("p", { textContent: SW.t("features_trail_title") }),
+    h("ul", { class: "features__trail" }, ...items),
+    h("p", { textContent: SW.t("features_trail_meaning") }),
+    h("p", { textContent: SW.t("features_trail_leave") }),
+    field,
+    h("div", { class: "actions" }, SW.btn(SW.t("features_trail_button"), { cls: "btn--danger", run: async () => {
+      const typed = field._control.value.trim().toUpperCase();
+      SW.fieldError(field, typed === word[1] ? "" : SW.t("features_trail_wrong"));
+      if (typed !== word[1]) return;
+      const r = await change(box, "apply", { trail_word: typed }, () => say(box, SW.t("features_applying_again"), "info"), null, null, applySent);
+      if (r) { place.replaceChildren(); followApply(true, r); applySent(); refreshHook(); }
+    } })));
+}
+
 // ----- applying again (the job strip is SW_JOBS', wired in setup_tabs.js) -----
 export function applyCard() {
   const box = boxFor("apply");
-  return h("div", { class: "features__apply" }, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
+  const trail = h("div", { class: "features__breaks", "aria-live": "polite" });
+  showTrail(trail, box);
+  return h("div", { class: "features__apply" }, trail, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
     h("div", { class: "actions" }, SW.btn(SW.t("features_apply_again"), { cls: "btn--ghost", run: async () => {
-      const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"));
-      if (r) { followApply(true); refreshHook(); }
+      const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"), null, null, applySent);
+      if (r) { followApply(true, r); applySent(); refreshHook(); }
     } })), box);
 }
 

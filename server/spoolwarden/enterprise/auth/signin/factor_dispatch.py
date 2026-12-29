@@ -49,6 +49,10 @@ class SignInOutcome:
     retry_after_s: int = 0
     device_marker: str = ""
     error_ref: str = ""  # a refused federated step: the log line with the provider's detail carries this reference
+    datastore_refusal: dict[str, str] | None = None  # public reason and recovery fields from the helper
+    busy_reason: str = ""  # why a busy database refused (errors.BUSY_REASONS): answered as busy, not as down
+    rights_refused: bool = False  # the database answers and a rights check refused: answered as that, not as down
+    unanswered: bool = False  # the database gave no answer: the refusal may name its start
 
 
 def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:
@@ -71,6 +75,25 @@ def _store_unavailable_exc():
     from ...store import errors as store_errors
 
     return store_errors.StoreUnavailable
+
+
+def _lost_store_excs() -> tuple[type[BaseException], ...]:
+    """What a sign-in step answers as a 503, never as a wrong try: the store is down or busy, or the transaction
+    lost to another one."""
+    from ...store import errors as store_errors
+
+    return _store_unavailable_exc(), store_errors.TransactionConflict
+
+
+def _store_refusal(exc: BaseException) -> SignInOutcome:
+    """The 503 answer to a sign-in the store could not serve; a busy store's reason goes with it."""
+    from .... import database_ask
+    from ...store import errors as store_errors
+
+    return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503,
+                         busy_reason=store_errors.busy_reason(exc) or "",
+                         rights_refused=store_errors.rights_refused(exc),
+                         unanswered=database_ask.unanswered(exc))
 
 
 def _permission_denied_exc():
@@ -103,11 +126,14 @@ def _spool_store_state(down: bool, reason: str) -> None:
     import os
 
     try:
-        from .... import config, modules
+        from .... import events
         from ...store import audit_spool
 
-        if "enterprise" not in modules.enabled(config.load()):
-            return  # with the module off nothing is written
+        try:
+            if not events.enterprise_log():
+                return  # with the module off nothing is written
+        except events.EventStoreUnknown:
+            pass  # damaged settings: the event waits in the spool like every other one
 
         root = getattr(os, "geteuid", lambda: -1)() == 0
         audit_spool.spool_event(
@@ -133,15 +159,17 @@ def _note_store_state(down: bool, reason: str = "") -> None:
 def store_check() -> bool:
     """The store check every Enterprise sign-in surface makes before it answers: one `ctx.public_policy()` read.
 
-    True when the store answered. With the store unreachable or a restore pending, StoreUnavailable (the surface
-    answers 503 `ent_db_unavailable`) unless break-glass `login="off"` is on, which overlays multi-user login off:
-    then False, and the surface answers as it does with multi-user login off. The first finding of the store down in
-    this process, and its return, each spool one `enterprise.db_state` event; every refusal writes a journal line."""
-    from ...store import break_glass
+    True when the store answered. An unreachable store or pending restore raises StoreUnavailable
+    (HTTP 503 `ent_db_unavailable`). Legacy files cannot disable sign-in. This process spools one
+    `enterprise.db_state` event at each outage and recovery and logs every refusal."""
+    from ...store import audit_spool, break_glass
 
     try:
         _store().read.public_policy()
     except _store_unavailable_exc() as exc:
+        # The audit event is emitted only once per transition. Report an unusable buffer on every outage reply.
+        if type(exc) is _store_unavailable_exc():
+            audit_spool.check_service_spool_parent()
         _note_store_state(True, str(getattr(exc, "reason", "") or ""))
         if break_glass.is_active():
             return False

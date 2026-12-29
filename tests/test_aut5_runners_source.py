@@ -23,4 +23,6 @@ def test_the_runner_connects_ends_and_notices_a_closed_browser(name):
     assert "endOwnBrowser(proc)" in text and "proc.kill(" not in text, "ends the browser some other way"
     assert re.search(r'for \(const sig of \["SIGINT", "SIGTERM"\]\) process\.once\(sig, \(\) => \{ cleanup\(\); process\.exit\(2\); \}\)', text), "no signal cleanup"
     assert re.search(r"ws\.onclose\b", text), "no close handler"
+    assert "announcedPort(proc," in text and "DevToolsActivePort" not in text, "reads the port file, which can block"
+    assert "endRun(" in text or text.rstrip().endswith("process.exit(0);"), "waits for open handles at its end"
     assert re.search(r"ws\.readyState !== WebSocket\.OPEN", text), "send does not check the socket"

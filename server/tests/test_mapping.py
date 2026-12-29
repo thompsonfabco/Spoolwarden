@@ -1,5 +1,6 @@
 """Mapping job (slot test + calibration as one job per printer), `printer map` / `printer unpin` CLI."""
 import json
+import os
 import threading
 import time
 
@@ -77,6 +78,13 @@ def no_job_outlives_its_test():
         for k in held:
             mapping._WRITERS[k]["map"] = False
     pytest.fail(f"a mapping job still held {held} 5 s after the test ended")
+
+
+@pytest.fixture(autouse=True)
+def no_disk_flush(monkeypatch):
+    """A job flushes its records some 25 times and no test here is about what survives a power cut: with the flushes left
+    in, a slow disk made a finished job miss the time limit of `wait_done`."""
+    monkeypatch.setattr(os, "fsync", lambda fd: None)
 
 
 @pytest.fixture

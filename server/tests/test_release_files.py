@@ -7,6 +7,8 @@ import sys
 import pytest
 from pathlib import Path
 
+from spoolwarden import release
+
 ROOT = Path(__file__).resolve().parents[2]
 WF = ROOT / ".github" / "workflows"
 
@@ -171,6 +173,9 @@ def test_release_notes_are_written_for_the_current_version():
     text = _read(".github/workflows/release.yml")
     assert 'release-notes/v$version.md' in text and "body_path: release-notes/v${{ needs.version.outputs.version }}.md" in text
     version = _version("server/spoolwarden/__init__.py")
+    if release.unpublished(version):      # a build from unstable is never tagged: it has no notes of its own
+        assert not (ROOT / "release-notes" / f"v{version}.md").exists()
+        return
     notes = _read(f"release-notes/v{version}.md")
     assert re.match(rf"# (filament-kit|Spoolwarden) {re.escape(version)}$", notes.split(chr(10))[0]) and len(notes) > 200
 
@@ -183,7 +188,7 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.8.2"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.9.0"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
@@ -255,7 +260,10 @@ def test_release_ships_no_ops_export_script():
 
 def test_install_hands_over_to_modules_apply():
     text = _read("install/install.sh")
-    assert "exec /usr/local/bin/spoolwarden modules apply" in text
+    assert 'cli = "/usr/local/bin/spoolwarden"' in text
+    assert 'if (( GUIDED )); then request_phase guided; else request_phase modules; fi' in text
+    assert text.index("request_phase gate") < text.index("request_phase modules")
+    assert text.index('argv = [cli, "modules", "apply"]') < text.index("os.execv(cli, argv)")
     assert "--mode" in text
     assert "Install mode: 1) server 2) station 3) all-in-one 4) custom [1]" in text
     assert "Server address (name or IP): " in text
@@ -464,7 +472,7 @@ def _run_part(script, venv, env, tmp_path):
 def test_install_modules_closed_before_address_check(tmp_path):
     # --modules station,printers: printers pulls in the server, so no server address is needed (no terminal here)
     venv, env = _stub_venv(tmp_path)
-    part = _install_part("# A custom list is closed first", '[ "$NEED_ADDR" -eq 1 ] || SERVER_ADDR=""')
+    part = _install_part("# A custom list is closed first", "# END words checked early")
     script = ('die() { echo "error: $*" >&2; exit 1; }\nbad_addr() { return 1; }\n'
               'MODE=custom\nCUSTOM=",station,printers"\nSERVER_ADDR=""\n' + part +
               'echo "NEED=$NEED_ADDR CUSTOM=$CUSTOM"\n')
@@ -477,7 +485,7 @@ def test_install_modules_closed_before_address_check(tmp_path):
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_modules_station_alone_still_needs_address_without_terminal(tmp_path):
     venv, env = _stub_venv(tmp_path)
-    part = _install_part("# A custom list is closed first", '[ "$NEED_ADDR" -eq 1 ] || SERVER_ADDR=""')
+    part = _install_part("# A custom list is closed first", "# END words checked early")
     script = ('die() { echo "error: $*" >&2; exit 1; }\nbad_addr() { return 1; }\n'
               'MODE=custom\nCUSTOM=",station"\nSERVER_ADDR=""\n' + part)
     r = _run_part(script, venv, env, tmp_path)
@@ -487,7 +495,7 @@ def test_install_modules_station_alone_still_needs_address_without_terminal(tmp_
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_modules_unknown_name_fails(tmp_path):
     venv, env = _stub_venv(tmp_path)
-    part = _install_part("# A custom list is closed first", "# A station whose server is on another machine")
+    part = _install_part("# A custom list is closed first", "# END words checked early")
     from spoolwarden import modules
     r = _run_part('MODE=custom\nCUSTOM=",bogus"\n' + part, venv, env, tmp_path)
     assert r.returncode == 1 and "bogus" in r.stderr and "use feature names from:" in r.stderr
@@ -565,7 +573,10 @@ def test_install_set_is_collected_and_station_address_feeds_server_addr(tmp_path
     a = text.index("# --set KEY=VALUE")
     b = text.index("# Checked before anything is installed")
     script = ('die() { echo "error: $*" >&2; exit 1; }\nusage() { exit 2; }\nbad_addr() { return 1; }\n'
-              + text[a:b] + 'echo "MODE=$MODE SERVER=$SERVER_ADDR"; printf "%s\n" "$SETS"\n')
+              # The parser now lives inside prepare_install. End the function
+              # before any install work and run its real argument handling.
+              + text[a:b] + '}\nprepare_install "$@"\n'
+              + 'echo "MODE=$MODE SERVER=$SERVER_ADDR"; printf "%s\n" "$SETS"\n')
     f = tmp_path / "args.sh"
     f.write_text(script, newline="\n")
     import subprocess
@@ -890,7 +901,7 @@ def _wrapper_run(tmp_path, *args) -> str:
     import subprocess
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    for name, body in (("id", 'echo 0'), ("runuser", 'shift 3; echo "as-user $*"'),
+    for name, body in (("id", 'echo 0'), ("getent", "exit 2"), ("runuser", 'shift 3; echo "as-user $*"'),
                        ("prog", 'echo "as-root $*"')):
         f = stubs / name
         f.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8", newline="\n")
@@ -1038,7 +1049,8 @@ def _wrapper_status(tmp_path, *, uid="0", folder=True, prog='echo "paired 192.0.
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     prog_body = f'echo "as-caller $*" >> log\nif [ "$1" = station ]; then {prog}; fi'
-    for name, body in (("id", f"echo {uid}"), ("runuser", 'shift 3; echo "as-user $*" >> log'), ("prog", prog_body)):
+    for name, body in (("id", f"echo {uid}"), ("getent", "exit 2"),
+                       ("runuser", 'shift 3; echo "as-user $*" >> log'), ("prog", prog_body)):
         f = stubs / name
         f.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8", newline="\n")
         f.chmod(0o755)
@@ -1184,6 +1196,12 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     assert "filament-kit-1.2.3.tar.gz" not in listed + files            # the tarball under the new name only
     assert "spoolwarden.apk" in listed and "filament-kit.apk" not in listed + files     # the APK too
     assert "filament-kit-sync-" not in listed + files                    # and both PC sync downloads
+
+
+def test_install_guides_name_the_apk_as_the_hub_downloads_it():
+    for rel in ("docs/install-android-app.md", "docs/install-server.md"):
+        text = _read(rel)
+        assert set(re.findall(r"[\w-]+\.apk", text)) == {"spoolwarden.apk", "app.apk"}, rel
 
 
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------
@@ -1378,19 +1396,20 @@ def test_install_restore_prints_once_only_rename_notice_and_uses_features_wordin
     mods = (ROOT / "server" / "spoolwarden" / "modules.py").read_text(encoding="utf-8")
     assert "module names" not in sh and "module names" not in mods
     fns = "\n".join(re.findall(r"^(?:from_old_name|renamed_note)\(\) \{.*\}$", sh, re.M))
-    restore_block = re.search(r"# ---------- restore:.*?^fi$", sh, re.M | re.S).group(0)
+    restore_block = sh[sh.index("# ---------- restore:"):sh.index("# ---------- 4. install mode")]
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "filament-kit").write_text("#!/bin/sh\n", encoding="utf-8")
     script = (
         fns + "\nOLD_NAME=0\nif from_old_name bin; then OLD_NAME=1; fi\n"
         "RESTORE=/tmp/b.zip\n"
-        + restore_block.replace("/usr/local/bin/spoolwarden", "echo")
+        + 'request_phase() { printf "request <%s> <%s>\\n" "$1" "$2"; }\n'
+        + restore_block
     )
     r = subprocess.run([_bash(), "-c", script], cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert r.stdout.count("filament-kit is now called Spoolwarden. The command is spoolwarden; filament-kit still works for now.") == 1
-    assert "restore --yes /tmp/b.zip" in r.stdout
+    assert r.stdout.rstrip().endswith("request <restore> </tmp/b.zip>")
 
 
 def test_android_workflow_checks_nonzero_test_count_and_uploads_results():

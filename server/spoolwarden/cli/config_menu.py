@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import copy
 
-from .. import alerts, alerts_api, config, library, locations_cli, menu_ui, modules, output, spools_cli, storage, storage_api, voice_cli
+from .. import alerts, alerts_api, config, datastore_mode, datastore_status, library, locations_cli, menu_ui, modules, moved_store, output, security_limits, spools_cli, storage, storage_api, voice_cli
 from ..bridge import registry
 from ..core.constants import Timeouts
 from ..spoolman import Spoolman, SpoolmanError
-from . import context
+from . import config_security, context
 from .cmd_station import _speaker_count
 from .common import KEY_FILE, WEB_PASSPHRASE, GroupMissing, _Ended, _Remove, _Sentence, _changes_word, _cli_text, _lower_first
+from .intake_corrections import _guard_corrections
 from .config_items import (
     _APPLY_KEYS,
     _GROUP_ITEMS,
+    _has_readers,
     _GROUPS,
     _ITEMS,
     FEATURES_ROW,
@@ -21,7 +23,7 @@ from .config_items import (
     _check_general,
     _general_value,
     _group_note,
-    _history_use,
+    _history_hint,
     _item_note,
     _set_path,
 )
@@ -52,6 +54,8 @@ class _ConfigMenu(_ConfigSaveMixin):
             return _alert_value(alerts.load(), it.alert)
         if it.voice:
             return (self.voice_view() or {}).get(it.voice)
+        if it.security:
+            return config_security.stored(it, self.cfg if cfg is None else cfg)
         return _general_value(self.cfg if cfg is None else cfg, it.key)
 
     def voice_view(self) -> dict | None:
@@ -73,6 +77,8 @@ class _ConfigMenu(_ConfigSaveMixin):
     def show(self, it: _Item, value) -> str:
         if it.kind == "secret":
             return "will be removed" if value is _Remove else "new value, not saved yet" if value else ""
+        if it.security and not config_security.known(it, value):
+            return config_security.words("unknown")
         if it.kind == "choice":
             return dict(it.choices).get(value, str(value))
         if it.kind == "bool":
@@ -88,9 +94,19 @@ class _ConfigMenu(_ConfigSaveMixin):
     def row_value(self, it: _Item) -> str:
         if it.kind == "secret":
             gone = self.staged.get(it.id) is _Remove
-            text = "set" if self.is_set(it) else "not set"
+            try:
+                text = "set" if self.is_set(it) else "not set"
+            except datastore_mode.DatastoreRefused as exc:
+                fields = datastore_status.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {fields['action']}"
+            except moved_store.Unreachable:
+                return "not read: the database does not answer"
             return text + ("  (will be removed)" if gone else "  (not saved)" if it.id in self.staged else "")
         v = self.value(it)
+        if self.printers_only(it):
+            return _cli_text("settings_security_public_printers_only")
+        if it.security and (state := config_security.state(it, v, self.cfg)) != "ok":
+            return config_security.words(state)
         text = self.show(it, v)
         if it.id in self.staged and it.kind != "secret":
             text += "  (not saved" + ("; restarts the Hub" if it.restarts else "") + ")"
@@ -154,6 +170,7 @@ class _ConfigMenu(_ConfigSaveMixin):
                 return False
             self._delete_waiting = False
             return True
+        _guard_corrections(self.cfg)
         count = sc.state(self.cfg).get("count") or 0
         if count > 0:
             key = "cli_config_share_corrections_delete_ask" if count != 1 else "cli_config_share_corrections_delete_ask_one"
@@ -165,10 +182,50 @@ class _ConfigMenu(_ConfigSaveMixin):
             self._delete_waiting = False
         return True
 
+    def printers_only(self, it: _Item) -> bool:
+        """The public-address switch with an earlier yes that covered printers only, and no change staged."""
+        return (it.id == "changes" and it.id not in self.staged
+                and security_limits.public_state(self.cfg) == "printers")
+
+    def _edit_printers_only(self, it: _Item) -> None:
+        """Both answers are offered: a plain switch could only turn the rest on."""
+        self.ui.say(_cli_text("settings_security_public_printers_only_explain"))
+        rows = [menu_ui.Row(_cli_text(key)) for key in ("settings_security_public_allow_all", "common_turn_off")]
+        sc = menu_ui.Screen(f"choice-{it.id}", it.label, rows, leave="back", empty_leaves=True, prompt="Number (Enter keeps it): ")
+        ev = self.ui.choose(sc, True)
+        if ev[0] == "eof":
+            raise _Ended
+        if ev[0] != "open":
+            self.ui.say("Unchanged.")
+            return
+        self.staged[it.id] = ev[1] == 0    # "off" reads like the stored value of this switch, and is a change all the same
+        self.ui.say("Changed, not saved yet.")
+
+    def _edit_security_switch(self, it: _Item) -> None:
+        if self.printers_only(it):
+            return self._edit_printers_only(it)
+        new = self.value(it) is not True
+        if new != self.stored(it) and (question := config_security.question(it, new)):
+            yes = self.ui.yesno(question)
+            if yes is None:
+                raise _Ended
+            if not yes:
+                self.ui.say("Unchanged.")
+                return
+        self.stage(it, new)
+
     def edit(self, it: _Item) -> None:
         ui = self.ui
         if it.kind == "secret":
             return self.edit_secret(it)
+        if it.security:
+            # A switch the policy decides, or may decide, is not changed here.
+            state = config_security.state(it, self.value(it), self.cfg)
+            if state == "governed" or (it.id == "trusted" and state != "ok"):
+                ui.say(config_security.words(state))
+                return
+            if it.kind == "bool":
+                return self._edit_security_switch(it)
         if it.kind == "bool":
             new = not bool(self.value(it))
             if it.id == "share_corrections" and not self._edit_share_corrections(new):
@@ -194,8 +251,10 @@ class _ConfigMenu(_ConfigSaveMixin):
             return
 
     def stage(self, it: _Item, value) -> None:
-        if value == self.stored(it) or (it.id in self.staged and self.staged[it.id] == value):
-            if value == self.stored(it):
+        # printers only reads as off too: an "off" chosen there is a change all the same
+        same = value == self.stored(it) and not (it.id == "changes" and security_limits.public_state(self.cfg) == "printers")
+        if same or (it.id in self.staged and self.staged[it.id] == value):
+            if same:
                 self.staged.pop(it.id, None)
             self.ui.say("Unchanged.")
         else:
@@ -266,6 +325,7 @@ class _ConfigMenu(_ConfigSaveMixin):
         from .. import intake, share_corrections as sc
 
         order = intake.reader_order(cfg)
+        _guard_corrections(cfg)
         sc_st = sc.state(cfg)
         sc_count = sc_st.get("count") or 0
         if not order:
@@ -275,7 +335,11 @@ class _ConfigMenu(_ConfigSaveMixin):
         names = {"local": "On this Hub", "cloud": "Cloud (Claude)"}
         text = " then ".join(names[r] for r in order)
         if "cloud" in order:
-            text += f"{sep}{self.value(_ITEMS['reads'])} reads a day{sep}key {'set' if self.key_set() else 'not set'}"
+            try:
+                key = "set" if self.key_set() else "not set"
+            except moved_store.Unreachable:
+                key = "not read: the database does not answer"
+            text += f"{sep}{self.value(_ITEMS['reads'])} reads a day{sep}key {key}"
         if sc_st.get("saved"):
             text += f"{sep}{output.fill(_cli_text('cli_status_share_corrections_on'), count=sc_count)}"
         elif sc_count > 0:
@@ -295,18 +359,26 @@ class _ConfigMenu(_ConfigSaveMixin):
             return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v), total=len(now),
                                   grams=self.value(it["alert_low"]), warn=self.value(it["alert_warn"])).replace(" · ", sep), False
         if gid == "reader":
-            return self._reader_summary(cfg, sep)
+            try:
+                return self._reader_summary(cfg, sep)
+            except datastore_mode.DatastoreRefused as exc:
+                fields = datastore_status.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {fields['action']}", True
         if gid == "backups":
             return f"Nightly backups kept {self.value(it['days'])} days", False
         if gid == "network":
             url = self.value(it["public"])
             return (f"Public address {url}" if url else "Public address not set"), False
-        if gid == "passphrase":
-            return ("set" if self.passphrase_set() else "not set"), False
+        if gid == "security":
+            return f"Web passphrase {'set' if self.passphrase_set() else 'not set'}", False
         if gid == "catalog":
             if "library" not in on:
                 return f"off: switch it on in Features ({FEATURES_ROW})", True
-            st = library.status()
+            try:
+                st = library.status()
+            except datastore_mode.DatastoreRefused as exc:
+                fields = datastore_status.refusal_fields(exc)
+                return f"{fields['message']} ({exc.reason}). {fields['action']}", True
             return (f"Version {st['version']}" if st["source"] != "none" else "Not downloaded yet"), False
         if "station" not in on:
             return f"off: switch it on in Features ({FEATURES_ROW})", True
@@ -318,10 +390,9 @@ class _ConfigMenu(_ConfigSaveMixin):
     def key_set(self) -> bool:
         if "apikey" in self.staged:
             return self.staged["apikey"] is not _Remove
-        try:
-            return bool((config.paths().etc / KEY_FILE).read_text(encoding="utf-8").strip())
-        except OSError:
-            return False
+        if context._key_in_database():
+            return context.key_stored()
+        return bool(context.read_key())
 
     def passphrase_set(self) -> bool:
         return "passphrase" in self.staged or (config.paths().etc / WEB_PASSPHRASE).exists()
@@ -357,9 +428,9 @@ class _ConfigMenu(_ConfigSaveMixin):
         if local:
             add("address", ("On this Hub",))
             add("tier")
-        use = _history_use()
-        add("keep", ("Recently added",), f"  Now {use['count']} record{'' if use['count'] == 1 else 's'}, {use['photo_bytes'] / 1e6:.1f} MB of photos")
+        add("keep", ("Recently added",), _history_hint())
         from .. import share_corrections as sc
+        _guard_corrections(self.cfg)
         sc_count = sc.state(self.cfg).get("count") or 0
         add("share_corrections", ("Share corrections",),
             f"  {output.fill(_cli_text('cli_config_share_corrections_waiting_extra'), count=sc_count)}" if sc_count > 0 else "")
@@ -378,7 +449,9 @@ class _ConfigMenu(_ConfigSaveMixin):
             for iid in _GROUP_ITEMS[gid]:
                 if iid == "spoolman" and not ("server" in on and "spoolman" not in on):
                     continue
-                if iid == "changes" and "web" not in on:
+                if not config_security.applies(_ITEMS[iid], on):
+                    continue
+                if iid == "reader_only" and not _has_readers(self.cfg):
                     continue
                 if _ITEMS[iid].voice and self.voice_view() is None:
                     continue
@@ -389,18 +462,37 @@ class _ConfigMenu(_ConfigSaveMixin):
             "backups": ["Back up now: sudo spoolwarden backup create", "Restore: sudo spoolwarden restore <zip>"],
             "catalog": ["Update now: sudo spoolwarden catalog update", "Catalog token: sudo spoolwarden catalog token"],
             "network": ["Firewall rules: spoolwarden remote firewall"],
+            "security": ["New setup code: sudo spoolwarden setup-code --new", "Backup password: sudo spoolwarden backup password",
+                         "API clients: sudo spoolwarden inventory api-clients list"],
             "voice": ["Test the voice: sudo spoolwarden weigh-station voice-test"],
         }.get(gid, [])
+        if gid == "backups":
+            from ..enterprise.store.restore import command
+            words = command.NO_RESTORE_WORDS.get(command.page_restore())
+            if words:
+                from ..station.page import say
+                after[-1] = say(words)
         sc = menu_ui.Screen(f"group-{gid}", f"Settings > {title}", rows, actions=tuple(actions),
                             save="" if self.embedded else "save", leave="back", changes=len(self.staged), after=tuple(after))
         return sc, targets
 
+    def _drawn(self, draw, last):
+        """`draw()`, or the screen drawn last when the database does not answer: the waiting changes stay."""
+        try:
+            return draw()
+        except moved_store.Unreachable:
+            if last is None:
+                raise
+            (last[0] if isinstance(last, tuple) else last).changes = len(self.staged)
+            return last
+
     def run(self) -> int:
         from .printer_menu import _printers_screen
 
-        ui, show = self.ui, True
+        ui, show, screen = self.ui, True, None
         while True:
-            ev = ui.choose(self.main_screen(), show)
+            screen = self._drawn(self.main_screen, screen)
+            ev = ui.choose(screen, show)
             show = False
             if ev[0] == "eof":
                 raise _Ended
@@ -412,7 +504,12 @@ class _ConfigMenu(_ConfigSaveMixin):
             elif ev[0] == "open":
                 i = ev[1]
                 if i < len(_GROUPS):
-                    self.group(_GROUPS[i][0])
+                    try:
+                        self.group(_GROUPS[i][0])
+                    except datastore_mode.DatastoreRefused as exc:
+                        fields = datastore_status.refusal_fields(exc)
+                        ui.error(f"{fields['message']} ({exc.reason}). {fields['action']}")
+                        self.rc = self.rc or output.FAILED
                 elif i == len(_GROUPS):
                     _printers_screen(ui)
                 else:
@@ -441,9 +538,10 @@ class _ConfigMenu(_ConfigSaveMixin):
             return
         if gid == "storage":
             return self.storage_editor().run()
-        show = True
+        show, drawn = True, None
         while True:
-            sc, targets = self.group_screen(gid)
+            drawn = self._drawn(lambda: self.group_screen(gid), drawn)
+            sc, targets = drawn
             if gid == "reader" and not ({"ai_intake", "local_intake"} & self.features_on()):
                 sc.rows, targets = sc.rows[-2:], targets[-2:]
             ev = ui.choose(sc, show)
@@ -467,10 +565,16 @@ class _ConfigMenu(_ConfigSaveMixin):
         ui = self.ui
         if letter == "c":
             ui.say("Checking the key…")
+            context._key_in_database()
             ok, text = context.check_key()
             ui.say(text if ok else f"{text}.")
         elif letter == "x" and gid == "reader":
-            if not self.key_set():
+            try:
+                stored = self.key_set()
+            except moved_store.Unreachable:
+                ui.say("The key is not read: the database does not answer.")
+                return
+            if not stored:
                 ui.say("No key is set.")
                 return
             yes = ui.yesno("Remove the Anthropic API key? Label Reader: Cloud (Claude) stops reading labels until a new key is set.")

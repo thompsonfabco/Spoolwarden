@@ -20,7 +20,7 @@ export function workshopViews(month, zone, printer) {
           quiet: { enabled: quiet._control.checked, start: start._control.value, end: end._control.value, zone: digestZone._control.value } });
       } else {
         const r = await fetch("/setup/api/" + path, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
-        if (!r.ok) throw new Error((await r.json()).error);
+        if (!r.ok) { const d = await r.json(); throw new Error(globalThis.SW.unconfirmedText(d) || d.error); }
         data = await r.json();
       }
       cadence._control.value = data.cadence;

@@ -1,6 +1,8 @@
 """Shared constants, UI metadata, auth/RBAC state, and caching helpers for the intake web app."""
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -16,7 +18,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from ... import audit_read, config, event_sink, lan, modules
+from ... import audit_read, config, datastore_mode, event_sink, lan
 from ...core.constants import BodyLimit, Timeouts
 from ...intake import CapReached
 from .. import pages
@@ -25,6 +27,8 @@ from ..errors import Problem
 log = logging.getLogger(__name__)
 
 MAX_HINT = 2000
+POLICY_UNREADABLE = "policy_unreadable"  # StoreUnavailable.reason of a stored policy that cannot be read (F31)
+POLICY_REPAIRABLE = (POLICY_UNREADABLE, "policy_missing")  # the reasons `enterprise policy repair` clears: damaged, blank or none
 EXPORT_MAX = 20 * 1024 * 1024  # a CSV passed on to a phone: larger is refused, not cut
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
@@ -62,6 +66,15 @@ HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
 }
+
+
+def _auth_on(load_config) -> bool:
+    """Whether the intake's gate reads the database policy. Damaged settings do not stop it; `_need_settings` refuses
+    whoever passes the gate."""
+    from ... import enterprise
+    if load_config is config.load:
+        load_config = config.load_bootstrap     # the gate needs `modules` only, a file key
+    return enterprise.sign_in_gate(load_config)[0]
 
 
 def icon_png(size: int = 180) -> bytes:
@@ -123,6 +136,10 @@ def _text(b: dict, key: str, *, required: bool = True) -> str:
     return v.strip()
 
 
+class SessionEnded(Exception):
+    """The session that passed the sign-in check is no longer valid when the policy is read in its name."""
+
+
 class KitCap:
     """The kit server's daily label-read cap, taken and refunded through its API."""
 
@@ -172,6 +189,20 @@ def _colours(shared: dict) -> dict:
             ),
         }
     return out
+
+
+def _policy_unreadable(exc: BaseException | None) -> bool:
+    """Is `exc` the refusal of a stored policy that is damaged, blank or missing (`enterprise policy repair` clears it)?"""
+    return getattr(exc, "reason", None) in POLICY_REPAIRABLE
+
+
+def _busy_reason(exc: BaseException | None) -> str | None:
+    """The reason of a busy database (errors.busy_reason), else None; None without the Enterprise store."""
+    try:
+        from ...enterprise.store.errors import busy_reason
+    except ImportError:
+        return None
+    return busy_reason(exc) if exc is not None else None
 
 
 class IntakeStateMixin:
@@ -251,26 +282,83 @@ class IntakeStateMixin:
 
     @staticmethod
     def _is_store_unavailable(exc: BaseException) -> bool:
+        from ... import datastore_mode
+        if datastore_mode.refusal_from(exc) is not None:   # a database mode refusal: 503 with its reason (NV13)
+            return True
         try:
-            from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+            from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable, busy_reason
 
-            return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+            return (isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+                    or busy_reason(exc) is not None)
         except Exception:  # noqa: BLE001
             return False
 
-    def _db_unavailable_page(self) -> HTMLResponse:
-        return HTMLResponse(pages.db_unavailable(self.shared, self.base), 503, headers=HEADERS)
+    def _db_unavailable_page(self, request: Request, exc: BaseException | None = None) -> HTMLResponse:
+        from ... import datastore_mode
+        refused = datastore_mode.refusal_from(exc) if exc is not None else None
+        fields = datastore_mode.refusal_fields(refused) if refused is not None else None
+        busy = refused is None and _busy_reason(exc) is not None
+        rights = False    # a rights check refused: the database answers
+        if refused is None and exc is not None:
+            from ...enterprise.store.errors import rights_refused
+            rights = rights_refused(exc)
+        return HTMLResponse(pages.db_unavailable(self.shared, self.base, fields, damaged_policy=_policy_unreadable(exc),
+                                                 busy=busy, rights=rights,
+                                                 query=request.url.query),
+                            503, headers={**HEADERS, "Retry-After": "2", "Cache-Control": "no-store"} if busy else HEADERS)
 
     @staticmethod
-    def _db_unavailable_json() -> JSONResponse:
+    def _datastore_refusal_json(refused, source: BaseException | None = None) -> JSONResponse:
+        """A database mode refusal as the web unit answers it: 503, the reason, its action (NV13); an add that stopped
+        part-way also lists the spools it already made."""
+        from ... import datastore_mode
+        fields = datastore_mode.refusal_fields(refused)
+        partial = getattr(source, "partial", None)    # `source` an AddFailed wrapping the refusal: its spools
+        extra = {"partial_spool_ids": list(partial.spool_ids)} if partial is not None else {}
+        return JSONResponse({"error": fields["message"], **fields, **extra}, 503, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def _db_unavailable_json(exc: BaseException | None = None) -> JSONResponse:
+        from ... import datastore_mode
         from ...station.page import catalogue_text
 
-        msg = catalogue_text(
+        refused = datastore_mode.refusal_from(exc) if exc is not None else None
+        if refused is not None:
+            return IntakeStateMixin._datastore_refusal_json(refused, exc)
+
+        reason = _busy_reason(exc)
+        if reason:
+            return JSONResponse(
+                {"error": "ent_db_unavailable", "code": "ent_db_unavailable",
+                 "message": catalogue_text("ent_db_busy", "Enterprise database is busy. Try again."), "reason": reason},
+                status_code=503,
+                headers={"Cache-Control": "no-store", "Retry-After": "2"},
+            )
+
+        switch = datastore_mode.switch_on_refusal()
+        if switch is not None:
+            fields = datastore_mode.refusal_fields(switch)
+            return JSONResponse({"error": fields["code"], **fields}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
+        damaged = _policy_unreadable(exc)
+        if not damaged and exc is not None:
+            from ...enterprise.store import errors as store_errors, refused as store_refused
+            if store_errors.rights_refused(exc):
+                return JSONResponse(
+                    {"error": "ent_db_unavailable", "code": "ent_db_unavailable",
+                     "message": store_refused.sign_in_words(), **datastore_mode.db_unavailable_fields()},
+                    status_code=503, headers={"Cache-Control": "no-store"})
+        msg = (catalogue_text(
+            "ent_policy_unreadable_banner",
+            "The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: "
+            "sudo {command} enterprise policy repair",
+        ) if damaged else catalogue_text(
             "ent_db_unavailable_banner",
             "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-        )
+        ))
         return JSONResponse(
-            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": msg},
+            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": msg,
+             **({"reason": exc.reason} if damaged else {}), **datastore_mode.db_unavailable_fields()},
             status_code=503,
             headers={"Cache-Control": "no-store"},
         )
@@ -285,8 +373,7 @@ class IntakeStateMixin:
 
     def _public_policy(self):
         """Read `ctx.public_policy()` via this unit's read handle."""
-        cfg = self.tools.cfg()
-        if "enterprise" not in modules.enabled(cfg):
+        if not _auth_on(self.tools.cfg):
             return None
         from ...enterprise.store import break_glass
 
@@ -295,6 +382,12 @@ class IntakeStateMixin:
         from ...enterprise import store
 
         return store.get(self._store_process).read.public_policy()
+
+    def _need_settings(self) -> None:
+        """Refuse a caller who passed the gate while the Hub settings are damaged (503 `recovery_required`). Where the
+        mode does not force sign-in, the gate has already read the settings."""
+        if datastore_mode.enterprise_auth_forced():
+            datastore_mode.read_settings(self.tools.cfg)
 
     def _enterprise_login_required(self) -> bool:
         pub = self._public_policy()
@@ -313,7 +406,8 @@ class IntakeStateMixin:
     def _session_user(self, request: Request) -> dict | None:
         from ...enterprise import store
         from ...enterprise.sessions import session_token
-        from ...enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        from ...enterprise.store.errors import (RoleCheckError, SchemaIncompatibleError, StoreUnavailable,
+                                                TransactionConflict)
 
         tok = session_token(request.cookies)
         if not tok:
@@ -324,7 +418,7 @@ class IntakeStateMixin:
                 if row is None:
                     return None
                 return self._row_to_session_user(row)
-        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
+        except (StoreUnavailable, TransactionConflict, RoleCheckError, SchemaIncompatibleError):
             raise
         except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
             return None
@@ -367,11 +461,46 @@ class IntakeStateMixin:
     def _emit_auth_denied(path: str, method: str, actor: dict) -> None:
         try:
             event_sink.emit("auth.denied", {"type": "hub", "id": path}, {"method": method, "path": path}, actor=actor)
-        except Exception:
-            pass
+        except Exception as exc:
+            from ... import datastore_mode
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
+
+    @contextlib.contextmanager
+    def _session_tx(self, request: Request):
+        """The transaction in which this process reads the policy and the custom roles. None in the Hub: it opens its
+        own task context. The web unit's only role, `sw_web_r`, may open no task context and reads the policy only as
+        the signed-in user, so it reads in that session; a session that ended meanwhile reads nothing."""
+        if self._store_process != "web":
+            yield None
+            return
+        from ...enterprise import store
+        from ...enterprise.sessions import session_token
+
+        token_hash = hashlib.sha256((session_token(request.cookies) or "").encode("utf-8")).digest()
+        with store.get(self._store_process).read.user(token_hash) as (tx, row):
+            if row is None:
+                raise SessionEnded()
+            yield tx
+
+    def _load_policy(self, request: Request) -> dict:
+        """The policy in force for a signed-in request, read with this process's own database role."""
+        from ...enterprise import policy
+        from ...enterprise.store.errors import StoreUnavailable
+
+        try:
+            if self._store_process != "web":
+                return policy.load_policy()
+            with self._session_tx(request) as tx:
+                return policy.load_policy(tx=tx, apply_break_glass=False)     # the web unit does not read that switch
+        except policy.PolicyError as exc:       # a damaged document is refused like one that is missing
+            log.error("the stored Enterprise policy cannot be read: %s", exc)
+            raise StoreUnavailable("policy document unreadable", reason=POLICY_UNREADABLE) from exc
 
     @classmethod
-    def _rbac_denied(cls, user: dict, method: str, path: str) -> bool:
+    def _rbac_denied(cls, user: dict, method: str, path: str, session_tx=contextlib.nullcontext) -> bool:
+        """Does the user's role lack the right this route needs? `session_tx`: opens the transaction a custom role is
+        read in (`_session_tx`); without it the Hub's own task context is used."""
         from ...enterprise import rbac
 
         perm = rbac.route_permission(method, path)
@@ -382,15 +511,15 @@ class IntakeStateMixin:
         builtin_perms = cls._builtin_permissions(role_id)
         if builtin_perms is not None:
             return builtin_perms.get(fn_key, rbac.NA) < need
-        return not rbac.allows(role_id, fn_key, need)
+        with session_tx() as tx:
+            return not rbac.allows(role_id, fn_key, need, tx=tx)
 
-    @staticmethod
-    def _step_up_denied(user: dict, method: str, path: str) -> dict | None:
+    def _step_up_denied(self, request: Request, user: dict, path: str) -> dict | None:
         """`signin.step_up_requirement` for the session's principal on this route."""
-        from ...enterprise import policy, rbac
+        from ...enterprise import rbac
         from ...enterprise.auth import signin
 
-        perm = rbac.route_permission(method, path)
+        perm = rbac.route_permission(request.method, path)
         if perm is None:
             return None
         fn_key, need = perm
@@ -409,7 +538,7 @@ class IntakeStateMixin:
                     auth_time=datetime.fromtimestamp(0, tz=timezone.utc),
                 ),
             )
-        return signin.step_up_requirement(fn_key, need, principal, policy.load_policy())
+        return signin.step_up_requirement(fn_key, need, principal, self._load_policy(request))
 
     @staticmethod
     def _login_redirect(request: Request) -> RedirectResponse:
@@ -417,18 +546,38 @@ class IntakeStateMixin:
         return RedirectResponse(f"/auth/login?next={quote(target or '/intake', safe='/')}", status_code=302)
 
     def _admin_allowlist_denied(self, request: Request) -> bool:
-        cfg = self.tools.cfg()
-        if "enterprise" not in modules.enabled(cfg):
+        if not _auth_on(self.tools.cfg):
             return False
-        from ... import enterprise
         from ...setup_page import SetupPage
 
-        pol = enterprise.policy.load_policy()
-        allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+        network = self._load_policy(request).get("network") or {}
+        allowlist = network.get("admin_allowlist") or []
         if not allowlist:
             return False
-        return not SetupPage._admin_ip_allowed(request, allowlist)
+        if self._store_process != "web":
+            return not SetupPage._admin_ip_allowed(request, allowlist)
+        # the Hub's own reading of the trusted proxies needs the Hub's database role: give it the ones just read
+        return not SetupPage._admin_ip_allowed(request, allowlist, proxies=network.get("trusted_proxies") or [])
 
+    async def _unsigned_refusal(self, request: Request, refused, unavailable) -> Response | None:
+        """With sign-in for several users off whoever comes here can change the Hub, so the admin address list holds
+        every caller but this computer. `refused` and `unavailable(exc)` make this route's answers."""
+        from ...setup_page import SetupPage
+
+        def denied() -> bool:
+            # the web unit's database role reads the policy only in a signed-in session
+            if self._store_process == "web" or SetupPage._client_key(request) == "loopback":
+                return False
+            return self._admin_allowlist_denied(request)
+
+        try:
+            return refused() if await anyio.to_thread.run_sync(denied) else None
+        except Exception as exc:  # noqa: BLE001
+            if self._is_store_unavailable(exc):
+                return unavailable(exc)
+            raise
+
+    @datastore_mode.one_settings_reading
     async def _check_page_access(self, request: Request) -> tuple[dict | None, Response | None]:
         if not self._lan(request):
             return None, self._refusal(request)
@@ -436,39 +585,64 @@ class IntakeStateMixin:
             pub = await anyio.to_thread.run_sync(self._public_policy)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page()
+                return None, self._db_unavailable_page(request, exc)
             raise
-        if pub is None or "multiuser_login" not in pub.toggles_on:
-            return None, None
-        return await self._check_enterprise_page_user(request)
+        user = None
+        if pub is not None and "multiuser_login" in pub.toggles_on:
+            user, denied = await self._check_enterprise_page_user(request)
+            if denied is not None:
+                return None, denied
+        elif pub is not None:
+            denied = await self._unsigned_refusal(
+                request, lambda: self._refusal(request, reason="admin IP not allowed"),
+                functools.partial(self._db_unavailable_page, request))
+            if denied is not None:
+                return None, denied
+        try:
+            await anyio.to_thread.run_sync(self._need_settings)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_store_unavailable(exc):
+                return None, self._db_unavailable_page(request, exc)
+            raise
+        return user, None
+
+    def _page_sign_in(self, request: Request) -> Response:
+        """The answer to a page request without a valid session."""
+        if self.origin is None:
+            return self._login_redirect(request)
+        client = request.client.host if request.client else ""
+        return HTMLResponse(
+            pages.refusal(
+                self.shared,
+                self.base,
+                client,
+                reason="sign in required — open the Hub Setup Console to sign in",
+            ),
+            401,
+            headers=HEADERS,
+        )
+
+    @staticmethod
+    def _session_expired_json() -> JSONResponse:
+        return JSONResponse({"error": "session_expired", "code": "session_expired", "message": "sign in required"}, 401)
 
     async def _check_enterprise_page_user(self, request: Request) -> tuple[dict | None, Response | None]:
         try:
             user = await anyio.to_thread.run_sync(self._session_user, request)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_page()
+                return None, self._db_unavailable_page(request, exc)
             raise
         if user is None:
-            if self.origin is not None:
-                client = request.client.host if request.client else ""
-                return None, HTMLResponse(
-                    pages.refusal(
-                        self.shared,
-                        self.base,
-                        client,
-                        reason="sign in required — open the Hub Setup Console to sign in",
-                    ),
-                    401,
-                    headers=HEADERS,
-                )
-            return None, self._login_redirect(request)
+            return None, self._page_sign_in(request)
         if user.get("role_admin_class"):
             try:
                 ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
+            except SessionEnded:
+                return None, self._page_sign_in(request)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return None, self._db_unavailable_page()
+                    return None, self._db_unavailable_page(request, exc)
                 raise
             if ip_denied:
                 return None, self._refusal(request, reason="admin IP not allowed")
@@ -491,16 +665,18 @@ class IntakeStateMixin:
             user = await anyio.to_thread.run_sync(self._session_user, request)
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return None, self._db_unavailable_json()
+                return None, self._db_unavailable_json(exc)
             raise
         if user is None:
-            return None, JSONResponse({"error": "session_expired", "code": "session_expired", "message": "sign in required"}, 401)
+            return None, self._session_expired_json()
         if user.get("role_admin_class"):
             try:
                 ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
+            except SessionEnded:
+                return None, self._session_expired_json()
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return None, self._db_unavailable_json()
+                    return None, self._db_unavailable_json(exc)
                 raise
             if ip_denied:
                 return None, JSONResponse({"error": "admin_ip_denied"}, 403)
@@ -532,16 +708,18 @@ class IntakeStateMixin:
             return None
         try:
             denied = await anyio.to_thread.run_sync(
-                self._rbac_denied, user, request.method, rel_path
+                self._rbac_denied, user, request.method, rel_path, functools.partial(self._session_tx, request)
             )
             if denied:
                 actor = {"type": "user", "id": user["id"], "name": user["username"]}
                 await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
                 return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
-            step_up = await anyio.to_thread.run_sync(lambda: self._step_up_denied(user, request.method, rel_path))
+            step_up = await anyio.to_thread.run_sync(self._step_up_denied, request, user, rel_path)
+        except SessionEnded:
+            return self._session_expired_json()
         except Exception as exc:  # noqa: BLE001
             if self._is_store_unavailable(exc):
-                return self._db_unavailable_json()
+                return self._db_unavailable_json(exc)
             raise
         if step_up is not None:
             from ...enterprise.auth import signin
@@ -555,9 +733,17 @@ class IntakeStateMixin:
             return res
 
         def _can_read_audit() -> bool:
-            if "enterprise" not in modules.enabled(self.tools.cfg()):
+            if not audit_read.still_on(_auth_on(self.tools.cfg)):
                 return True
-            return audit_read.may_read(getattr(request.state, "user", None))
+            user = getattr(request.state, "user", None)
+            if user is None or self._builtin_permissions(str(user.get("role") or "")) is not None:
+                return audit_read.may_read(user)      # no custom role: nothing to read in the database
+            try:
+                with self._session_tx(request) as tx:
+                    return audit_read.may_read(user, tx=tx)
+            except Exception as exc:  # noqa: BLE001 - a role that cannot be checked reads nothing
+                log.warning("intake %s: the audit right could not be checked: %s", request.url.path, exc)
+                return False
 
         if not await anyio.to_thread.run_sync(_can_read_audit):
             audit_read.strip(res)

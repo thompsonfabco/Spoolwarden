@@ -859,7 +859,7 @@ def test_f086_twenty_starts_from_one_ipv6_address_keep_a_neighbours_login():
     for n in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
         want = 302 if n < saml_auth.MAX_PENDING_PER_CLIENT else 429
         assert attacker.get("/auth/saml/login", follow_redirects=False).status_code == want
-    assert saml_auth._consume_request_id(victim_id, time.time()) is True
+    assert saml_auth._consume_request_id(victim_id) is True
 
 
 def test_f086_the_pkce_and_oidc_stores_key_on_the_address_too(monkeypatch):
@@ -882,7 +882,7 @@ def test_f086_the_pkce_and_oidc_stores_key_on_the_address_too(monkeypatch):
         else:                                                    # refused past the cap, never evicting
             with pytest.raises(oidc_auth.PendingLimit):
                 oidc_auth._store_flow(f"a{n}", "n", "v", "r", now + n * 1e-3, "fd00:1::2")
-    assert oidc_auth._pop_flow("victim", now) is not None
+    assert oidc_auth._pop_flow("victim") is not None
 
 
 def test_f086_the_64_is_a_second_larger_cap():
@@ -1413,7 +1413,7 @@ def test_r2_f086_a4_a_hundred_addresses_never_push_out_a_neighbour():
             oidc_auth._store_flow(f"a{n}", "n", "v", "r", now + (n + 1) * 1e-3, f"fd00:1::{0x100 + n:x}")
         except oidc_auth.PendingLimit:
             refused += 1
-    assert oidc_auth._pop_flow("victim", now) is not None
+    assert oidc_auth._pop_flow("victim") is not None
     assert refused == 150 - 99                                     # the /64 holds 100; the newcomers wait
 
 

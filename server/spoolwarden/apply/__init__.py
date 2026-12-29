@@ -15,6 +15,7 @@ from .executor import (
     execute,
     finish,
     refresh_enterprise_key_mode,
+    require_key_before_change,
     step_name,
     step_names,
 )
@@ -31,6 +32,7 @@ from .systemd_units import (
     spoolman_open,
     write_avahi,
     write_hub_dropin,
+    write_hub_open_dropin,
 )
 
 __all__ = [
@@ -49,6 +51,7 @@ __all__ = [
     "refresh_enterprise_egress",
     "refresh_enterprise_key_mode",
     "refresh_station",
+    "require_key_before_change",
     "run_checked",
     "spoolman_open",
     "station_dropin",
@@ -56,4 +59,5 @@ __all__ = [
     "step_names",
     "write_avahi",
     "write_hub_dropin",
+    "write_hub_open_dropin",
 ]

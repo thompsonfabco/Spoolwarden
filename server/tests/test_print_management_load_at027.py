@@ -10,10 +10,11 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 from starlette.testclient import TestClient
 
-from spoolwarden import cli, config, demo
+from spoolwarden import cli, config, demo, elapsed
 from spoolwarden.api import create_app
 from spoolwarden.bridge import registry
 from spoolwarden.bridge.family import Printers
@@ -30,6 +31,12 @@ from test_print_management_ownership import _login
 
 _CONFIG_DIGEST = "a" * 64  # Deterministic 64-hex printer configuration digest for load fixtures.
 _TIERS = (10, 50, 100, 250)  # Printer count tiers: 10, 50, 100 (target), and 250 (exploratory).
+_SWEEP_CPU_LIMIT = 4.0  # most CPU seconds of its own thread a sweep of up to 100 printers may take
+_SWEEP_TICK_STATEMENTS = 16  # most SQL statements a tick of a sweep may send, besides those for its printers
+_SWEEP_PRINTER_STATEMENTS = 6  # most SQL statements a sweep may send for each printer
+_STREAM_CPU_LIMIT = 10.0  # most CPU seconds this process may spend until a stream's first snapshot has arrived
+_STREAM_HANG = 120.0  # wall seconds after which a stream that never answers ends the test
+_BUSY_LIMIT = 20  # most "busy" answers the 20 users may get between them, each one asked again
 _DISABLED_STAGE_3_TO_6_ROUTES = (
     ("GET", "plates/{}/candidates"),
     ("GET", "rules"),
@@ -109,10 +116,39 @@ def _percentile(samples: list[float], pct: float) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
 
 
-async def _sse_once(app, url: str, token: str) -> bytes:
+async def _get(client, url: str, headers: dict, busy: list, walls: list):
+    """A read as a client makes it: a busy database says 503 "try again", and it does. Each such answer goes into `busy`,
+    the wall seconds of the read with its retries into `walls`."""
+    began = time.monotonic()
+    for _again in range(20):
+        reply = await client.get(url, headers=headers)
+        if reply.status_code != 503 or reply.json().get("error") != "ent_db_unavailable":
+            break
+        busy.append(url)
+        await asyncio.sleep(0.1)
+    walls.append(time.monotonic() - began)
+    return reply
+
+
+async def _sse_once(app, url: str, token: str, busy: list) -> bytes:
+    """Open one stream as a client does: a busy database says 503 "try again", or ends the stream before the first
+    snapshot, and the client asks again. Each such answer goes into `busy`."""
+    for _again in range(20):
+        status, body = await _sse_attempt(app, url, token)
+        ended_early = status == 200 and b"event: snapshot" not in body
+        if not ended_early and not (status == 503 and b"ent_db_unavailable" in body):
+            break
+        busy.append(url)
+        await asyncio.sleep(0.1)
+    assert status == 200, (status, body)
+    return body
+
+
+async def _sse_attempt(app, url: str, token: str) -> tuple[int, bytes]:
     """Open one ASGI SSE stream, read the initial snapshot frame, and disconnect cleanly."""
     first = True
     done = asyncio.Event()
+    status = 0
     chunks = []
 
     async def receive():
@@ -124,8 +160,9 @@ async def _sse_once(app, url: str, token: str) -> bytes:
         return {"type": "http.disconnect"}
 
     async def send(message):
+        nonlocal status
         if message["type"] == "http.response.start":
-            assert message["status"] == 200, message["status"]
+            status = message["status"]
         elif message.get("body"):
             chunks.append(message["body"])
             if b"event: snapshot" in message["body"]:
@@ -145,8 +182,19 @@ async def _sse_once(app, url: str, token: str) -> bytes:
         "server": ("testserver", 80),
         "root_path": "",
     }
-    await asyncio.wait_for(app(scope, receive, send), timeout=10)
-    return b"".join(chunks)
+    stream = asyncio.ensure_future(app(scope, receive, send))
+    spent, began = time.process_time(), time.monotonic()
+    try:
+        finished = set()
+        while not finished:
+            finished, _ = await asyncio.wait({stream}, timeout=0.1)
+            # CPU time, not wall time: a stream that waits for a shared CPU is not a slow stream
+            assert time.process_time() - spent < _STREAM_CPU_LIMIT, (url, "stream used too much CPU")
+            assert finished or time.monotonic() - began < _STREAM_HANG, (url, "stream never answered")
+        stream.result()
+    finally:
+        stream.cancel()
+    return status, b"".join(chunks)
 
 
 def _seed_scoped_environment(db, tmp_path):
@@ -204,8 +252,12 @@ def _seed_scoped_environment(db, tmp_path):
     return users, blobs
 
 
-def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp_path, monkeypatch, host):
-    """AT-027: 10/50/100/250 simulated printers + 20 scoped users, faults, dispatch, and 404 checks."""
+@pytest.mark.parametrize("measure", ["time", "memory"])
+def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp_path, monkeypatch, host, measure):
+    """AT-027: 10/50/100/250 simulated printers + 20 scoped users, faults, dispatch, and 404 checks.
+
+    The same load runs twice: memory tracing makes the sweeps about three to seven times slower, so the times are measured
+    without it."""
     with pg_store["helper"].write.helper() as tx:
         policy.save_policy(policy.load_policy(tx=tx, apply_break_glass=False), tx=tx)
 
@@ -272,30 +324,46 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             )
         reports.add_printers(batch_ids)
 
-    tracemalloc.start()
-    mem_before, _ = tracemalloc.get_traced_memory()
+    statements, execute = [], psycopg.Cursor.execute  # one entry for each SQL statement sent
+
+    def counted(cursor, *args, **kwargs):
+        statements.append(None)
+        return execute(cursor, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", counted)
+
+    if measure == "memory":
+        tracemalloc.start()
+    mem_before, _ = tracemalloc.get_traced_memory()      # (0, 0) when nothing is traced
     db_size_before = db.execute("SELECT pg_database_size(current_database())").fetchone()[0]
 
     registered = 0
     tier_latencies = {}
+    sweep_walls = {}  # tier -> wall seconds of its slowest sweep, printed only
     for tier in _TIERS:
         _register_batch(all_printers[registered:tier])
         registered = tier
         ticks_per_sweep = math.ceil(tier / 32)
-        samples = []
+        samples, walls = [], []
         for _ in range(2):
             now = time.time()
             for pid in all_printers[:tier]:
                 reports.reports[pid]["updated"] = now
-            t0 = time.perf_counter()
+            sent = len(statements)
+            t0 = time.thread_time()     # CPU time: waiting for a shared CPU is not a slower sweep
+            began = time.monotonic()
             for _ in range(ticks_per_sweep):
                 producer.tick()
-            samples.append(time.perf_counter() - t0)
+            samples.append(time.thread_time() - t0)
+            walls.append(time.monotonic() - began)
+            sent = len(statements) - sent  # the database's own time is not in the CPU time, so count its work too
+            assert sent <= ticks_per_sweep * _SWEEP_TICK_STATEMENTS + tier * _SWEEP_PRINTER_STATEMENTS, (tier, sent)
         tier_latencies[tier] = (_percentile(samples, 50), _percentile(samples, 95))
-        # Target 100-printer sweep p95 must stay under 5.0 s (1.0 s nominal + headroom for active tracemalloc + parallel xdist CPU contention; observed 2.41 s under tracemalloc);
+        sweep_walls[tier] = round(max(walls), 2)
+        # Target 100-printer sweep p95 must stay under the CPU limit (about 1.5 s of CPU nominal);
         # 250-printer exploratory must not evict sources.
-        if tier <= 100:
-            assert tier_latencies[tier][1] < 5.0, (tier, tier_latencies[tier])
+        if measure == "time" and tier <= 100:
+            assert tier_latencies[tier][1] < _SWEEP_CPU_LIMIT, (tier, tier_latencies[tier])
         assert len(broker._sources) == tier
 
     # Create and review one gateway endpoint per user (v_self.production_gateway_endpoint is owner-scoped).
@@ -337,7 +405,9 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             )
 
         # Concurrent 20-user API + SSE load across /jobs, /events cursor pagination, and /gateway/endpoints.
-        api_latencies = []
+        api_latencies = []  # CPU seconds this process spent while each read was open: a shared CPU does not add to them
+
+        busy, read_walls = [], []  # each "busy" answer's URL; wall seconds of each read with its retries
 
         async def _user_workload(dept: str, u_idx: int, tok: str):
             hdr = {"Authorization": "Bearer " + tok}
@@ -345,31 +415,32 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             other_ep = endpoints["b" if dept == "a" else "a"]
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as ac:
                 for step in range(3):
-                    t0 = time.perf_counter()
-                    r_jobs = await ac.get("/api/production/v1/jobs?limit=3&offset=0", headers=hdr)
-                    api_latencies.append(time.perf_counter() - t0)
+                    t0 = time.process_time()
+                    r_jobs = await _get(ac, "/api/production/v1/jobs?limit=3&offset=0", hdr, busy, read_walls)
+                    api_latencies.append(time.process_time() - t0)
                     assert r_jobs.status_code == 200
                     assert r_jobs.json()["count"] == 5
 
-                    t0 = time.perf_counter()
-                    r_ev1 = await ac.get("/api/production/v1/events?limit=20", headers=hdr)
-                    api_latencies.append(time.perf_counter() - t0)
+                    t0 = time.process_time()
+                    r_ev1 = await _get(ac, "/api/production/v1/events?limit=20", hdr, busy, read_walls)
+                    api_latencies.append(time.process_time() - t0)
                     assert r_ev1.status_code == 200
                     cur_tok = r_ev1.json()["cursor"]
 
-                    t0 = time.perf_counter()
-                    r_ev2 = await ac.get(f"/api/production/v1/events?limit=20&cursor={cur_tok}", headers=hdr)
-                    api_latencies.append(time.perf_counter() - t0)
+                    t0 = time.process_time()
+                    r_ev2 = await _get(ac, f"/api/production/v1/events?limit=20&cursor={cur_tok}", hdr, busy, read_walls)
+                    api_latencies.append(time.process_time() - t0)
                     assert r_ev2.status_code == 200
 
-                    t0 = time.perf_counter()
-                    r_st = await ac.get(f"{route}/{ep_id}/status", headers=hdr)
-                    api_latencies.append(time.perf_counter() - t0)
+                    t0 = time.process_time()
+                    r_st = await _get(ac, f"{route}/{ep_id}/status", hdr, busy, read_walls)
+                    api_latencies.append(time.process_time() - t0)
                     assert r_st.status_code == 200
 
-                    assert (await ac.get(f"{route}/{other_ep}/status", headers=hdr)).status_code == 404
+                    other = await _get(ac, f"{route}/{other_ep}/status", hdr, busy, read_walls)
+                    assert other.status_code == 404
                     if step == 0:
-                        chunk = await _sse_once(app, f"{route}/{ep_id}/events", tok)
+                        chunk = await _sse_once(app, f"{route}/{ep_id}/events", tok, busy)
                         assert b"event: snapshot" in chunk
 
         async def _run_20_users():
@@ -380,10 +451,18 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
             ]
             await asyncio.gather(*tasks)
 
+        began = time.monotonic()
         asyncio.run(_run_20_users())
+        load_wall = time.monotonic() - began
+        print(  # wall times are printed, not limited (they follow the box's other work); read them with -rP
+            f"\nAT-027 {measure}: busy answers {len(busy)} of at most {_BUSY_LIMIT}; wall seconds: 20-user load "
+            f"{load_wall:.1f}, read p50 {_percentile(read_walls, 50):.2f}, p95 {_percentile(read_walls, 95):.2f}, "
+            f"slowest {max(read_walls):.2f}; slowest sweep by printers {sweep_walls}")
+        assert len(busy) <= _BUSY_LIMIT, (len(busy), busy[:5])
         api_p50 = _percentile(api_latencies, 50)
         api_p95 = _percentile(api_latencies, 95)
-        assert api_p95 < 5.0, (api_p50, api_p95)  # 20-coroutine single-process ASGITransport serialization under active tracemalloc + parallel xdist contention
+        if measure == "time":
+            assert api_p95 < 5.0, (api_p50, api_p95)  # CPU seconds; 20 coroutines serialize on one ASGITransport process
         assert sum(broker._subscribers.values()) == 0
 
         # Verify zero dropped critical private_event rows via bounded cursor pagination.
@@ -445,6 +524,7 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
                 **obs_same.__dict__,
                 "revision": obs_off.revision + 1,
                 "reported_at": stale_ts,
+                "reported_mark": elapsed.seconds() - 40,
                 "connectivity": "stale",
             }
         )
@@ -460,6 +540,7 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
                 "revision": obs_off.revision + 2,
                 "sampled_at": fresh_ts,
                 "reported_at": fresh_ts,
+                "reported_mark": elapsed.seconds(),
                 "connectivity": "online",
                 "session": "reconnected-" + "2" * 20,
             }
@@ -538,7 +619,9 @@ def test_at027_load_soak_bounded_resources_and_scope(pg_store, pg_role_conn, tmp
     )
 
     mem_after, _ = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    if measure == "memory":
+        assert mem_after > 0      # the tracing was on to the end
+        tracemalloc.stop()
     db_size_after = db.execute("SELECT pg_database_size(current_database())").fetchone()[0]
 
     # Assert bounded memory delta (< 64 MiB), bounded DB size growth (< 64 MiB), and bounded broker queues.

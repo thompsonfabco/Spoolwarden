@@ -1,7 +1,9 @@
 """Devices with their kind, version and out-of-date sentence, and a device's detail the Hub page draws itself. Under /setup/api:
 
     GET  devices                    {devices: [{id, name, kind, version?, newest?, out_of_date, advice?, paired?, last_seen?,
-                                    reachable?, built_in, page}]}: the pairings and the Tag Reader tokens (kind "reader")
+                                    reachable?, built_in, page}], read}: the pairings and the Tag Reader tokens (kind "reader",
+                                    with last_seen_unknown: a stored time that cannot be read or lies ahead); `read` is [process,
+                                    count] of the read behind the readers, higher is newer, also in a reader's detail
     GET  device/{id}                {device, status?, settings?, settings_dropped?, own_page?, photo}: a station's status and
                                     settings come from the station as checked data
     GET  device/{id}/photo          the station's photo, only image/jpeg of at most 4 MiB
@@ -20,13 +22,16 @@ no redirect/proxy, and `X-Station-Proof` on POST /settings and POST /ticket).
 from __future__ import annotations
 
 import ipaddress
+import itertools
 import re
+import secrets
+import threading
 import urllib.parse
 
 import anyio
 from starlette.responses import Response
 
-from .. import __version__, config, demo, pairing, reader_config, reader_tokens, station_client
+from .. import __version__, config, demo, moved_store, pairing, reader_config, reader_tokens, release, station_client, updates
 from ..station import panel_setup
 
 KINDS = ("phone", "pc", "station", "web", "reader", "home-assistant", "builtin")
@@ -44,6 +49,9 @@ STATION_TIMEOUT = station_client.STATION_TIMEOUT
 DROPPED_NOTE = "Some of this device's settings could not be shown."
 clean_settings = station_client.clean_settings
 PAGE_FROM = ("home", "subnets", "allowed")      # the station's `station.page_from` values
+_RUN = secrets.token_hex(4)          # this Hub process; read numbers of two processes do not compare
+_READS = itertools.count(1)          # numbers the reads of the readers, so a page can tell which reply is newer
+_READ_LOCK = threading.Lock()        # one read and its number at a time: a higher number never holds older facts
 
 
 # ---------- what the Hub offers (out of date is a comparison with these) ----------
@@ -66,7 +74,8 @@ def _reader_offer() -> str | None:
 
 
 def _offer(kind: str) -> str | None:
-    return {"station": __version__, "pc": __version__, "phone": _phone_offer(), "reader": _reader_offer()}.get(kind)
+    hub = updates.client_offer(__version__)
+    return {"station": hub, "pc": hub, "phone": _phone_offer(), "reader": _reader_offer()}.get(kind)
 
 
 def _advice(kind: str, version: str, newest: str) -> str:
@@ -78,18 +87,25 @@ def _advice(kind: str, version: str, newest: str) -> str:
 
 
 def _judge(kind: str | None, version) -> dict:
+    return _judge_offer(kind, version, _offer(kind) if kind else None)
+
+
+def _judge_offer(kind: str | None, version, newest: str | None) -> dict:
     """{version?, newest?, out_of_date, advice?}: a version that is not known is never out of date."""
     out: dict = {"out_of_date": False}
     have = str(version).strip() if version not in (None, "") else None
     if have:
         out["version"] = have
-    newest = _offer(kind) if kind else None
     if newest:
         out["newest"] = newest
     a, b = _numbers(have), _numbers(newest)
     if have and newest and a is not None and b is not None and a < b:
         out["out_of_date"] = True
         out["advice"] = _advice(kind, have, newest)
+        if kind == "station" and release.unpublished(__version__):     # `newest` is not the Hub's version there
+            out["newest_release"] = True
+            out["advice"] = (f"Out of date ({have}; the newest release is {newest}). On that machine: "
+                             "sudo spoolwarden update")
     return out
 
 
@@ -99,7 +115,8 @@ def _pairings() -> list[dict]:
 
 
 def _readers() -> list[dict]:
-    return reader_tokens.readers()
+    with moved_store.shared():    # the tokens and what each reader last reported
+        return reader_tokens.reported_readers()      # the page judges them by the offer it reads with them
 
 
 def _station_url(cfg: dict) -> str | None:
@@ -118,8 +135,40 @@ def _kind_of(d: dict, built_in: bool) -> str | None:
     return "home-assistant" if d.get("role") == "viewer" else None
 
 
+def _seen(t, fmt):
+    """A reader's last-seen time as the page shows it: the reader store keeps ISO text, which `fmt` (numbers only) would drop.
+    None for a time that cannot be read, lies before 1970 or is ahead of the Hub's clock."""
+    try:
+        if isinstance(t, str):
+            parsed = reader_tokens.seen_time(t)
+            t = parsed.timestamp() if parsed else None
+        return fmt(t) if t is not None and t > 0 else None
+    except (ArithmeticError, OSError, TypeError, ValueError):      # damaged: out of a clock's range, or no time at all
+        return None
+
+
+def _reader_rows() -> tuple[list[dict], str | None, list]:
+    """The Tag Readers' rows, the firmware offer they are judged by, and the number of this read ([process, count])."""
+    from ..setup_page import _fmt_time
+    with _READ_LOCK:
+        readers, offer, read = _readers(), _reader_offer(), [_RUN, next(_READS)]
+    out = []
+    for t in readers:
+        made, stored = str(t.get("created") or "").replace("T", " ")[:16], t.get("last_seen")
+        seen = _seen(stored, _fmt_time)
+        out.append({"id": "reader-" + str(t["id"]), "name": t["name"], "kind": "reader", **_judge_offer("reader", t.get("build"), offer),
+                    "paired": made or None, "last_seen": seen, "last_seen_unknown": seen is None and stored is not None,
+                    "built_in": False, "page": False})
+    return out, offer, read
+
+
 def rows() -> list[dict]:
     """The Devices list: every pairing, then every Tag Reader token."""
+    return _listing()[0]
+
+
+def _listing() -> tuple[list[dict], list]:
+    """`rows` and the number of the read behind its Tag Readers."""
     from ..setup_page import BUILT_IN_DEVICES, _fmt_time
     cfg = config.load()
     devs = _pairings()
@@ -141,11 +190,8 @@ def rows() -> list[dict]:
             if notice:
                 row["panel_notice"] = notice
         out.append(row)
-    for t in _readers():
-        made = str(t.get("created") or "").replace("T", " ")[:16]
-        out.append({"id": "reader-" + str(t["id"]), "name": t["name"], "kind": "reader", **_judge("reader", t.get("build")),
-                    "paired": made or None, "last_seen": _fmt_time(t.get("last_seen")), "built_in": False, "page": False})
-    return out
+    readers, _offered, read = _reader_rows()
+    return out + readers, read
 
 
 # ---------- the station: data only, checked ----------
@@ -205,7 +251,8 @@ def routes(page) -> list[tuple]:
     from ..setup_page import Refused, _host_of
 
     async def listing(request, body):
-        return {"devices": await anyio.to_thread.run_sync(rows)}
+        devices, read = await anyio.to_thread.run_sync(_listing)
+        return {"devices": devices, "read": read}
 
     def find(device_id: str) -> dict:
         row = next((r for r in rows() if r["id"] == device_id), None)
@@ -243,10 +290,15 @@ def routes(page) -> list[tuple]:
             tid = device_id.removeprefix("reader-")
             pend = reader_config.pending(tid)
             out["settings"] = reader_config.listing(tid)
-            out["ota_capable"] = True
             out["pending_ota"] = pend["ota_now"]
             out["pending_reboot"] = pend["reboot_now"]
-            out["offered_build"] = reader_tokens.offered_build()
+            # The reader and the offer may have changed while reading settings: both are read once more, together.
+            current, offer, out["read"] = _reader_rows()
+            out["device"] = next((r for r in current if r["id"] == device_id), None)
+            if out["device"] is None:
+                raise Refused(404, "no such device")
+            out["offered_build"] = int(offer) if offer is not None else None
+            out["ota_capable"] = offer is not None
         return out
 
     async def one(request, body):
@@ -346,6 +398,8 @@ def routes(page) -> list[tuple]:
                 raise Refused(e.status or 502, e.message) from None
         if row["kind"] == "reader":
             tid = device_id.removeprefix("reader-")
+            if reader_tokens.offered_build() is None:
+                raise Refused(409, "No signed reader firmware is available on the Hub.")
             reader_config.queue_command(tid, "ota")
             return {"ok": True, "queued": "ota"}
         raise Refused(404, "this device does not support remote updates")

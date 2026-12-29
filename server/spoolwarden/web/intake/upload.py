@@ -9,13 +9,14 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from ... import config, intake, inventory, modules, storage_api, tagsources
+from ... import config, http_body, intake, inventory, modules, save_identity, storage_api, tagsources
+from ...inventory import save_replay, save_request
 from ...inventory_port import inventory_provider
 from ...inventory_identity import ObservedSpool, observation
 from ...spoolman import SpoolmanError
 from ...station_client import StationClient
 from .. import mcp_tools
-from ..errors import Problem
+from ..errors import HubRefusal, Problem
 from ..mcp_tools import SpoolItem
 from ..slots import SlotError
 from .state import KitCap, MAX_HINT, _num
@@ -85,6 +86,8 @@ class IntakeUploadMixin:
         try:
             return self.kit.get("/api/intake/orders").get("orders")
         except SlotError as e:
+            if e.is_datastore_refusal:
+                raise
             log.warning("orders: the kit server did not give the order history: %s", e)
             return []
 
@@ -109,6 +112,7 @@ class IntakeUploadMixin:
     async def read(self, request: Request):
         if not {"ai_intake", "local_intake"} & modules.enabled(self.tools.cfg()):
             raise Problem("Label reading is off on this Hub")
+        request._body = await http_body.read_bytes(request, intake.MAX_UPLOAD_BYTES)
         async with request.form(max_files=intake.MAX_PHOTOS, max_fields=10) as form:
             photos = []
             for i, f in enumerate(form.getlist("photos")):
@@ -133,8 +137,21 @@ class IntakeUploadMixin:
 
         return await anyio.to_thread.run_sync(run)
 
+    def _person(self, request: Request) -> tuple[str, str] | None:
+        """(session token, browser address) of a signed-in visitor of the separate web page, or None without a sign-in."""
+        if getattr(request.state, "user", None) is None:
+            return None
+        from ...enterprise.sessions import session_token
+        from ...setup_page import SetupPage
+
+        token = session_token(request.cookies)
+        if not token:
+            return None
+        proxies = (self._load_policy(request).get("network") or {}).get("trusted_proxies") or []
+        return token, SetupPage._effective_client_ip(request, proxies=proxies)
+
     async def add(self, request: Request):
-        body = await self._body(request)
+        body = save_identity.unpack(await self._body(request))
         items, problems = _parse_add_items(body.get("items") or [])
         if problems:
             raise inventory.ItemsInvalid(problems[0]["message"], problems)
@@ -151,18 +168,24 @@ class IntakeUploadMixin:
             read_id = None
 
         def run() -> dict:
-            out = self.tools.add_spools(items, dry, link, with_saved=True)
-            saved = out.pop("saved", [])
-            tag = out.pop("tag", None)
-            if not out.get("dry") and self.history:
-                from ... import intake_history
+            if self.tools.asks_hub_to_add():
+                save = {k: body[k] for k in ("save_id", "save_sender") if k in body} if "save_id" in body else None
+                return self.tools.add_by_hub({"items": items, "dry_run": dry, "link_tag": link}, save=save,
+                                             person=self._person(request))
+            if not self.history:        # the web unit with a sign-in: it cannot write the Hub's records of saves
+                if "save_id" in body:
+                    raise save_replay.SaveUnsupported()
+                return {**self.tools.add_spools(items, dry, link), **({"save_replay_v1": False} if dry else {})}
+            return self.tools.add_once(items, dry, link, body=body, scope=getattr(request.state, "save_scope", save_identity.PAGE_SCOPE),
+                                       history={"source": "web", "device": "phone web app", "read_id": read_id})
 
-                hid = intake_history.record_save(saved, source="web", device="phone web app", read_id=read_id, tag=tag)
-                if hid:
-                    out["history_id"] = hid
-            return out
-
-        return await anyio.to_thread.run_sync(run)
+        try:
+            return await anyio.to_thread.run_sync(run)
+        except Exception as exc:  # noqa: BLE001 - the page must know whether to keep a save with an id
+            state = save_request.state_after(exc) if "save_id" in body and not isinstance(exc, HubRefusal) else None
+            if state is None:
+                raise
+            return save_request.with_fields(self._handle_api_exception(request, exc), save_state=state)
 
     async def tag(self, request: Request):
         def run() -> dict:

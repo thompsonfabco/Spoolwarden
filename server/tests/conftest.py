@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from fakes import loopback_pair, spoolman_fake
+from fakes import loopback_pair, spoolman_fake as inventory_fake
 
 loopback_pair.install()     # Windows: a socketpair whose wait is bounded, so a used-up loopback cannot hang a worker
 # a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
@@ -18,6 +18,12 @@ from enterprise_no_skip import (  # noqa: F401
     pytest_runtest_setup,
 )
 
+# a test that leaves datastore_mode patched is put right and fails (datastore_harness/leak_guard.py)
+from datastore_harness.leak_guard import pytest_runtest_teardown  # noqa: F401
+
+# a test that runs over 5 minutes is named with its threads' stacks (late_report.py)
+from late_report import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401
+
 # Throwaway PostgreSQL fixtures (tools/testenv_plugin/sw_pg.py); psycopg is imported lazily inside fixtures only
 _TESTENV_PLUGIN_DIR = str(Path(__file__).resolve().parents[2] / "tools" / "testenv_plugin")
 if _TESTENV_PLUGIN_DIR not in sys.path:
@@ -25,22 +31,49 @@ if _TESTENV_PLUGIN_DIR not in sys.path:
 from sw_pg import (  # noqa: E402, F401
     pg_cluster,
     pg_db,
+    pg_hub_db,
     pg_ident_db,
     pg_ro_db,
+    pg_root_db,
     pg_role_conn,
     pg_store,
     pg_template_db,
+    pg_web_db,
 )
+from sw_epg import epg, epg_hub, epg_root, epg_web  # noqa: E402, F401 - the filled ENTERPRISE_PG database
+from sw_sources import home_turned_enterprise, split_enterprise  # noqa: E402, F401 - conversion sources
 from sw_lanes import is_browser_file  # noqa: E402
+import outside_ids  # noqa: E402
+import sw_leftovers  # noqa: E402
+
+collect_ignore = ["at02"]  # Acceptance cases run separately by explicit file path.
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session):
+    session.config.pluginmanager.register(outside_ids)  # for the whole run, not only the files under this folder
+    if not hasattr(session.config, "workerinput"):  # once per run, not once per worker
+        sw_leftovers.sweep()                        # servers and folders a killed run left
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     """Every test of a browser lane file (tools/testenv_plugin/sw_lanes.py) gets the browser_audit mark before `-m`
     selects: the recipes run it on the browser workers, never in the big non-browser run."""
+    legacy_split = _legacy_split_files()
     for item in items:
         if is_browser_file(item.path.name):
             item.add_marker(pytest.mark.browser_audit)
+        if item.path.name in legacy_split:      # Enterprise/PostgreSQL tests read a LEGACY_SPLIT record
+            item.add_marker(pytest.mark.datastore_legacy_split)
+
+
+@pytest.fixture(autouse=True)
+def _test_run_stays_dumpable(monkeypatch):
+    """The Hub's start and the catalog update close their process to the account (procguard); not the test run itself,
+    whose tests read its `/proc` and fork into user namespaces."""
+    from spoolwarden import procguard
+    monkeypatch.setattr(procguard, "close_to_account", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +88,17 @@ def _restore_app_logger():
         log.handlers[:], log.level, log.propagate = handlers, level, propagate
 
 
+@pytest.fixture(autouse=True)
+def _no_prints_of_another_test():
+    """The bridge keeps prints it cannot store in memory, for the life of the process. Each test starts without those of
+    the tests before it."""
+    yield
+    for module, names in (("settlement", ("_active", "_kept", "_storing")), ("last_print", ("_notes",))):
+        loaded = sys.modules.get("spoolwarden.bridge." + module)
+        for name in names if loaded else ():
+            getattr(loaded, name).clear()
+
+
 @pytest.fixture
 def mountable(monkeypatch):
     """The demo may be switched on (`demo.MOUNTABLE` is False in the product until the seal's leak lists are empty): a
@@ -64,6 +108,22 @@ def mountable(monkeypatch):
 
 
 HOST_NAME = "workshop-hub"
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_answers_of_another_test():
+    """The Hub keeps some good answers for a short time, for the life of the process. Each test starts without them."""
+    yield
+    status = sys.modules.get("spoolwarden.status")
+    if status is not None:
+        status._unit_answers.clear()
+    sink = sys.modules.get("spoolwarden.events.sink")
+    if sink is not None:                # which store the events went to, as the test before it left it
+        sink._USE_PG_LAST.clear()
+        sink._USE_PG_MODE.clear()
+    config = sys.modules.get("spoolwarden.config")
+    if config is not None:              # a start without the database, as the test before it left it
+        config.START_SHORT.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -260,9 +320,15 @@ def dead_port():
 
 
 @pytest.fixture
+def inventory_api():
+    """Base path defined independently of the product by the inventory protocol fake."""
+    return inventory_fake.V1 + "/"
+
+
+@pytest.fixture
 def spoolman_fake_store():
     """In-memory data behind the fake Spoolman; seed or inspect it directly (reset per test)."""
-    return spoolman_fake.new_store()
+    return inventory_fake.new_store()
 
 
 fake_inventory = pytest.fixture(lambda spoolman_url: spoolman_url)  # the same address under a name that needs no old word
@@ -273,7 +339,7 @@ def spoolman_url(spoolman_fake_store, monkeypatch):
     """The fake inventory's address. A Hub's settings reach it as they reach the built-in inventory (backend `native`
     at this address): for the test, this address is the native one."""
     from spoolwarden import inventory_backends
-    for url in _serve(spoolman_fake.app(spoolman_fake_store)):
+    for url in _serve(inventory_fake.app(spoolman_fake_store)):
         monkeypatch.setattr(inventory_backends, "NATIVE_URL", url)
         yield url
 
@@ -317,11 +383,120 @@ def _one_job_per_test(monkeypatch):
     monkeypatch.setattr(steps, "_made_here", False)
 
 
+DATASTORE_HARNESS = Path(__file__).resolve().parent / "datastore_harness"  # the child hook folder
+DATASTORE_RECORD_ENV = "SPOOLWARDEN_TEST_DATASTORE_RECORD"  # the record path a child process reads
+LEGACY_SPLIT_LIST = DATASTORE_HARNESS / "legacy_split_files.txt"  # the files whose tests get LEGACY_SPLIT
+_TEST_RECORDS: dict[str, bytes] = {}  # the rendered temporary records by mode (HOME, LEGACY_SPLIT), made once each
+
+
+def _legacy_split_files() -> frozenset[str]:
+    """The test file names of LEGACY_SPLIT_LIST (comments and blank lines skipped)."""
+    lines = LEGACY_SPLIT_LIST.read_text(encoding="utf-8").splitlines()
+    return frozenset(ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#"))
+
+
+@pytest.fixture(autouse=True)
+def _datastore_home_record(request, tmp_path_factory):
+    """Use a temporary HOME record independent of each test's settings directory.
+    Tests in LEGACY_SPLIT_LIST (Enterprise/PostgreSQL)
+    read a LEGACY_SPLIT record instead: the mode in which both stores are allowed, as today. A child Python process gets the same record through the test-only
+    sitecustomize on PYTHONPATH (a `python -I` child only through its named launch line). Tests that manage
+    the record themselves opt out with the `datastore_record` mark."""
+    if request.node.get_closest_marker("datastore_record"):
+        yield
+        return
+    from spoolwarden import datastore_mode as dm
+    mode = dm.LEGACY_SPLIT if request.node.get_closest_marker("datastore_legacy_split") else dm.HOME
+    if mode not in _TEST_RECORDS:
+        _TEST_RECORDS[mode] = dm.render(dm.Record(mode=mode, changed_at="2026-01-01T00:00:00Z", release="test"))
+    path = tmp_path_factory.mktemp("authority") / dm.RECORD_NAME
+    if os.name == "nt":
+        # CPython on Windows can report creation time via stat and change time via fstat
+        # for st_ctime_ns. Give this new synthetic file a single generation before the
+        # first real read, even if creation and writing span different clock ticks.
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        class FileBasicInfo(ctypes.Structure):
+            _fields_ = [("creation", ctypes.c_longlong), ("access", ctypes.c_longlong),
+                        ("write", ctypes.c_longlong), ("change", ctypes.c_longlong),
+                        ("attributes", wintypes.DWORD)]
+
+        set_info = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+        set_info.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.POINTER(FileBasicInfo), wintypes.DWORD)
+        set_info.restype = wintypes.BOOL
+        with path.open("xb") as record:
+            record.write(_TEST_RECORDS[mode])
+            record.flush()
+            # FILETIME counts 100 ns ticks from 1601. Use the actual write time.
+            ticks = os.fstat(record.fileno()).st_mtime_ns // 100 + 116444736000000000
+            info = FileBasicInfo(ticks, 0, ticks, ticks, 0)
+            if not set_info(msvcrt.get_osfhandle(record.fileno()), 0, ctypes.byref(info), ctypes.sizeof(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            created = os.fstat(record.fileno())
+    else:
+        path.write_bytes(_TEST_RECORDS[mode])
+    # its own MonkeyPatch, not the test's: a test body's `monkeypatch.undo()` must not take the record away
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(dm, "record_path", lambda: path)
+        if os.name == "nt" and mode == dm.LEGACY_SPLIT:
+            # use the fixture record for the fixed Windows state, keeping Windows lock and path behavior.
+            state = dm._read_uncached(path)
+            if state.mode != mode or not state.ok or state.record != dm.parse(_TEST_RECORDS[mode]):
+                pytest.fail(f"unexpected temporary datastore record: {state.mode} {state.reason} {state.detail}")
+            with path.open("rb") as check:
+                if (not os.path.samestat(created, os.fstat(check.fileno()))
+                        or check.read(len(_TEST_RECORDS[mode]) + 1) != _TEST_RECORDS[mode]
+                        or not os.path.samestat(created, os.stat(path, follow_symlinks=False))):
+                    pytest.fail("temporary datastore record changed after creation")
+            mp.setattr(dm, "_WINDOWS_STATE", state)
+        windows_state = dm._WINDOWS_STATE  # Expected fixture state after the test finishes.
+        mp.setenv(DATASTORE_RECORD_ENV, str(path))
+        old = os.environ.get("PYTHONPATH")
+        hook_path = str(DATASTORE_HARNESS) + (os.pathsep + old if old else "")   # the child hook in front
+        mp.setenv("PYTHONPATH", hook_path)
+        dm.forget_cache()
+        yield
+        dm.forget_cache()
+        # self-check: a test without the mark that patched these through its own
+        # `monkeypatch` would put the harness's values back after this context restored the real ones, leaking the
+        # record into later tests of the worker. Fail loudly instead.
+        leaked = [name for name, ok in (("datastore_mode.record_path", dm.record_path() == path),
+                                        (DATASTORE_RECORD_ENV, os.environ.get(DATASTORE_RECORD_ENV) == str(path)),
+                                        ("PYTHONPATH", os.environ.get("PYTHONPATH") == hook_path)) if not ok]
+        if os.name == "nt" and dm._WINDOWS_STATE is not windows_state:
+            leaked.append("datastore_mode._WINDOWS_STATE")
+        if leaked:
+            pytest.fail("this test patched the datastore harness's own values without the datastore_record mark: "
+                        + ", ".join(leaked), pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _state_dir(tmp_path, monkeypatch):
     """Tests that read the printer registry indirectly (camera sources pin TLS leaves through it) never touch the
     real /var/lib/filament-kit; a test's own FK_STATE still wins."""
     monkeypatch.setenv("FK_STATE", str(tmp_path / "fk-state"))
+
+
+@pytest.fixture
+def provision_audit_parent(monkeypatch):
+    """Prepare only the service parent after the test has selected its temporary state folder."""
+    def provision():
+        from spoolwarden import perms
+        from spoolwarden.apply import executor
+        from spoolwarden.enterprise.store import audit_spool
+
+        parent = audit_spool.spool_dir("service").parent
+        if os.name == "nt":
+            # Windows has no Enterprise installer. The temporary folder belongs to the test account.
+            parent.mkdir(parents=True, exist_ok=True, mode=perms.get("state/enterprise").mode)
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(perms, "ids", lambda perm: (os.getuid(), os.getgid()))
+                executor._ensure_service_spool_parent()
+
+    return provision
 
 
 @pytest.fixture(autouse=True)
@@ -363,6 +538,32 @@ def _no_real_kit_paths(tmp_path_factory, monkeypatch):
         monkeypatch.setenv(f"FK_{name.upper()}", str(base / name))
 
 
+@pytest.fixture(autouse=True)
+def _no_host_postgres(request, tmp_path_factory, monkeypatch):
+    """No test reads this computer's /etc/postgresql: runners share a host, and a real-cluster test (testenv --root)
+    puts a cluster named spoolwarden there while others run. The program's reads below "/" go to an empty folder, and
+    pg_lsclusters is pointed at it too (the install scripts' tests name their own PG_ETC). A test marked
+    real_system_paths asks for the real one; a test that names its own root keeps it."""
+    if request.node.get_closest_marker("real_system_paths"):
+        return
+    from spoolwarden import pg_release
+    from spoolwarden.enterprise.store import cluster
+    empty = tmp_path_factory.mktemp("no-postgres")  # a root with no cluster below it
+    conf_root = empty / "etc" / "postgresql"  # what stands for /etc/postgresql
+    conf_root.mkdir(parents=True)
+    monkeypatch.setenv("PG_CLUSTER_CONF_ROOT", str(conf_root))    # where postgresql-common's tools look
+    major_of, dir_of = pg_release.cluster_major, cluster.cluster_etc_dir
+
+    def cluster_major(*, root: Path = Path("/")):
+        return major_of(root=empty if Path(root) == Path("/") else root)
+
+    def cluster_etc_dir(major, *, root: Path = Path("/"), name: str = cluster.CLUSTER_NAME):
+        return dir_of(major, root=empty if Path(root) == Path("/") else root, name=name)
+
+    monkeypatch.setattr(pg_release, "cluster_major", cluster_major)
+    monkeypatch.setattr(cluster, "cluster_etc_dir", cluster_etc_dir)
+
+
 def wait_for_reader_seen_threads(timeout: float = 15.0) -> None:
     """reader_api.Reader hands a reader's call to the Hub on a daemon thread named `reader-seen`, off the request.
     Every test that calls a /reader route leaves one running; it must end inside its test, or it runs on later, with
@@ -382,6 +583,22 @@ def _reader_seen_threads_end(monkeypatch, system_writes, _state_dir, _no_real_ki
     wait_for_reader_seen_threads()
 
 
+@pytest.fixture(autouse=True)
+def _push_feed_threads_end(monkeypatch, system_writes, _state_dir, _no_real_kit_paths):
+    """A web unit built with web.push on starts the daemon thread `push-feed`, which no test stops. It runs on into
+    later tests and pairs itself into their folders (kit_token, the pairings), where a conversion then finds its source
+    changed. Ends the feeds this test started; a longer-lived fixture's feed is older and stays."""
+    import threading
+    before = set(threading.enumerate())     # the threads that are not this test's
+    yield
+    feeds = [t for t in threading.enumerate() if t.name == "push-feed" and t not in before]     # this test's feeds
+    for t in feeds:
+        t.stop_flag.set()
+    for t in feeds:
+        t.join(15.0)
+        assert not t.is_alive(), "the push-feed thread did not end within 15 s"
+
+
 @pytest.fixture
 def moonraker():
     """A running FakeMoonraker (tests/fakes/fake_moonraker.py); `.host`, `.port` set; stopped after the test."""
@@ -398,6 +615,15 @@ def _no_running_kit_server(monkeypatch):
     whatever kit may run on this machine: no server, unless the test sets up its own."""
     from spoolwarden import cli
     monkeypatch.setattr(cli.context, "_server_api", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_refusal_lines():
+    """The Hub writes one refusal line a minute (Setup route and reason; path check); each test starts with none written."""
+    import sys
+    mod = sys.modules.get("spoolwarden.setup_page.refusal_log")
+    if mod is not None:
+        mod._LINES, mod._DATASTORE_LINES, mod._PATH_LINES = mod.RefusalLines(), mod.RefusalLines(), mod.RefusalLines()
 
 
 @pytest.fixture(autouse=True)

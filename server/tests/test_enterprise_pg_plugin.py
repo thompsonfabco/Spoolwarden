@@ -334,6 +334,32 @@ def test_pg_db_clone_and_drop_lifecycle(pg_cluster, pg_template_db):
     assert gone is None
 
 
+def test_a_database_keeps_what_was_committed_just_before_an_immediate_stop(pg_cluster, pg_template_db):
+    """Some tests stop the server as a crash would. The clone's REVOKE and GRANT must be there after the start: with the
+    REVOKE kept and the GRANT lost, no service can connect."""
+    import psycopg
+    from psycopg import sql
+
+    scratch = "t_plugin_stop_check"
+
+    def query(dbname, text, *values):
+        with psycopg.connect(pg_cluster.conninfo(dbname=dbname, user="postgres"), autocommit=True) as conn:
+            return conn.execute(text, values).fetchall()
+
+    rights = "SELECT array_to_string(datacl, ' ') FROM pg_catalog.pg_database WHERE datname = %s"
+    try:
+        for i in range(5):
+            sw_pg._clone_database(pg_cluster, pg_template_db, scratch, psycopg, sql)
+            pg_cluster.stop()
+            pg_cluster.start()
+            assert query("postgres", rights, scratch) == query("postgres", rights, pg_template_db), f"round {i}"
+            sw_pg._drop_database(pg_cluster, scratch, psycopg, sql)
+    finally:
+        if not pg_cluster.is_running():
+            pg_cluster.start()
+        sw_pg._drop_database(pg_cluster, scratch, psycopg, sql)
+
+
 def test_pg_store_provides_all_five_process_handles(pg_store):
     assert set(pg_store) == set(sw_pg.PROCESS_NAMES)
     assert pg_store["service"].read is not None and pg_store["service"].write is not None

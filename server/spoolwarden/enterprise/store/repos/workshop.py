@@ -227,7 +227,7 @@ def _change(tx, body, activity):
         from .... import printer_care
         maintenance = []
         for pid in _available_printers(printers):
-            if printer_care._path(pid).is_file():
+            if printer_care.recorded(pid):
                 maintenance.extend((pid, s) for s in printer_care.view(pid)["schedules"] if s["due"] is not False)
             if len(maintenance) >= 100:
                 break

@@ -284,7 +284,7 @@ def test_switching_the_local_reader_on_ends_with_next_and_the_install_command(ca
     from spoolwarden import apply, local_intake_install
     hub_on()
     monkeypatch.setattr(local_intake_install, "installed", lambda: None)
-    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(), **_: config.save(cfg) or 0)
     rc, out, _ = run(capsys, ["features", "on", "label-reader-local", "--yes"])
     assert rc == 0, out
     lines = out.strip().splitlines()
@@ -294,7 +294,7 @@ def test_switching_the_local_reader_on_ends_with_next_and_the_install_command(ca
 def test_no_next_line_when_the_reader_is_installed_or_was_already_on(capsys, monkeypatch):
     from spoolwarden import local_intake_install
     hub_on()
-    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): config.save(cfg) or 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(), **_: config.save(cfg) or 0)
     monkeypatch.setattr(local_intake_install, "installed", lambda: {"version": "1.0.0", "tier": "cpu"})
     assert "Next:" not in run(capsys, ["features", "on", "label-reader-local", "--yes"])[1]
 

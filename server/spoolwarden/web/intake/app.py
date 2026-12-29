@@ -11,11 +11,14 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import demo, event_sink, hubport, lan, modules, pairing, shared_files, storage
+from ... import config, datastore_mode, demo, event_sink, hubport, lan, modules, moved_store, pairing, shared_files, storage
 from ...intake import CapReached, ReadError
+from ...inventory import save_request
+from ...inventory.save_replay import SaveError
 from .. import mcp_tools, pages, printers_app
-from ..errors import TapChanged
+from ..errors import HubRefusal, TapChanged
 from ..mcp_tools import Tools
+from ..slots import SlotError
 from .routes import IntakeRoutesMixin
 from .state import (
     HEADERS,
@@ -68,7 +71,10 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         self.tag_cache: dict = {}
         self._kit_cache: dict = {}
         self.station: list = [None, None]
-        cfg = tools.cfg()
+        try:
+            cfg = tools.cfg()
+        except (moved_store.Unreachable, datastore_mode.DatastoreRefused):
+            cfg = config.load_bootstrap()     # `modules` from the files; the service restarts once the settings read
         self._kit = kit_api
         self.printers = None
         if "printers" in modules.enabled(cfg):
@@ -218,12 +224,31 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         return await http_body.read_json_object(request, cap)
 
     def _handle_api_exception(self, request: Request, exc: Exception) -> JSONResponse:
+        from ... import datastore_mode
+        if isinstance(exc, SlotError) and exc.is_datastore_refusal:
+            return self._kit_refusal(exc)
+        refused = datastore_mode.refusal_from(exc)    # a database mode refusal: 503 with its reason (NV13)
+        if refused is not None:
+            from ...setup_page.refusal_log import log_datastore_refusal
+            log_datastore_refusal("intake: ", refused)
+            return self._datastore_refusal_json(refused, exc)
+        if isinstance(exc, HubRefusal):
+            fields = {**exc.fields, "error": exc.fields["message"], "code": exc.fields["error"]}    # as this unit's own refusals
+            return JSONResponse(fields, exc.status, headers={"Cache-Control": "no-store"})
+        if isinstance(exc, SaveError):
+            status, fields = save_request.refusal(exc)
+            return JSONResponse({**fields, "error": fields["message"], "code": fields["error"]}, status)
         if isinstance(exc, CapReached):
             return JSONResponse({"error": str(exc)}, 429)
         if isinstance(exc, ReadError):
             return JSONResponse({"error": exc.message, "read_id": exc.read_id}, 502)
         if self._is_store_unavailable(exc):
-            return self._db_unavailable_json()
+            return self._db_unavailable_json(exc)
+        from ...api.middleware import maintenance_text
+
+        busy = maintenance_text(exc)
+        if busy is not None:
+            return JSONResponse({"error": busy, "code": "inventory_maintenance"}, 503)
         from ... import http_body
 
         if isinstance(exc, http_body.BodyTooLarge):
@@ -234,7 +259,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         if text is None:
             log.exception("intake %s", request.url.path)
             return JSONResponse({"error": "Something went wrong on the Hub. The details are in its log."}, 500)
-        status = 409 if type(exc).__name__ in ("TagConflict", "TapChanged") or isinstance(exc, demo.DemoError) else 400
+        status = 409 if type(exc).__name__ in ("TagConflict", "TagReserved", "TapChanged") or isinstance(exc, demo.DemoError) else 400
         field = getattr(exc, "field", None)
         problems = getattr(exc, "problems", None)
         payload = {"error": text}
@@ -247,6 +272,7 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
         return JSONResponse(payload, status)
 
     def api(self, fn):
+        @datastore_mode.one_settings_reading
         async def route(request: Request):
             if not self._lan(request):
                 return JSONResponse({"error": "home network only"}, 403)
@@ -257,14 +283,21 @@ class IntakeApp(IntakeStateMixin, IntakeUploadMixin, IntakeRoutesMixin):
                 pub = await anyio.to_thread.run_sync(self._public_policy)
             except Exception as exc:  # noqa: BLE001
                 if self._is_store_unavailable(exc):
-                    return self._db_unavailable_json()
+                    return self._db_unavailable_json(exc)   # a mode refusal too: 503 with its reason (NV13)
                 raise
             if pub is not None and "multiuser_login" in pub.toggles_on:
                 user, denied = await self._authorize_api_user(request)
                 if denied is not None:
                     return denied
+            elif pub is not None:
+                denied = await self._unsigned_refusal(
+                    request, lambda: JSONResponse({"error": "admin_ip_denied"}, 403), self._db_unavailable_json)
+                if denied is not None:
+                    return denied
             try:
+                await anyio.to_thread.run_sync(self._need_settings)
                 if user is not None:
+                    request.state.save_scope = f"user:{user['id']}"
                     with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
                         res = await fn(request)
                 else:

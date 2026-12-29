@@ -22,10 +22,14 @@ from spoolwarden.inventory_port import inventory_provider
 
 import logging
 import math
+import stat
 import threading
 import time
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4, uuid5
 
-from . import alerts, config, event_sink
+from . import alerts, config, database_ask, datastore_mode, elapsed, event_sink, iso_time, rule_execution, safe_fs
+from .profiles import statexml
 from .bridge import registry, status
 from .bridge.usage import CALIB_PREFIXES
 
@@ -63,6 +67,29 @@ class _Printer:
         self.offline_since: float | None = None
 
 
+def _attempt(paused, name, fn, *args):
+    """Keep independent work running and log only changes to a store's refusal or to the database being away."""
+    from .enterprise.store.errors import StoreUnavailable
+
+    try:
+        value = fn(*args)
+    except Exception as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            state = (refused.reason, refused.action)
+        elif isinstance(exc, StoreUnavailable):
+            state = (exc.reason or "unavailable", "the database cannot be reached")
+        else:
+            raise
+        if paused.get(name) != state:
+            log.warning("watcher: %s paused (%s): %s", name, *state)
+            paused[name] = state
+        return None
+    if paused.pop(name, None) is not None:
+        log.info("watcher: %s resumed", name)
+    return value
+
+
 class Watcher:
     """Turns what the printers report into events. `sink` (default: the sink in force) takes them; `mapping_busy(id)`
     says the kit's own slot mapping runs on a printer (its jobs write no event)."""
@@ -80,6 +107,7 @@ class Watcher:
         from .printer_observations import Recorder
         self._observations = Recorder()  # Retained connection and print-state intervals for this watcher.
         self._extension_seen = set()  # reset after disconnect; never infer unseen job transitions
+        self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -162,9 +190,8 @@ class Watcher:
         if not isinstance(report.get("gcode_state"), str):
             return
         try:
-            self._step(serial, self.bambu_view(report), first,
-                       lambda: self.bambu_view(self._bambu.wait_report(serial, lambda r: True, 0) or report),
-                       bambu=True)
+            _attempt(self._paused, f"report {serial}", self._step, serial, self.bambu_view(report), first,
+                     lambda: self.bambu_view(self._bambu.wait_report(serial, lambda r: True, 0) or report), True)
         except Exception:  # noqa: BLE001 - never break the printer's report thread
             log.exception("watcher: report of %s", serial)
 
@@ -186,7 +213,7 @@ class Watcher:
         """The KlipperFamily's listener: `status` (a delta arrived) and `job_ended` matter."""
         if event not in ("status", "job_ended") or self._klipper is None:
             return
-        try:
+        def handle():
             v = self._klipper.live(pid, slot=False)
             if v is None:
                 return
@@ -197,6 +224,9 @@ class Watcher:
             elif v["state"] in KLIPPER_ONLINE:
                 self._step(pid, self.klipper_view(v), False,
                            lambda: self.klipper_view(self._klipper.live(pid) or v))
+
+        try:
+            _attempt(self._paused, f"klipper {pid}", handle)
         except Exception:  # noqa: BLE001
             log.exception("watcher: klipper %s", pid)
 
@@ -217,7 +247,6 @@ class Watcher:
         with self._lock:
             p = self._p.setdefault(pid, _Printer())
             prev, new = p.state, obs["state"]
-            p.state = new
             p.observed_at = self._clock()
             p.observed_fault = bool(obs.get("error") or obs.get("hms"))
             if obs["job"]:
@@ -225,6 +254,7 @@ class Watcher:
             if new in ACTIVE and obs.get("percent"):
                 p.percent = obs["percent"]
             if prev is None or first:                         # first sight: learn, write nothing
+                p.state = new
                 p.errors = (set(obs["hms"]) | ({obs["error"]} if obs["error"] else set())) if bambu else set()
                 if new != "PAUSE" and self.sink.is_raised(f"print-paused:{pid}"):
                     self._clear(pid, f"print-paused:{pid}")
@@ -233,10 +263,14 @@ class Watcher:
                 return
             if not self._skip(pid, obs["job"]):
                 if p.pending and prev == new == "PAUSE":          # the stage or sensor that says why may just have come
-                    self._decide(pid, final=False, obs=obs)
+                    self._decide(pid, final=p.timer is None, obs=obs)
                 self._transition(pid, p, prev, new, obs, reader)
+                # A refused transition can retry. A later error event must not repeat a completed transition.
+                p.state = new
                 if bambu:
                     self._errors(pid, p, obs)
+            else:
+                p.state = new
             if new not in ACTIVE and p.pending:
                 self._cancel_pause(p)
 
@@ -252,6 +286,7 @@ class Watcher:
                 p.started_at = time.time()
                 self._write("print.started", pid, {"job": p.job, "printer": pid, "run": run})
         elif new == "PAUSE" and prev == "RUNNING":
+            p.state = new  # A pending pause has its own retry path.
             p.pending = True
             if not self._decide(pid, final=False, obs=obs):
                 p.timer = threading.Timer(self.settle, self._decide, (pid, True, None, reader))
@@ -283,15 +318,23 @@ class Watcher:
             p.timer = None
 
     def _decide(self, pid: str, final: bool, obs: dict | None = None, reader=None) -> bool:
-        """Write the pause's event when its reason is clear (or `final`). True when written."""
+        """Keep a refused pause pending for the next report, timer or flush."""
+        return bool(_attempt(self._paused, f"pause {pid}", self._write_pause, pid, final, obs, reader))
+
+    def _write_pause(self, pid, final, obs, reader) -> bool:
         with self._lock:
             p = self._p.get(pid)
             if p is None or not p.pending or p.state != "PAUSE":
                 return False
+            if final and p.timer is not None:
+                p.timer.cancel()
+                p.timer = None  # If refused, the next pause report is already due for a final decision.
             if obs is None:
                 try:
                     obs = reader() if reader else None
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if datastore_mode.refusal_from(exc) is not None:
+                        raise
                     log.exception("watcher: reading %s for its pause", pid)
                     obs = None
                 if obs is None:
@@ -301,10 +344,9 @@ class Watcher:
             kind, data = self._reason(obs, final)
             if kind is None:
                 return False
-            p.pending = False
-            p.timer = None
             data.update(job=obs["job"] or p.job, percent=obs["percent"], run=self._run(pid, p.job))
             self._write(kind, pid, data)
+            self._cancel_pause(p)
             return True
 
     @staticmethod
@@ -333,12 +375,14 @@ class Watcher:
         """printer.error for each error code that was not there before (HMS codes and the print error)."""
         now = {**obs["hms"], **({obs["error"]: obs.get("stage") or ""} if obs["error"] else {})}
         at = self._clock()
+        # Remember cleared codes and each completed alert even if a later write is refused.
+        p.errors.intersection_update(now)
+        p.told = {c: t for c, t in p.told.items() if at - t < ERROR_REPEAT}
         for code, text in now.items():
-            if code not in p.errors and at - p.told.get(code, -ERROR_REPEAT) >= ERROR_REPEAT:
+            if code not in p.errors and code not in p.told:
                 self._write("printer.error", pid, {"code": code, "text": text})
                 p.told[code] = at
-        p.errors = set(now)
-        p.told = {c: t for c, t in p.told.items() if at - t < ERROR_REPEAT}
+            p.errors.add(code)
 
     # ---- do the printers answer
     def _online(self, pid: str, family: str) -> bool | None:
@@ -377,12 +421,19 @@ class Watcher:
 
     def poll(self) -> None:
         """Write printer.offline / printer.online, and clear what a removed printer left raised."""
+        _attempt(self._paused, "printer poll", self._poll_printers)
+        if self._production_ingest is not None:
+            _attempt(self._paused, "production ingest", self._production_ingest.tick)
+
+    def _poll_printers(self):
         printers = {s: p for s, p in registry.load().items() if p.configured}
         now = self._clock()
         with self._lock:
             from . import work_admission
             admission = {}
-            requested = work_admission.request_time() if self._thread is not None and printers else 0
+            requested = 0
+            if self._thread is not None and printers:
+                requested = _attempt(self._paused, "admission request", work_admission.request_time) or 0
             for pid, pr in printers.items():
                 on = self._online(pid, pr.family)
                 if pr.family not in ("bambu", "klipper"):
@@ -393,8 +444,9 @@ class Watcher:
                     phase = status.state if fresh else None
                     if fresh and phase not in ACTIVE and getattr(status, "observed_fault", False):
                         phase = "ERROR"
-                    self._observations.observe(pid, on, phase, now, time.time())
-                    source = work_admission.source(pid)
+                    _attempt(self._paused, f"observation {pid}", self._observations.observe,
+                             pid, on, phase, now, time.time())
+                    source = work_admission.source(pid, marked=True)
                     if pr.family == "bambu" and requested > source.get("observed", 0) and on is True:
                         self._bambu.request_pushall(pid)
                     if source.get("family") == pr.family:
@@ -419,11 +471,9 @@ class Watcher:
                         self._write("printer.offline", pid)
                         p.online, p.offline_told = False, True
             if printers and self._thread is not None and requested:
-                work_admission.publish(admission, time.time())
+                _attempt(self._paused, "admission publish", work_admission.publish, admission, time.time())
             self._extension_seen.intersection_update(printers)
             self._forget_removed(printers)
-        if self._production_ingest is not None:
-            self._production_ingest.tick()
 
     def _forget_removed(self, printers: dict) -> None:
         """A removed printer: its raised conditions are cleared at once (`subject_removed`), its state forgotten."""
@@ -456,10 +506,22 @@ FIRST_AFTER = 30.0          # seconds after the Hub starts until the first round
 HUMIDITY_HYSTERESIS = 3     # % RH below humidity_high_pct before humidity.ok clears the condition
 
 
+class _Away(Exception):
+    """Rows could not be read: an empty list of conditions is no answer to compare with."""
+
+
+def _conditions(sink) -> list:
+    """The raised conditions; _Away when they, or anything read for this step before them, could not be read."""
+    out = sink.conditions()
+    if database_ask.step_missed():
+        raise _Away
+    return out
+
+
 def _raised(sink, base: str) -> dict:
     """{suffix: the event that raised it} of the raised conditions whose key starts with `base:`."""
     out = {}
-    for ev in sink.conditions():
+    for ev in _conditions(sink):
         b, _, rest = ev["condition"]["key"].partition(":")
         if b == base:
             out[rest] = ev
@@ -473,7 +535,7 @@ def check_disk(sink, settings: dict | None = None) -> None:
     fs = alerts.worst(alerts.filesystems(s))
     if fs is None:
         return
-    raised = next((e for e in sink.conditions() if e["condition"]["key"] == "storage-low"), None)
+    raised = next((e for e in _conditions(sink) if e["condition"]["key"] == "storage-low"), None)
     data = {"free": fs["free"], "total": fs["total"], "percent": fs["percent_used"]}
     subject = {"type": "hub"}
     if fs["state"] == "ok":
@@ -577,6 +639,20 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
     limit = s["humidity_high_pct"]
     raised = _raised(sink, "humidity-high")
     station_devs = [d for d in (devices or []) if d.get("type") == "station"]
+
+    def ended(suffix: str, reason: str) -> None:
+        sink.write("condition.cleared", raised[suffix]["subject"], HUB,
+                   {"key": f"humidity-high:{suffix}", "reason": reason})
+
+    if devices is not None:    # a station that is gone, or that nothing reads any more, sends no value
+        paired = {f"station:{d['id']}" for d in station_devs}
+        for suffix in raised:
+            if not suffix.startswith("station:"):
+                continue
+            if suffix not in paired:
+                ended(suffix, "subject_removed")
+            elif not station_url or len(station_devs) != 1:
+                ended(suffix, "reconciled")
     if station_url and len(station_devs) == 1:
         from .station_client import StationClient, StationUnreachable
         dev = station_devs[0]
@@ -595,27 +671,42 @@ def check_humidity(sink, station_url: str | None = None, devices: list[dict] | N
                 _humidity_step(sink, raised, f"station:{did}",
                                {"type": "device", "id": did, "name": dev.get("name") or ""},
                                rh, limit, dev.get("name") or "Weigh Station")
+            elif f"station:{did}" in raised:    # it answers, without a humidity
+                ended(f"station:{did}", "reconciled")
+    printers = {pid: pr for pid, pr in registry.load().items() if pr.configured and pr.family == "bambu"}
+    for suffix in raised:
+        if suffix.startswith("ams:") and suffix.split(":")[1] not in printers:
+            ended(suffix, "subject_removed")
     if bambu is not None:
-        for pid, pr in registry.load().items():
-            if not pr.configured or pr.family != "bambu":
-                continue
+        for pid, pr in printers.items():
+            # taken before the status: a first report that arrives between the two ends nothing
+            report = (bambu.wait_report(pid, lambda r: True, 0)
+                      if any(s.startswith(f"ams:{pid}:") for s in raised) else None)
             st = bambu.status(pid)
             if not isinstance(st, dict):
                 continue
             pname = registry.display_name(pr)
             subject = {"type": "printer", "id": pid, "name": pname}
+            sent = {}    # this printer's units that send a humidity now, and the ones that send none
             for u in st.get("ams") or []:
                 if not isinstance(u, dict) or u.get("kind") == "ext":
                     continue
+                uid = u.get("unit")
                 rh = _ams_rh(u)
+                sent[str(uid)] = rh is not None
                 if rh is None:
                     continue
-                uid = u.get("unit")
                 ulabel = u.get("label") or str(uid)
                 if measurements is not None:
                     measurements.append(("environment.humidity", f"ams:{pid}:{uid}", rh))
                 _humidity_step(sink, raised, f"ams:{pid}:{uid}", subject,
                                rh, limit, f"{pname} AMS {ulabel}", unit=ulabel)
+            held = [s for s in raised if s.startswith(f"ams:{pid}:") and not sent.get(s.rsplit(":", 1)[1])]
+            # only a report that lists the units can say one is gone: before it, and out of reach, the alert stays
+            ams = report.get("ams") if held and isinstance(report, dict) else None
+            if isinstance(ams, dict) and isinstance(ams.get("ams"), list):
+                for suffix in held:
+                    ended(suffix, "reconciled" if suffix.rsplit(":", 1)[1] in sent else "subject_removed")
 
 
 def row_key(row) -> str:
@@ -628,12 +719,19 @@ def row_key(row) -> str:
     return f"{(getattr(row, 'group', '') or 'hub').lower()}.{'-'.join(words)}"
 
 
-def check_rows(sink, rows) -> None:
+def check_rows(sink, rows) -> set[str]:
     """check.failed when a Checks row needs a look and none is raised for it; check.ok when a raised one is fine
     again; condition.cleared (feature_off) for a raised one whose row no longer exists. Rows that are notes or
-    detail lines are not checks."""
+    detail lines are not checks. A row that could not be read is left alone, and while anything was not read none is
+    cleared as gone; returns the keys left alone."""
+    rows = list(rows)                       # all made before what was read for them is looked at
+    missed = database_ask.step_missed()     # whether a read failed while the rows were made
+    database_ask.step()                     # each row says for itself whether it was read
     seen = {}
+    left = set()                            # the keys that are not compared
     for r in rows:
+        if getattr(r, "unread", False):
+            left.add(row_key(r))
         if r.state in ("ok", "fail"):
             k = row_key(r)
             if not (k in seen and seen[k].state == "fail"):      # one key, one row: a row that needs a look is not hidden
@@ -641,13 +739,105 @@ def check_rows(sink, rows) -> None:
     raised = _raised(sink, "check")
     hub = {"type": "hub"}
     for key, r in seen.items():
+        if key in left:
+            continue
         if r.state == "fail" and key not in raised:
             sink.write("check.failed", hub, HUB, {"text": r.text}, key=key)
         elif r.state == "ok" and key in raised:
             sink.write("check.ok", hub, HUB, {"text": r.text}, key=key)
     for key, ev in raised.items():
         if key not in seen:
-            sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
+            if missed:                      # it may be missing because what names it was not read
+                left.add(key)
+            else:
+                sink.write("condition.cleared", hub, HUB, {"key": f"check:{key}", "reason": "feature_off"})
+    if missed and not left:                 # a read failed and no row says which: the wait is still logged
+        left.add("part of the Checks")
+    return left
+
+
+# the file in the state folder that says an outage is open: it outlives a restart of the Hub. Not beside the event
+# files, which are sealed in ENTERPRISE_PG
+OUTAGE_MARK = "database-away"
+# the steps of a round that compare what they see with the raised conditions, which live in the database
+COMPARING = frozenset({"printers", "disk", "spools", "devices", "humidity", "checks", "prune"})
+
+
+def _outage_mark():
+    return config.paths().state / OUTAGE_MARK
+
+
+def _read_mark(keep: bool = False) -> dict | None:
+    """The open outage the mark holds: the id of its start event; when it was first seen, on the wall clock ("at") and as
+    seconds of this boot ("boot", "run"); the database's clock at its last answer before ("seen"); and the times of the
+    two events once they were worked out ("began", "closing"); and, when it began as a refused login, the reason's
+    code ("refused"). None when there is no mark. A link, an empty or a damaged
+    file is removed, unless `keep`: a reader that is not the watcher changes nothing."""
+    path = _outage_mark()
+    try:
+        st = safe_fs.lstat(path)
+        if st is None:
+            return None
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            held = statexml.loads(safe_fs.read_bytes(path, 4096), OUTAGE_MARK)
+            UUID(held["id"])
+            if iso_time.parse_utc(held["at"]) and isinstance(held["run"], float):
+                return {"id": held["id"], "at": held["at"], "run": held["run"],
+                        **{key: held.get(key) or "" for key in ("boot", "seen", "began", "closing", "refused")}}
+    except Exception:  # noqa: BLE001 - whatever it holds, it is not a mark
+        log.warning("%s is not a note of an open outage", path, exc_info=True)
+    if keep:
+        return None
+    try:
+        safe_fs.unlink(path, missing_ok=True)
+    except OSError as e:
+        log.warning("%s cannot be removed: %s", path, e)
+    return None
+
+
+def _write_mark(held: dict | None) -> None:
+    from . import backup_io
+    if held is None:
+        safe_fs.unlink(_outage_mark(), missing_ok=True)
+    else:
+        backup_io.write_atomic(_outage_mark(), statexml.dumps(OUTAGE_MARK, held), 0o600)
+
+
+def _utc(when: datetime) -> str:
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _boot() -> str:
+    """The id of this boot, "" where there is none: `elapsed.seconds` is compared only within one."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _began(held: dict, now: datetime) -> datetime:
+    """When the outage `held` began, on the database's clock, which reads `now`."""
+    if held["boot"] and held["boot"] == _boot():
+        return now - timedelta(seconds=max(0.0, elapsed.seconds() - held["run"]))
+    at = iso_time.parse_utc(held["at"])     # rebooted since: the wall clock, between the last answer and now
+    seen = iso_time.parse_utc(held["seen"]) if held["seen"] else None
+    return min(max(at, seen or (at if at.year >= 2000 else now)), now)
+
+
+def outage_began() -> datetime | None:
+    """When the open outage began, from the note the watcher keeps: the time of its start event, or until that is worked
+    out the same reckoning on the Hub's clock. None without a note that can be read."""
+    try:
+        held = _read_mark(keep=True)
+        if held is None:
+            return None
+        if held["began"]:
+            return iso_time.parse_utc(held["began"])
+        return _began(held, datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - a note that says no time: the reader has its own
+        log.warning("the note of the open database outage says no time", exc_info=True)
+        return None
 
 
 class Loop:
@@ -664,8 +854,16 @@ class Loop:
         self.telemetry = None  # optional Hub-owned durable history
         self.rule_journal = None  # optional Hub-owned operational intent journal
         self.hardware_readers = None  # trusted module polling registry
+        self.klipper_catch_up = None  # in the Hub: records the jobs of Klipper printers that wait for a catch-up
         self.maintenance = None  # trusted periodic feature tasks
         self.production_health = None  # Optional health publisher on installations without printer families.
+        self.build_wake = None  # builds.wake_pending in the Hub: called in every round the database answers
+        self._away = False  # a round found the database away, and no build has been woken since
+        self._outage: dict | None = None  # the open outage (see _read_mark): its end event is not yet kept
+        self._marked: dict | None = None  # what the outage mark on disk says
+        self._mark_read = False  # whether the mark of an earlier run has been looked at
+        self._waiting: set[str] = set()  # what the alerts wait for, as last logged
+        self._paused = {}  # Last refusal per periodic job, cleared when the job recovers.
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -692,28 +890,143 @@ class Loop:
             self._thread = None
 
     def tick(self) -> None:
+        left: set[str] = set()      # the keys and steps this round could not compare
         steps = [("printers", lambda: self.watcher.reconcile() if self.watcher else None),
                  ("disk", lambda: check_disk(self.sink)),
                  ("spools", lambda: check_low(self.sm, self.sink) if self.sm is not None else None),
+                 ("idle devices", self._expire_devices),     # before "devices": a removed station is cleared at once
                  ("devices", self._check_devices),
                  ("humidity", self._check_humidity),
-                 ("checks", lambda: check_rows(self.sink, self._rows()) if self._rows else None),
+                 ("klipper jobs", lambda: self.klipper_catch_up() if self.klipper_catch_up else None),    # before "checks"
+                 ("checks", lambda: left.update(check_rows(self.sink, self._rows())) if self._rows else None),
                  ("prune", self._prune),
                  ("hardware", self._check_hardware),
                  ("production health", lambda: self.production_health() if self.production_health else None),
                  ("rules", lambda: self.rule_journal.poll() if self.rule_journal else None),
+                 ("rule actions", lambda: rule_execution.dispatch(self.rule_journal) if self.rule_journal else None),
                  ("maintenance", lambda: self.maintenance.tick() if self.maintenance else None)]
-        for name, step in steps:
+        with database_ask.once() as asked:
+            database_ask.ask()
+            self._note_database(asked)
+            self._wake_build(asked)
+            for name, step in steps:
+                if name in COMPARING and database_ask.whole():
+                    continue        # nothing to compare with: nothing is raised or cleared
+                database_ask.step()
+                try:
+                    _attempt(self._paused, name, step)
+                except _Away:
+                    pass
+                except Exception:  # noqa: BLE001 - one step must not stop the rest
+                    log.exception("the 5-minute round: %s failed", name)
+                if name in COMPARING and database_ask.step_missed():
+                    left.add(f"the {name} check")
+            self._say_waiting(left)
+            self._note_database(asked)
+
+    def _say_waiting(self, left: set[str]) -> None:
+        """One log line when alerts begin to wait for something that could not be read, one when they no longer do."""
+        if database_ask.whole():    # it hides what else waits: that is said, or taken back, once it is read again
+            left = self._waiting | {"the database"}
+        why = database_ask.say_unread()[0] if left - self._waiting else ""
+        for name in sorted(left - self._waiting):
+            log.warning("alerts wait: %s could not be read (%s)", name, why)
+        for name in sorted(self._waiting - left):
+            log.warning("alerts no longer wait for %s", name)
+        self._waiting = left
+
+    def _note_database(self, asked) -> None:
+        """One event when an outage begins and one when it ends, none for the rounds between. Nothing here ends the
+        round: an event that is refused or fails is tried again in the next one (D611)."""
+        try:
+            self._record_outage(asked)
+        except Exception:  # noqa: BLE001 - the watcher's thread outlives any refusal of the note
+            log.warning("the database outage event is not written; tried again in the next round", exc_info=True)
+
+    def _wake_build(self, asked) -> None:
+        """Wake the build a recorded request still waits for, and once more for a database that is back (D774). A mode
+        that reads nothing from the database is never asked, so nothing is woken in it."""
+        if asked.failed or asked.shut:
+            self._away = True
+        elif asked.answered and self.build_wake is not None:
             try:
-                step()
-            except Exception:  # noqa: BLE001 - one step must not stop the rest
-                log.exception("the 5-minute round: %s failed", name)
+                self.build_wake(self._away)
+                self._away = False
+            except Exception as e:  # noqa: BLE001 - tried again in the next round
+                # the request could not be read: away, also when the question was counted as answered (heard just now)
+                self._away = True
+                log.warning("the pending profile build could not be woken: %s", type(e).__name__)
+
+    def _record_outage(self, asked) -> None:
+        """While the database is away only the mark is written; both events are, once it is back (D697). A database that
+        refuses the Hub's login while no pool connection answers is the same (D733): one mark, so a refusal that turns
+        into an outage or back is one story, told with the reason of its start."""
+        if not self._mark_read:
+            self._outage = _read_mark()
+            self._marked = dict(self._outage) if self._outage else None
+            self._mark_read = True
+        if asked.failed or asked.shut:
+            if self._outage is None:
+                seen = database_ask.last_answer()
+                self._outage = {"id": str(uuid4()), "at": _utc(datetime.now(timezone.utc)), "boot": _boot(),
+                                "run": elapsed.seconds(), "seen": _utc(seen) if seen else "",
+                                "refused": "" if asked.failed else database_ask.refusal_code(asked.refusal)}
+            self._outage["began"] = self._outage["closing"] = ""    # an end that was not kept did not happen
+        elif self._outage is not None:
+            if asked.uses is False:     # the mode reads nothing from it: closed for that reason, not as reachable
+                self._close({"state": "not used", "reason": f"database mode {asked.mode}"}, "warn",
+                            datetime.now(timezone.utc))
+            elif asked.answered and (now := asked.server_now()):
+                try:    # what waited in the spool goes in first, so the rows of this round find it empty
+                    from .enterprise.store import audit_spool
+                    audit_spool.drain_service_spool()
+                except Exception:  # noqa: BLE001 - it stays due, and the rows of this round say that events wait
+                    log.warning("the events spooled during the outage are not written yet", exc_info=True)
+                self._close({"state": "reachable"}, "ok", now)
+        self._mark()
+
+    def _close(self, data: dict, severity: str, now: datetime) -> None:
+        """Write the start and then the end of the open outage; `now` is the time of its end, the first time round."""
+        held = self._outage
+        if not held["closing"]:
+            held["began"], held["closing"] = _utc(_began(held, now)), _utc(now)
+            self._mark()    # the file store knows an event sent again by its time, so a restart keeps these
+        start = UUID(held["id"])
+        began = {"state": "refused", "reason": held["refused"]} if held.get("refused") else {"state": "unreachable"}
+        if (self._keep_db_state(began, "bad", start, held["began"])
+                and self._keep_db_state(data, severity, uuid5(start, "end"), held["closing"])):
+            self._outage = None
+
+    def _keep_db_state(self, data: dict, severity: str, event_id: UUID, at: str) -> bool:
+        kept = self.sink.keep("enterprise.db_state", {"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
+                              HUB, data, severity=severity, event_id=event_id, at=iso_time.parse_utc(at))
+        if not kept:
+            log.warning("the database outage event is not kept; tried again in the next round")
+        return kept
+
+    def _mark(self) -> None:
+        """Bring the mark on disk up to the outage in memory; a failure is tried again at the next call."""
+        if self._outage == self._marked:
+            return
+        try:
+            _write_mark(self._outage)
+        except Exception as e:  # noqa: BLE001 - the mark only serves a restart: no end waits for it
+            log.warning("the note of the open database outage is not written: %s", e)
+            return
+        self._marked = dict(self._outage) if self._outage else None
 
     def _check_hardware(self) -> None:
         if self.hardware_readers is not None:
             from .hardware_readers import poll
 
             poll(self.hardware_readers, self.telemetry)
+
+    def _expire_devices(self) -> None:
+        from . import demo, pairing
+        days = (config.load().get("security") or {}).get("device_idle_days", 0)
+        if type(days) is not int or not (days == 0 or 7 <= days <= 730) or demo.is_on():
+            return              # a value the setting does not take removes nothing
+        pairing.expire_idle(days)
 
     def _check_devices(self) -> None:
         from . import pairing
@@ -738,22 +1051,37 @@ class Loop:
         now = self._clock()
         if self._last_prune is not None and now - self._last_prune < PRUNE_EVERY:
             return
-        self._last_prune = now
-        events.prune(keep_days_now(config.load()))
+        events.prune(keep_days_now(config.load()))     # refused while the database is held: asked again next round
         if self.telemetry is not None:
             self.telemetry.prune()
+        self._last_prune = now
 
 
-def keep_days_now(cfg: dict) -> int:
+def keep_days_now(cfg: dict, cur=None) -> int:
     """The days the event store keeps: `events.keep_days`, or the Enterprise audit retention (`siem.retention_days`)
-    when the module is on and that is set and shorter (the store keeps at least events.KEEP_MIN days either way)."""
+    when the module is on and that is set and shorter (the store keeps at least events.KEEP_MIN days either way).
+    `cur`: the cursor of a move, which holds the database, so the policy is read over its own connection. Without
+    it a database held by a move or a restore raises DatastoreRefused: nothing is judged by another value."""
+    from .enterprise.store.errors import RestorePendingError
+
     keep = config.keep_days(cfg)
     try:
         from . import enterprise
         if enterprise.is_enabled(cfg):
-            retention = int((enterprise.policy.load_policy().get("siem") or {}).get("retention_days") or 0)
+            if cur is None:
+                policy = enterprise.policy.load_policy()
+            else:
+                from .enterprise.store.repos import policy as policy_repo
+
+                document = policy_repo.newest_document(cur)
+                policy = enterprise.policy._parse_xml(document) if document else {}
+            retention = int((policy.get("siem") or {}).get("retention_days") or 0)
             if retention > 0:
                 keep = min(keep, retention)
+    except datastore_mode.DatastoreRefused:
+        raise
+    except RestorePendingError as e:
+        raise datastore_mode.DatastoreRefused(datastore_mode.RESTORE_INTERRUPTED, str(e)) from e
     except Exception:  # noqa: BLE001 - an unreadable policy keeps the setting events.keep_days
         log.warning("the audit retention could not be read; events.keep_days applies", exc_info=True)
     return keep

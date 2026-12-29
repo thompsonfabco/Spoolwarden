@@ -16,6 +16,9 @@ stands in for root there. ``pg_ident_db`` databases (``i_<n>``) use the producti
 login with the production ``pg_ident`` map instead (``cluster.render_pg_ident()``, the kit's
 OS user replaced by the test's): the test process holds the service and web roles only, as
 the kit server does, so a service-process path that opens the helper's roles fails there.
+``pg_web_db`` (``iw_<n>``) and ``pg_hub_db`` (``ih_<n>``) are stricter: the test process holds the
+roles of one service account only, the web unit's or the Hub's, so a path that asks for the other
+one's role is refused as on an installed machine.
 
 ``psycopg`` is imported lazily inside the fixtures only, never at module import time, so runs
 that do not request any ``pg_*`` fixture never load the database driver.
@@ -40,6 +43,7 @@ import warnings
 from xml.sax.saxutils import quoteattr
 
 import pytest
+import sw_leftovers
 
 WINDOWS_SKIP_REASON = "Windows: the Enterprise store needs PostgreSQL on Linux"
 SUPPORTED_MAJORS = (16, 17, 18)
@@ -55,6 +59,8 @@ LOGIN_ROLES: tuple[str, ...] = (
     "sw_helper_r",
     "sw_helper_w",
     "sw_backup",
+    "sw_inventory_r",
+    "sw_inventory_w",
 )
 RUNTIME_CONNECT_ROLES: tuple[str, ...] = (
     "sw_service_r",
@@ -63,6 +69,8 @@ RUNTIME_CONNECT_ROLES: tuple[str, ...] = (
     "sw_helper_r",
     "sw_helper_w",
     "sw_backup",
+    "sw_inventory_r",
+    "sw_inventory_w",
 )
 NOLOGIN_ROLES: tuple[str, ...] = (
     "sw_views",
@@ -77,6 +85,9 @@ IDENT_DB_PREFIX = "i_"
 IDENT_MAP = "spoolwarden"
 # the production pg_ident system users that the test process plays (cluster.py _PG_IDENT_TEXT)
 _KIT_OS_USERS = ("filament-kit", "filament-kit-web")
+# databases for one service account alone: {database prefix: (pg_ident map, the production system user played)}
+_ONE_ACCOUNT_DBS = {"iw_": ("spoolwarden_web", _KIT_OS_USERS[1]), "ih_": ("spoolwarden_hub", _KIT_OS_USERS[0]),
+                    "ir_": ("spoolwarden_root", "root")}
 
 CLONE_STRATEGIES = ("FILE_COPY", "WAL_LOG")
 
@@ -332,9 +343,11 @@ class PgCluster:
     def start(self, timeout: int = 30) -> None:
         if self.data_dir is None:
             raise RuntimeError("PgCluster.data_dir is not set")
+        # synchronous_commit stays on: without it a commit of the last 0.6 s is lost by `stop()`. With fsync off it costs a
+        # write to the system's cache, no wait for the disk.
         opts = (
             f"-p {self.port} "
-            "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c timezone=UTC"
+            "-c fsync=off -c synchronous_commit=on -c full_page_writes=off -c timezone=UTC"
         )
         proc = _run_pg_cmd(
             [
@@ -461,6 +474,8 @@ def render_database_xml(cluster: PgCluster, dbname: str) -> str:
             ("helper_w", "sw_helper_w"),
             ("owner", "sw_owner"),
             ("backup", "sw_backup"),
+            ("inventory_r", "sw_inventory_r"),
+            ("inventory_w", "sw_inventory_w"),
             ("views", "sw_views"),
             ("ctx", "sw_ctx"),
             ("mint", "sw_mint"),
@@ -678,14 +693,21 @@ def render_test_pg_ident(os_user: str) -> str:
         if len(cols) == 3 and not line.lstrip().startswith("#") and cols[1] in _KIT_OS_USERS:
             line = f"{cols[0]}    {os_user}    {cols[2]}"
         out.append(line)
+    for map_name, account in _ONE_ACCOUNT_DBS.values():
+        rows = [line.split() for line in cluster_mod.render_pg_ident().splitlines() if not line.startswith("#")]
+        out.extend(f"{map_name}    {os_user}    {cols[2]}" for cols in rows if len(cols) == 3 and cols[1] == account)
     return "\n".join(out) + "\n"
 
 
 def _ident_hba_lines() -> str:
-    """pg_hba lines for ``i_<n>`` databases: peer with the production map for every login role, nothing else."""
-    db = f"/^{IDENT_DB_PREFIX}[0-9]+$"
-    lines = [f"local    {db}    {role}    peer map={IDENT_MAP}\n" for role in LOGIN_ROLES]
-    lines.append(f"local    {db}    all    reject\n")
+    """pg_hba lines for ``i_<n>``, ``iw_<n>``, ``ih_<n>`` and ``ir_<n>`` databases: peer with their map for every login role,
+    nothing else."""
+    maps = {IDENT_DB_PREFIX: IDENT_MAP, **{prefix: name for prefix, (name, _) in _ONE_ACCOUNT_DBS.items()}}
+    lines: list[str] = []
+    for prefix, map_name in maps.items():
+        db = f"/^{prefix}[0-9]+$"
+        lines.extend(f"local    {db}    {role}    peer map={map_name}\n" for role in LOGIN_ROLES)
+        lines.append(f"local    {db}    all    reject\n")
     return "".join(lines)
 
 
@@ -718,10 +740,10 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
         socket_dir = data_root
     else:
         # Keep the Unix socket directory short so AF_UNIX sun_path stays well under 108 bytes.
-        socket_dir = Path(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
+        socket_dir = sw_leftovers.own(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
         if is_root:
             # Root's basetemp may not be traversable by the postgres user; use a dedicated root.
-            own_data_root = Path(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
+            own_data_root = sw_leftovers.own(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
             data_root = own_data_root
         else:
             data_root = tmp_path_factory.mktemp(f"pgdata-{worker_slug}")
@@ -798,11 +820,12 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
             f"port = {port}",
             f"listen_addresses = {_quote_pg_conf('127.0.0.1' if is_windows else '')}",
             "fsync = off",
-            "synchronous_commit = off",
+            "synchronous_commit = on",
             "full_page_writes = off",
             "timezone = 'UTC'",
             "log_timezone = 'UTC'",
             "max_connections = 60",
+            "max_locks_per_transaction = 256",
             "superuser_reserved_connections = 3",
             "reserved_connections = 4",
             "log_statement = 'none'",
@@ -831,7 +854,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
 
 @pytest.fixture(scope="session")
 def pg_template_db(pg_cluster: PgCluster) -> str:
-    """Bootstrap the 11 roles and build ``sw_template`` via ``render.build_template_db(conn)``."""
+    """Bootstrap the 13 roles and build ``sw_template`` via ``render.build_template_db(conn)``."""
     psycopg, sql = _import_psycopg()
     store_dir = _store_package_dir()
     bootstrap_sql = store_dir / "bootstrap.sql"
@@ -890,6 +913,18 @@ def pg_template_db(pg_cluster: PgCluster) -> str:
 
 
 @pytest.fixture(scope="function")
+def pg_root_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """Per-test database ``ir_<n>`` behind a peer login that plays root: the helper's, the owner's and the backup's
+    roles, never the service's or the web unit's."""
+    yield from _peer_login_db(pg_cluster, pg_template_db, tmp_path, monkeypatch, "ir_")
+
+
+@pytest.fixture(scope="function")
 def pg_db(
     pg_cluster: PgCluster,
     pg_template_db: str,
@@ -901,7 +936,7 @@ def pg_db(
     dbname = f"t_{next(_DB_COUNTER)}"
     _clone_for_test(pg_cluster, pg_template_db, dbname, psycopg, sql)
 
-    existing_etc = os.environ.get("FK_ETC")
+    existing_etc = os.environ.get("SPOOLWARDEN_ETC") or os.environ.get("FK_ETC")     # the product's order
     if existing_etc:
         etc_dir = Path(existing_etc)
     else:
@@ -928,21 +963,20 @@ def pg_db(
         _drop_database(pg_cluster, dbname, psycopg, sql)
 
 
-@pytest.fixture(scope="function")
-def pg_ident_db(
+def _peer_login_db(
     pg_cluster: PgCluster,
     pg_template_db: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> Iterator[str]:
-    """Per-test database ``i_<n>`` behind the production peer login and ``pg_ident`` map: this (non-root) process
-    gets the service and web roles only, never the helper's, the owner's or the backup's."""
+    """One test's database ``<prefix><n>`` behind a peer login, with a ``database.xml`` of its own."""
     if pg_cluster.host:
         pytest.skip("peer login needs the Unix socket (Linux)")
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         pytest.skip("running as root: root maps to the helper's roles, so the kit server cannot be played")
     psycopg, sql = _import_psycopg()
-    dbname = f"{IDENT_DB_PREFIX}{next(_IDENT_DB_COUNTER)}"
+    dbname = f"{prefix}{next(_IDENT_DB_COUNTER)}"
     _clone_for_test(pg_cluster, pg_template_db, dbname, psycopg, sql)
     etc_dir = tmp_path / "etc-ident"
     etc_dir.mkdir(parents=True, exist_ok=True)
@@ -963,6 +997,40 @@ def pg_ident_db(
         if not pg_cluster.is_running():
             pg_cluster.start(timeout=30)
         _drop_database(pg_cluster, dbname, psycopg, sql)
+
+
+@pytest.fixture(scope="function")
+def pg_ident_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """Per-test database ``i_<n>`` behind the production peer login and ``pg_ident`` map: this (non-root) process
+    gets the service and web roles only, never the helper's, the owner's or the backup's."""
+    yield from _peer_login_db(pg_cluster, pg_template_db, tmp_path, monkeypatch, IDENT_DB_PREFIX)
+
+
+@pytest.fixture(scope="function")
+def pg_web_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """As ``pg_ident_db``, but this process is the web unit's account: ``sw_web_r`` is its only role."""
+    yield from _peer_login_db(pg_cluster, pg_template_db, tmp_path, monkeypatch, "iw_")
+
+
+@pytest.fixture(scope="function")
+def pg_hub_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """As ``pg_ident_db``, but this process is the Hub's account: ``sw_service_r`` and ``sw_service_w`` only."""
+    yield from _peer_login_db(pg_cluster, pg_template_db, tmp_path, monkeypatch, "ih_")
 
 
 @pytest.fixture(scope="module")
@@ -1001,7 +1069,7 @@ def pg_store(pg_db: str) -> Iterator[dict[str, Any]]:
 
 @pytest.fixture(scope="function")
 def pg_role_conn(pg_cluster: PgCluster, pg_db: str) -> Iterator[Callable[..., Any]]:
-    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles, by role name
+    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 13 roles, by role name
     (``sw_helper_w``) or by its database.xml key (``helper_w``)."""
     psycopg, sql = _import_psycopg()
     opened: list[Any] = []

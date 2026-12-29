@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, Helper, client, env, make, post  # noqa: F401
 
-from spoolwarden import cli, config, helper as setup_helper, modules
+from spoolwarden import cli, config, helper as setup_helper, modules, redact
 from spoolwarden.helper import _jobs as helper_jobs
 
+UNIT = "filament-kit.service"       # a service of this Hub
 STATIC = Path(cli.__file__).parent.parent / "setup_static"
 STRINGS = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text(encoding="utf-8"))
 
@@ -70,7 +71,8 @@ def test_it_runs_journalctl_with_an_argument_list(app, journal):
     assert r.status_code == 200
     assert r.json() == {"unit": "filament-kit.service", "text": "line one\nline two\n", "truncated": False}
     cmd, kw = calls[0]
-    assert cmd == ["journalctl", "-u", "filament-kit.service", "-n", "50", "-o", "short-iso", "--no-pager"]
+    # more lines than asked for: a secret in the first of the 50 is known by what stands before it
+    assert cmd == ["journalctl", "-u", UNIT, "-n", str(50 + redact.SPAN), "-o", "short-iso", "--no-pager"]
     assert not kw.get("shell") and kw["stdin"] == subprocess.DEVNULL
 
 
@@ -104,6 +106,37 @@ def test_long_output_keeps_its_end_on_a_whole_line(app, journal):
     r = post(client(app), "logs", {"unit": "filament-kit.service"}).json()
     assert r["truncated"] is True and len(r["text"]) <= helper_jobs.JOURNAL_MAX
     assert r["text"].startswith("line ") and r["text"].endswith("line 019999\n")
+
+
+STAMP = "2026-12-20T08:00:00-0500 hub spoolwarden[1]: "     # what the journal puts before a line
+
+
+def test_secrets_are_taken_out_of_the_services_log_and_addresses_stay(app, journal):
+    _, out = journal
+    out["stdout"] = "".join(STAMP + line + "\n" for line in (
+        "printer 00M09A123456789 at 10.20.30.11:8883", "cannot reach http://bob:HUSH1@hub.lan:8765/api", "password:", "HUSH2 HUSH3",
+        "-----BEGIN PRIVATE KEY-----", "MIIEHUSH4", "-----END PRIVATE KEY-----", "ready"))
+    text = post(client(app), "logs", {"unit": UNIT}).json()["text"]
+    assert "HUSH" not in text and text.endswith(STAMP + "ready\n") and text.count("\n") == 8
+    assert "printer 00M09A123456789 at 10.20.30.11:8883" in text and "http://hub.lan:8765/api" in text
+
+
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_a_secret_whose_name_is_before_the_first_line_shown_is_hidden_too(app, journal, end):
+    _, out = journal
+    rows = [f"line {i}" for i in range(redact.SPAN - 1)] + ["password:", "HUSH"] + [f"shown {i}" for i in range(49)]
+    out["stdout"] = "\n".join(STAMP + row for row in rows) + end
+    r = post(client(app), "logs", {"unit": UNIT, "lines": 50}).json()
+    shown = r["text"].splitlines()
+    assert len(shown) == 50 and shown[0] == STAMP + redact.HIDDEN and shown[-1] == STAMP + "shown 48" and r["truncated"] is False
+
+
+def test_a_secret_at_the_size_limit_is_not_shown(app, journal):
+    _, out = journal
+    for before in range(helper_jobs.JOURNAL_MAX - 60, helper_jobs.JOURNAL_MAX + 60, 7):
+        out["stdout"] = "first\n" + STAMP + 'password="HUSH1\n' + STAMP + 'HUSH2 HUSH3"\n' + "x" * before + "\n"
+        r = post(client(app), "logs", {"unit": UNIT}).json()
+        assert "HUSH" not in r["text"], before
 
 
 def test_a_failed_read_says_so_with_no_journal_text(app, journal):

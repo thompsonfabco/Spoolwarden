@@ -101,9 +101,12 @@ internal fun cameraErrorText(code: String): Int = when (code) {
 internal fun usageReason(code: String): Int? = when (code) {
     "file_not_found" -> R.string.printer_usage_reason_file_not_found
     "no_slice_info" -> R.string.printer_usage_reason_no_slice_info
+    "number_reused" -> R.string.printer_usage_reason_number_reused
     "plate_not_found" -> R.string.printer_usage_reason_plate_not_found
     "printer_unreachable" -> R.string.printer_usage_reason_printer_unreachable
     "cert_changed" -> R.string.printer_usage_reason_cert_changed
+    "print_repeated" -> R.string.printer_usage_reason_print_repeated
+    "spool_changed" -> R.string.printer_usage_reason_spool_changed
     "spoolman_unreachable" -> R.string.printer_usage_reason_spoolman_unreachable
     "spoolman_failed" -> R.string.printer_usage_reason_spoolman_failed
     "ambiguous_spool" -> R.string.printer_usage_reason_ambiguous_spool
@@ -112,17 +115,38 @@ internal fun usageReason(code: String): Int? = when (code) {
     else -> null
 }
 
+/** A Klipper job the Hub has no amount for: Moonraker takes usage off by itself, and may not have (its own restart). */
+internal fun amountUnknown(e: UsageEntry): Boolean =
+    e.id.startsWith("k-") && e.grams == null && e.spoolId != null && e.error == null && !e.observe && !e.undone
+
 /** The note after a usage entry's time: "undone", "logged only", ... ; null for a plain deduction. */
 internal fun usageNote(e: UsageEntry): Say? = when {
     e.undone -> Say.Words(R.string.printer_usage_note_undone)
+    e.error == "settlement_interrupted" -> Say.Words(R.string.printer_usage_note_interrupted)
+    e.error == "settlement_failed" -> Say.Words(R.string.printer_usage_note_failed)
+    e.error == "settlement_unsaved" -> Say.Words(R.string.printer_usage_note_unsaved)
+    e.error == "deduction_uncertain" ->     // never "not taken off": nobody knows
+        Say.Words(
+            when {
+                e.attempt == null -> R.string.printer_usage_note_waiting
+                e.why == "other_spool" -> R.string.printer_usage_note_other_spool
+                e.why == "print_repeated" -> R.string.printer_usage_note_print_repeated
+                else -> R.string.printer_usage_note_uncertain
+            },
+        )
     e.error != null -> Say.Words(
         R.string.printer_usage_note_not_taken,
         listOf(usageReason(e.error)?.let { UsageReason.Known(it) } ?: UsageReason.Other(e.error.replace('_', ' '))),
     )
     e.observe -> Say.Words(R.string.printer_usage_note_logged)
+    amountUnknown(e) -> Say.Words(R.string.printer_usage_note_amount_unknown, listOf(e.spoolId.toString()))
     e.spoolId == null -> Say.Words(R.string.printer_usage_note_no_spool)
     else -> null
 }
+
+/** "In no total" after the note: the Hub says that the printer reported this print more than once, or may have. */
+internal fun usageNotCounted(e: UsageEntry): Say? =
+    if (e.why == "print_repeated" && e.error != null && e.error != "deduction_uncertain") Say.Words(R.string.printer_usage_note_not_counted) else null
 
 /** The reason inside a note: a catalogue text, or the Hub's code with underscores as spaces. */
 internal sealed interface UsageReason {

@@ -26,7 +26,13 @@ const timeLeft = (min) => (!min || min < 1 ? "" : min >= 60 ? t("printer_time_ho
 const clockOf = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 const plsentence = (kind, shape, text) => plE("span", "status status--" + kind, SW.shape(shape), text);
 
+// A row drawn while the page is locked has a stand-in serial, which no route knows: its panel asks for nothing and says to unlock.
+// The list the unlock reads draws the printer's own panel.
+const lockedPanel = () => hx("section", { class: "plive", "aria-label": t("live_head") },
+  plE("div", "plive__locked", plE("p", "muted", t("live_locked"), " ", unlockToShow())));
+
 export function printerLive(p, ctx = {}) {
+  if (/^locked-\d+$/.test(p.serial || "")) return lockedPanel();
   const extension = !!p.family && !["bambu", "klipper"].includes(p.family);
   const path = (what) => (ctx.path ? ctx.path(what) : `printers/${enc(p.serial)}/${what}`);
   const call = ctx.api || api;
@@ -43,8 +49,9 @@ export function printerLive(p, ctx = {}) {
   const units = plE("div", "plive__units"), usageBox = plE("div", "plive__log"), usageMsg = hx("p", { class: "result", role: "status" });
 
   async function downloadUsage(days) {
+    const sent = SW.heldGrant();
     const r = await fetch(`/setup/api/export/usage.csv?printer=${enc(p.serial)}&days=${days}`, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
-    if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+    if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
     const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
     const url = URL.createObjectURL(await r.blob()), a = hx("a", { href: url, download: m ? m[1] : "usage.csv" });
     document.body.append(a); a.click(); a.remove();
@@ -102,7 +109,7 @@ export function printerLive(p, ctx = {}) {
     if (extension) {
       const inputs = up() && Array.isArray(s.slots) ? s.slots : [];
       units.replaceChildren(...inputs.map(input => plE("p", "", plE("strong", "", input.label), " · ",
-        input.present === false ? t("common_empty") : input.material || t("printer_slot_unknown"))));
+        input.present === false ? t("common_empty") : input.material || t(input.present === true ? "printer_slot_unknown" : "slot_unknown"))));
       slotGroup.hidden = inputs.length === 0;
     }
     loadAnyBtn.hidden = extension || L.read_only || !up(); camBtn.hidden = extension || (!S.camOn && !S.camOpen && !(L.camera && L.camera.kind));

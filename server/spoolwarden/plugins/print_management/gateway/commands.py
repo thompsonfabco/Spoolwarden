@@ -139,6 +139,8 @@ def dispatch_gateway_command(
             try:
                 with store.get("service").read.task("production_gateway") as rtx:
                     meta = production_gateway_clients.find_binding_for_service_account(rtx, principal.principal_id)
+            except store.StoreBusy as exc:
+                return 503, {"error": "ent_db_unavailable", "reason": exc.reason}
             except (modules.ModuleError, store.StoreError):
                 return 503, {"error": "unavailable"}
         if not meta or not meta.get("enabled", True) or meta.get("revoked_at") is not None:
@@ -207,6 +209,8 @@ def dispatch_gateway_command(
         )
     except store.PermissionDenied:
         return 403, {"error": "forbidden"}
+    except store.StoreBusy as exc:
+        return 503, {"error": "ent_db_unavailable", "reason": exc.reason}
     except (modules.ModuleError, store.StoreError):
         return 503, {"error": "unavailable"}
 

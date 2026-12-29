@@ -16,9 +16,11 @@ Anything refused raises Refused (an OSError): nothing is done through it. `suppo
 machine), where the callers keep their plain path operations."""
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import stat
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -36,6 +38,30 @@ race_hook: Callable[[str, str], None] | None = None
 class Refused(nofollow.LinkRefused):
     """A link, a hard link, something not a folder or regular file, a folder of another user, or a name swapped
     between two steps: nothing was done through it."""
+
+
+def seal_target(path: str | os.PathLike[str]) -> Path:
+    """Resolve a possible symlink for a second seal lookup, never to authorize a write through the link."""
+    return Path(os.path.realpath(path))
+
+
+SETTLED_NS = 2_000_000_000     # a file changed more recently is read again: its times may not have moved yet
+
+
+def settled_signature(path: str | os.PathLike[str]) -> tuple | None:
+    """What moves when the file at `path` is replaced, written, removed or given another owner or mode, so that what
+    was parsed from it can be kept while this stays the same. None when nothing may be kept: no such regular file, one
+    changed within SETTLED_NS (two writes inside one clock step look the same), or Windows (no change time). A change of
+    this process's user counts too: it may no longer be allowed to read the file."""
+    if os.name == "nt":
+        return None
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except (OSError, ValueError):
+        return None          # the read itself says why
+    if not stat.S_ISREG(st.st_mode) or time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < SETTLED_NS:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, os.geteuid(), os.getegid())
 
 
 def supported() -> bool:
@@ -463,6 +489,28 @@ def makedirs(path) -> None:
     os.close(open_dir_of(path, create=True))
 
 
+def flush_filesystems(folders: list[Path]) -> None:
+    """Write out the file systems that hold `folders`, each once; OSError when one does not take it (a full or failing
+    disk). A missing folder is passed over. Not os.sync(), which reports nothing and waits for every disk (POSIX only)."""
+    if os.name != "posix":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    done: set[int] = set()      # device numbers already written out
+    for folder in folders:
+        try:
+            fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            device = os.fstat(fd).st_dev
+            if device not in done:
+                if libc.syncfs(fd):
+                    raise OSError(ctypes.get_errno(), "the file system could not be written out", str(folder))
+                done.add(device)
+        finally:
+            os.close(fd)
+
+
 def fsync_dir(path) -> None:
     """fsync the folder `path`, so a new name or a rename survives a power loss (POSIX only)."""
     if os.name == "nt":
@@ -480,6 +528,20 @@ def fsync_dir(path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def write_durable(path, data: bytes, mode: int) -> None:
+    """`data` as `path` so that a power cut leaves the old file or the whole new one: written beside it and fsynced,
+    renamed over it, then the folder's entry fsynced."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.chmod(tmp, mode)
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    fsync_dir(path.parent)
 
 
 def chmod(path, mode: int) -> None:

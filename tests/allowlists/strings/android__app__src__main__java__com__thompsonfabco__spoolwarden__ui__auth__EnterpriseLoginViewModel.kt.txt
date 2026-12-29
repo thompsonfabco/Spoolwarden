@@ -3,6 +3,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginV
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Enter the code. | fallback ViewModel sign-in text, matches catalogue key ent_signin_code_error_empty
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Enter your current and new password. | fallback ViewModel sign-in text, matches catalogue key ent_pw_error_empty
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Enter your username and password. | fallback ViewModel validation error, moves to catalogue in follow-up
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Enterprise database is busy. Try again. | fallback ViewModel busy database error, matches catalogue key ent_db_busy
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Enterprise database is unavailable. Sign-in and changes are paused until it returns. | fallback ViewModel DB unavailable error, matches catalogue key ent_db_unavailable_banner
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | New passwords do not match. | fallback ViewModel sign-in text, matches catalogue key ent_pw_error_mismatch
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | Password changed. Sign in with your new password. | fallback ViewModel sign-in text, matches catalogue key ent_signin_password_changed
@@ -19,6 +20,7 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginV
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | code | wire identifier (OAuth/PKCE callback query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | code_challenge | wire identifier (PKCE query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | code_challenge_method | wire identifier (PKCE query parameter), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | conflict | wire code (503 reason: lost transaction), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | ent_db_unavailable | wire code (Enterprise database unavailable 503), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | error | wire identifier (OAuth/PKCE callback query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | invalid_mfa_token | wire code (expired MFA sign-in), never shown
@@ -28,6 +30,8 @@ android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginV
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | password_change_required | wire code (login password change required), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | pending_pkce_state | SavedStateHandle key for the PKCE state, never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | pending_pkce_verifier | SavedStateHandle key for PKCE verifier, never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | pool_exhausted | wire code (503 reason: full pool), never shown
+android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | reason | wire identifier (503 body field), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | redirect_uri | wire identifier (PKCE query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | session_expired | wire code (restricted password change session expired), never shown
 android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/auth/EnterpriseLoginViewModel.kt | spoolwarden://auth/callback | Android deep-link callback URI, never shown

@@ -246,3 +246,31 @@ return { head: text($(".page-head__meta")), build: text($("main .card p")), colu
 """)
     assert "Orca" not in page["head"] and "Orca" not in page["build"], page
     assert page["columns"] == 6 and page["hasMenu"] is None and T("presets_target_bambu") in page["dialog"] and "Orca" not in page["dialog"], page
+
+
+# the page script: the Build card's note of a wait for a silent sync PC, locked and then after the code
+SILENT = WAIT + """
+const note = () => document.body.innerText.split("\\n").find((l) => l.startsWith("Waiting for") && l.includes("has not synced since"));
+await until(() => note() && !$(".chip--lock .skeleton__line"), "the wait");
+const locked = { note: note(), named: document.body.innerText.split("\\n").some((l) => l.includes("has not synced since") && l.includes("Den PC")) };
+$('[data-action="build"]').click();
+const dlg = await until(() => $("dialog[open]"), "the unlock dialog");
+$("input", dlg).value = "__CODE__";
+$('[data-action="confirm"]', dlg).click();
+await until(() => SW.lock.state === "unlocked" && !$("dialog[open]"), "the unlock");
+location.hash = "#overview"; await sleep(500);
+location.hash = "#presets";
+await until(() => (note() || "").includes("Den PC"), "the named wait");
+return { locked, note: note(), day: new Date("2026-11-02T12:00:00Z").toLocaleDateString() };
+"""
+
+
+def test_a_wait_for_a_silent_pc_names_it_and_the_day_on_the_page(hub, tmp_path, monkeypatch):
+    monkeypatch.setattr(builds, "request_rebuild", lambda reason: None)
+    monkeypatch.setattr(builds, "owner", lambda: "a")
+    monkeypatch.setattr(builds.pairing, "device_name", lambda device_id: "Den PC")
+    monkeypatch.setattr(builds, "_last_sync", lambda device_id, meta: 1_793_620_800.0)     # 2026-11-02 12:00 UTC
+    builds._set_state(last_attempt={"at": 0, "ok": False, "error": builds.WAIT_LIVE})
+    out = _drive(hub, tmp_path, SILENT)
+    assert T("presets_wait_stale_unnamed", date=out["day"]) in out["locked"]["note"] and not out["locked"]["named"], out
+    assert T("presets_wait_stale", pc="Den PC", date=out["day"]) in out["note"], out

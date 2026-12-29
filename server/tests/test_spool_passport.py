@@ -10,6 +10,7 @@ from spoolwarden.inventory_backends import NATIVE_URL, configured_client
 from spoolwarden.inventory_identity import authority_id, observation
 from spoolwarden.inventory_port import inventory_provider
 from spoolwarden.spoolman import Spoolman
+from test_setup_page import STATIC
 
 
 def _event(i, kind, authority="inventory-a", **data):
@@ -34,6 +35,61 @@ def test_chronological_passport_deduplicates_linked_print_and_preserves_archived
     assert all(r["actor"] == "Operator" for r in res["events"])
     assert res["locator"] == {"location": "Shelf B", "at": None, "home": None, "source": "record",
                               "confidence": "last_known"}
+
+
+def test_coverage_is_complete_only_while_the_journal_reaches_back_to_the_spools_own_addition():
+    spool = {"id": 7, "location": "Shelf", "registered": "2026-10-01T00:00:00Z"}
+    added = _event(3, "spool.added", spool_registered=spool["registered"])
+
+    def coverage(changes, **kw):
+        return spool_passport.project(spool, "inventory-a", changes, [], **kw)["coverage"]
+
+    assert coverage([added]) == coverage([added], removed_to=2) == "complete"
+    assert coverage([added], removed_to=3) == "partial"           # events removed by age reach into its life
+    assert coverage([added], scoped=True) == "partial"
+    assert coverage([added, _event(4, "spool.moved", None)]) == "partial"     # a record that cannot be linked
+    assert coverage([_event(3, "spool.added", spool_registered="2025-01-01T00:00:00Z")]) == "partial"
+    assert coverage([_event(3, "spool.moved")]) == "partial"      # no addition in the journal
+
+
+def test_the_passport_read_takes_the_removed_events_from_the_journals_note(monkeypatch):
+    import xml.etree.ElementTree as ET
+    from spoolwarden import audit_read
+
+    spool = {"id": 7, "registered": "2026-10-01T00:00:00Z"}
+    note = ET.fromstring('<pruned><removal id="2"/></pruned>')
+
+    class Store:
+        def last_id(self):
+            return 3
+
+        def read(self, cursor, limit, kinds, *, subject, **kw):
+            rows = [_event(3, "spool.added", spool_registered=spool["registered"])] if subject == "spool:7" and not cursor else []
+            return {"events": rows, "next": 3}
+
+        def read_note(self, name):
+            assert name == "pruned.xml"
+            return note
+
+    monkeypatch.setattr(spool_passport.events, "store", Store)
+    monkeypatch.setattr(spool_passport.analytics, "_collect_entries", lambda *a, **kw: [])
+    decision = audit_read.decide(None, caller=audit_read.caller("user", "example-session"))
+    assert spool_passport.read(spool, "inventory-a", decision, enterprise=False)["coverage"] == "complete"
+    note.find("removal").set("id", "9")
+    assert spool_passport.read(spool, "inventory-a", decision, enterprise=False)["coverage"] == "partial"
+
+
+def test_the_spool_page_says_complete_only_for_a_complete_passport():
+    page = (STATIC / "setup_spools_detail.js").read_text(encoding="utf-8")
+    assert 'tx(data.coverage === "complete" ? "passport_coverage_complete" : "passport_coverage", {' in page
+
+
+def test_the_passport_shows_no_secret_of_an_event():
+    spool = {"id": 7, "location": "Shelf B", "registered": "2026-10-01T00:00:00Z"}
+    move = _event(2, "spool.loaded", after_slot="http://bob:HUSH@hub.lan/x")
+    move["actor"]["name"] = "password=HUSH"
+    (row,) = spool_passport.project(spool, "inventory-a", [move], [], actors=True)["events"]
+    assert "HUSH" not in json.dumps(row) and "http://hub.lan/x" in row["text"] and row["actor"] == "password=<hidden>"
 
 
 def test_locator_ignores_offline_reader_unbound_movements_and_previous_authority():

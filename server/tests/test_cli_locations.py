@@ -484,7 +484,8 @@ def test_the_storage_screen_lists_the_rows_and_a_number_opens_one(capsys, sm, mo
     assert (rc, err) == (0, "")
     assert "Settings > Storage locations" in out
     assert "a add   m move   r remove   s save   q back   ? help" in out
-    rows = [ln for ln in out.splitlines() if ln.strip()[:1].isdigit() and ("of 12" in ln or "spools -" in ln)]
+    screen = out[out.index("Settings > Storage locations"):]    # the main list has its own "of 12" row (Alerts)
+    rows = [ln for ln in screen.splitlines() if ln.strip()[:1].isdigit() and ("of 12" in ln or "spools -" in ln)]
     assert "Sealed stock" in rows[0] and "4 spools - Only when chosen - Sealed spools" in rows[0]
     assert "Rack 1" in rows[1] and "18 of 20 spools - PLA" in rows[1]
     assert "1 of 12 containers used - Any material" in rows[2] and "7 spools - Only when chosen - Default overflow" in rows[3]
@@ -642,3 +643,48 @@ def test_notes_prints_inventory_unreachable_when_counts_unavailable(capsys):
     got = capsys.readouterr()
     assert got.out == ""
     assert got.err.strip() == f"Note: {cli.locations_cli.text('common_spoolman_unreachable')}"
+
+
+@pytest.mark.parametrize("interactive", [False, True], ids=["one-shot", "staged"])
+def test_location_edit_rejects_stale_baseline(interactive, monkeypatch, sm, capsys):
+    from types import SimpleNamespace
+
+    save = storage_api.save
+
+    def competing_write(client, body):
+        latest = storage_api._base().describe(None)
+        latest[2]["count"] = 15
+        assert save(client, {"locations": latest})["saved"]
+        return save(client, body)
+
+    monkeypatch.setattr(storage_api, "save", competing_write)
+    if interactive:
+        editor = locations_cli.StorageEditor(SimpleNamespace(embedded=False, staged={}), lambda: sm)
+        rows = [dict(row) for row in editor.rows]
+        rows[1]["limit"] = 25
+        with pytest.raises(storage_api.StorageRefused) as refused:
+            editor.save_rows(rows)
+        assert refused.value.status == 409
+    else:
+        rc, _, err = run(capsys, sm, "locations", "edit", "Rack 1", "--limit", "25")
+        assert rc == 1 and "Storage locations changed" in err and "spoolwarden locations" in err
+    after = storage_api._base().describe(None)
+    assert after[1]["limit"] == 20
+    assert after[2]["count"] == 15
+
+
+def test_config_editor_second_save_in_one_session(sm):
+    from types import SimpleNamespace
+
+    owner = SimpleNamespace(embedded=False, staged={})
+    editor = locations_cli.StorageEditor(owner, lambda: sm)
+    for index, field, value in ((1, "limit", 25), (2, "count", 15)):
+        rows = [dict(row) for row in editor.rows]
+        rows[index][field] = value
+        owner.staged["storage"] = rows
+        assert editor.save_rows(rows)["saved"]
+        del owner.staged["storage"]  # The config menu clears the draft and retains the editor.
+
+    saved = storage_api._base().describe(None)
+    assert saved[1]["limit"] == 25
+    assert saved[2]["count"] == 15

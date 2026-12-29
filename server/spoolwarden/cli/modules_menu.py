@@ -245,12 +245,18 @@ def _apply_features(ui, cfg: dict, chosen, explicit, on, raw_apply) -> tuple[boo
             return False, 0
         if raw_apply is not None:
             return raw_apply(chosen, got), 0
-        err = context._plan_error(new)
+        err = context._key_error(new, cfg)
         if err:
             output.error(f"{err}\nNothing was applied.")
             return False, 1
         try:
-            config.save(new)
+            with config.editing():      # only what this screen changed, over the settings as they are now
+                new = config.with_changes(config.load(), cfg, new)
+                err = context._plan_error(new)
+                if err:
+                    output.error(f"{err}\nNothing was applied.")
+                    return False, 1
+                config.save(new)
         except modules.ModuleError as exc:
             output.error(str(exc))
             return False, 1
@@ -276,6 +282,8 @@ def _features_screen(ui, cfg: dict, on=None, raw_apply=None, fresh=False) -> tup
                 explicit.add(names[i])
                 for note in notes:
                     ui.say(note)
+                if names[i] == "enterprise" and "enterprise" in chosen - on:
+                    ui.say(context._hub_catalogue()["features_enterprise_first_on"])
         elif ev[0] == "action":
             mode = {"h": "server", "w": "station", "b": "all-in-one"}[ev[1]]
             before = chosen

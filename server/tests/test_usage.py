@@ -851,7 +851,7 @@ def test_unseen_number_learned_when_exactly_one_loaded_slot_matches(rig, sd, spo
     r.print_job(job=dict(JOB, mapping=[1, 4000]))
     assert used(spoolman_fake_store, HTA) == 9.6
     assert ams.load_map(SERIAL).learned == {"4000": "HT-A"}
-    r.push({"gcode_state": "IDLE"})
+    r.push({"gcode_state": "PREPARE"})                       # the same id needs a start that was heard
     r.print_job(job=dict(JOB, mapping=[1, 4000]))
     assert used(spoolman_fake_store, HTA) == 19.2
 

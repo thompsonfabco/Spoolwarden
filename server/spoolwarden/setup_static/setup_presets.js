@@ -71,8 +71,9 @@ const presetsT = (key, vars) => {
 };
 
 async function presetsDownloadCsv(set, fallback) {
+  const sent = SW.heldGrant();
   const r = await fetch(`/setup/api/export/${set}.csv`, { credentials: "same-origin", headers: { "X-Setup-Code": theCode() } });
-  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
   const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
   const url = URL.createObjectURL(await r.blob());
   const a = h("a", { href: url, download: m ? m[1] : fallback });
@@ -102,13 +103,20 @@ function presetsHeadMore() {
 
 const buildNow = () => { const box = boxFor("presets"); return change(box, "presets/build", {}, () => say(box, SW.t("presets_build_asked"), true)); };
 
+// the sync PC's name and the time of its last upload (ISO 8601 UTC), whichever the Hub has
+function pcWho(pc) {
+  const d = typeof pc?.last_upload === "string" ? new Date(pc.last_upload) : null, ok = d && !Number.isNaN(d.getTime());
+  return [pc?.name || null, ok ? h("time", { datetime: pc.last_upload, textContent: d.toLocaleString() }) : null]
+    .filter(Boolean).flatMap((part, i) => [i ? ", " : " ", part]);
+}
+
 function drawHead(v) {
   if (!v.on) { pageHeadHook(); return; }
   const b = v.build, orca = v.orca_presets;
   pageHeadHook(h("p", { class: "page-head__meta" },
     h("span", { class: "mono" }, b ? (orca == null ? SW.t("presets_meta_build_plain", { stamp: b.stamp, count: v.presets })
       : SW.t("presets_meta_build", { stamp: b.stamp, count: v.presets, orca })) : SW.t("presets_build_none")),
-    v.pc ? SW.status("ok", { text: SW.t("presets_meta_sync") }) : null),
+    v.pc ? SW.status("ok", { text: SW.t("presets_meta_sync") }) : null, ...pcWho(v.pc)),
   h("div", { class: "page-head__actions" },
     SW.btn(SW.t("presets_build_now"), { cls: "btn--primary", action: "build", run: once(() => buildNow()) }), presetsHeadMore()));
 }
@@ -159,17 +167,22 @@ function pcFailureLine(pc) {
     ok ? [" ", h("time", { datetime: f.at, textContent: SW.t("presets_pc_problem_at", { when: d.toLocaleString() }) })] : null);
 }
 
+// The date of the sync PC's last sync in a wait that names it; empty for every other wait.
+const waitDate = (since) => since ? new Date(since).toLocaleDateString() : "";
+
 function buildCard(v) {
   const box = boxFor("presets"), a = v.last_attempt, b = v.build;
   return card(SW.t("presets_build_title"),
     h("p", {}, b ? (v.orca_presets == null ? SW.t("presets_build_summary_plain", { stamp: b.stamp, presets: v.presets, count: b.problems || 0 })
       : SW.t("presets_build_summary", { stamp: b.stamp, presets: v.presets, orca: v.orca_presets, count: b.problems || 0 })) : SW.t("presets_build_none")),
-    a && !a.ok ? h("p", {}, SW.status("failed", { text: SW.t("presets_build_failed", { error: a.error }) })) : null,
+    a && a.wait ? h("p", {}, SW.status("note", { text: SW.t(a.wait, { pc: a.wait_pc, date: waitDate(a.wait_since) }) })) : null,
+    a && !a.ok && !a.wait ? h("p", {}, SW.status("failed", { text: SW.t("presets_build_failed", { error: a.error }) })) : null,
     v.waiting_text ? h("p", {}, SW.status("note", { text: v.waiting_text })) : null,
+    v.orca_guidance ? h("p", {}, SW.status("note", { text: SW.t("presets_orca_guidance") })) : null,
     pcFailureLine(v.pc),
-    v.pc ? h("p", {}, SW.status("ok"), " ", SW.t("presets_sync_ok"))
+    v.pc ? h("p", {}, SW.status("ok"), " ", SW.t("presets_sync_ok"), ...pcWho(v.pc))
       : h("p", {}, SW.status("note", { text: SW.t("status_not_configured") }), " ", SW.t("presets_sync_not_set"), " ", h("a", { href: "#devices" }, SW.t("presets_sync_link"))),
-    v.problems.length ? h("ul", { class: "problems" }, ...v.problems.map((p) => h("li", {}, SW.status("failed", { text: p })))) : null,
+    v.problems.length ? h("ul", { class: "problems" }, ...v.problems.map((p) => h("li", {}, SW.status("failed", { text: p === v.orca_no_bambu ? SW.t("presets_orca_no_bambu") : p })))) : null,
     v.stale.length || v.orca_stale.length ? h("h3", { class: "detail__heading" }, SW.t("presets_stale_title")) : null,
     ...v.stale.map((n) => h("p", { class: "muted" }, SW.t("presets_stale_bambu", { name: n }))),
     ...v.orca_stale.map((n) => h("p", { class: "muted" }, SW.t("presets_stale_orca", { name: n }))),

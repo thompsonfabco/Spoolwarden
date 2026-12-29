@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -288,7 +289,7 @@ def test_a_modules_json_fix_names_a_switch_the_command_has(capsys, monkeypatch):
     monkeypatch.setattr(sys, "stdin", _Terminal())
     rc, out, err = run(capsys, ["modules", "disable", "server", "--json"])
     assert rc == 2 and "add --yes to accept the cascade" in doc(out)["fix"]
-    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes: 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes, **_: 0)
     rc, out, err = run(capsys, ["modules", "disable", "server", "--json", "--yes"])
     assert "unrecognized" not in out + err and rc == 0
 
@@ -323,7 +324,7 @@ def test_quiet_shows_the_app_download_text_before_its_question(capsys, monkeypat
     finally:
         output.configure(quiet=False)
     out = capsys.readouterr().out
-    assert "scan this code" in out and "app.apk" in out and "Press Enter when the app is installed" in out
+    assert "scan this code" in out and "spoolwarden.apk" in out and set(re.findall(r"[\w-]+\.apk", out)) <= {"spoolwarden.apk", "app.apk"} and "Press Enter when the app is installed" in out
 
 
 def test_quiet_modules_apply_shows_the_app_download_text_before_its_question(capsys, monkeypatch):
@@ -339,7 +340,7 @@ def test_quiet_modules_apply_shows_the_app_download_text_before_its_question(cap
         output.configure(quiet=False)
     assert rc == 0
     assert out.index("scan this code") < out.index("Press Enter when the app is installed")
-    assert "app.apk" in out
+    assert "spoolwarden.apk" in out and set(re.findall(r"[\w-]+\.apk", out)) <= {"spoolwarden.apk", "app.apk"}
 
 
 def test_quiet_shows_the_storage_menu_with_its_question(capsys, monkeypatch):

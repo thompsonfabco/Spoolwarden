@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from spoolwarden import cli, config, modules
+from spoolwarden import cli, config, modules, pairing
 from spoolwarden.profiles import builds
 from spoolwarden.profiles import lines as lines_mod
 
@@ -58,6 +58,30 @@ def test_the_view_needs_no_code_and_shows_no_device_id_or_file_names(app, monkey
     body = r.json()
     assert body["on"] is True and "secretdevice" not in r.text and body["lines"] == []
     assert set(body["updates"]) == {"count", "lines", "accepted", "yours"}
+
+
+def test_only_an_unlocked_request_gets_the_name_of_a_silent_pc(app, monkeypatch):
+    real = builds.status
+    wait = {"at": 1000.0, "ok": False, "error": builds.WAIT_LIVE, "wait": "presets_wait_stale", "wait_pc": "Den PC",
+            "wait_since": "2026-11-02T12:00:00Z"}
+    monkeypatch.setattr(builds, "status", lambda: {**real(), "last_attempt": wait})
+    hub = client(app)
+
+    locked = hub.get("/setup/api/presets")
+    assert locked.status_code == 200 and "Den PC" not in locked.text
+    assert locked.json()["last_attempt"]["wait"] == "presets_wait_stale_unnamed"
+    whole = hub.get("/setup/api/presets", headers={"X-Setup-Code": CODE}).json()
+    assert whole["last_attempt"]["wait_pc"] == "Den PC"
+
+    def row(response):
+        assert response.status_code == 200, response.text
+        (found,) = [r for r in response.json()["rows"] if r["key"] == "slicer-presets.build"]
+        return found["text"]
+
+    shared = row(hub.get("/setup/api/overview"))
+    assert "has not synced since" in shared and "Den PC" not in shared
+    assert "Waiting for Den PC: it has not synced since" in row(post(hub, "overview"))
+    assert row(hub.get("/setup/api/overview")) == shared          # the name never went into the shared cache
 
 
 def test_the_view_redacts_a_failed_builds_error(app, monkeypatch):
@@ -203,3 +227,14 @@ def test_the_page_serves_the_script(app):
     assert "/setup/setup_presets.js" in c.get("/setup").text
     assert c.get("/setup/setup_presets.js").status_code == 200
     assert CODE and H
+
+
+def test_the_view_names_the_sync_pc(app, monkeypatch):
+    real = builds.status
+
+    def status():
+        return {**real(), "pc": {"device_id": "secretdevice", "last_upload": None}}
+    monkeypatch.setattr(builds, "status", status)
+    monkeypatch.setattr(pairing, "device_name", lambda device: "Shed PC" if device == "secretdevice" else None)
+    r = client(app).get("/setup/api/presets")
+    assert r.json()["pc"]["name"] == "Shed PC" and "secretdevice" not in r.text

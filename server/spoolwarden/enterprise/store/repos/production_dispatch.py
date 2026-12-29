@@ -84,6 +84,13 @@ def record_outcome(tx, command_id, expected_gen, worker, outcome, detail=None):
     return tx.cur.fetchone()[0]
 
 
+def stored_run_identity(tx, attempt_id):
+    """The run the Hub recorded for an attempt the caller may see; None when it recorded none."""
+    tx.cur.execute("SELECT run_identity FROM v_self.production_attempt WHERE attempt_id=%s", (attempt_id,))
+    row = tx.cur.fetchone()
+    return row[0] if row else None
+
+
 def reconcile_attempt(
     tx,
     attempt_id,

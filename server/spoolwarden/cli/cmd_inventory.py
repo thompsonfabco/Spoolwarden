@@ -1,6 +1,7 @@
 """Inventory CLI commands (plan 5.2): `inventory import --pending`, `klipper-compat --pending`, `inventory old-data
 [remove]`, `inventory report`, `inventory fields ...`, `inventory set currency`, `inventory vendor edit`,
-`inventory delete`, and `demo start`.
+`inventory delete`, `inventory not-sent [seen]` (D457), `inventory klipper-jobs go-on|seen`,
+`inventory end-save`, and `demo start`.
 
 The root commands run the pending request NI-5's helper jobs write (`inventory_migration.run_pending()`,
 `remove_old_data()`) and return their exit status; the others call the inventory service as the Hub's pages do.
@@ -28,7 +29,12 @@ def _run_pending(word: str, yes: bool) -> int:
     """Run the pending import or Klipper request the console or `get.sh` left (root)."""
     if not context._require_root():
         return output.NEEDS_SUDO
-    if (rc := output.confirm(f"Run the pending {word} now?", yes=yes, doing=f"the pending {word}",
+    question = f"Run the pending {word} now?"
+    if word == "klipper-compat" and inventory_migration.pending_writes_printers():
+        from ..moonraker_takeover import HOME_NOTE
+
+        question += " " + HOME_NOTE
+    if (rc := output.confirm(question, yes=yes, doing=f"the pending {word}",
                              rerun=f"sudo spoolwarden {word} --pending --yes")) is not None:
         return rc
     return int(inventory_migration.run_pending())
@@ -91,6 +97,8 @@ def _follow_registry(yes: bool) -> int:
         output.note(f"{skip.name} is not admitted: {takeover.REASON_TEXT[skip.reason]}.")
     for line in result.instructions:
         output.note(f"On {line.name}, set: {line.line}")
+    if result.instructions:
+        output.note(takeover.RESTART_NOTE)
     return 0
 
 
@@ -122,6 +130,116 @@ def cmd_old_data_remove(yes: bool) -> int:
                              word="remove")) is not None:
         return rc
     return int(inventory_migration.remove_old_data())
+
+
+def cmd_end_save(number: str) -> int:
+    """End a Weigh Station save that did not finish, as Give up in Checks does: the spool stays and its tag is free."""
+    from .. import datastore_mode, datastore_status
+    from ..inventory import save_intent
+    from ..station.page import catalogue_text
+    if not context._require_root():
+        return output.NEEDS_SUDO
+    rerun = f"sudo spoolwarden inventory end-save {number}"
+    try:
+        ended = save_intent.give_up(number)
+    except save_intent.Unwritten:
+        output.error(catalogue_text("check_station_save_unwritten", "The save was not ended: its history and activity cannot be written now"),
+                     "check that the Hub's database answers and its state folder is writable, then run it again.", cmd=rerun)
+        return output.FAILED
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_status.refusal_fields(exc)
+        output.error(f"{fields['message']} ({exc.reason})", fields["action"])
+        return output.FAILED
+    except Exception as exc:    # the inventory or its database does not answer
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        output.error(catalogue_text("check_station_saves_unknown", "The Hub could not look for unfinished Weigh Station saves ({reason})", reason=reason),
+                     "run it again when the Hub's database answers.", cmd=rerun)
+        return output.FAILED
+    if not ended:
+        output.error(catalogue_text("check_saves_none", "This save is finished or gone."), "look at the unfinished saves with: spoolwarden status",
+                     cmd="spoolwarden status")
+        return output.FAILED
+    context._hub_audit(f"save {number} of new spools given up")
+    output.emit({"given_up": number})
+    output.result(catalogue_text("check_station_save_linked", "The save is ended. The spool stays and has its tag.")
+                  if ended == save_intent.LINKED else
+                  catalogue_text("check_station_save_ended", "The save is ended. The spool stays and its tag is free."))
+    return 0
+
+
+def cmd_not_sent(seen: bool) -> int:
+    """D457: how many inventory changes the Hub kept before a restore were never sent to the restored inventory and are
+    not marked as seen; with `seen`, mark them as seen (they stay in the Hub's records). A database that does not answer
+    is an error, never a count of 0."""
+    from .. import datastore_mode, datastore_status
+    from ..inventory import outbox
+    from ..station.page import catalogue_text
+    try:
+        count = outbox.not_sent_count()
+        if seen and count:
+            outbox.mark_seen()
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_status.refusal_fields(exc)
+        output.error(f"{fields['message']} ({exc.reason})", fields["action"])
+        return output.FAILED
+    except Exception as exc:    # Unreachable, or a database this user may not open: the count is unknown
+        reason = str(getattr(exc, "reason", "") or type(exc).__name__)
+        output.error(catalogue_text("check_not_sent_unknown", "The Hub could not count the unconfirmed inventory changes from before the restore ({reason})", reason=reason),
+                     "run it with sudo when the Hub's database answers.", cmd=f"sudo spoolwarden inventory not-sent{' seen' if seen else ''}")
+        return output.FAILED
+    if seen and count:
+        context._hub_audit(f"{count} inventory changes not sent after a restore marked as seen")
+    output.emit({"not_sent": 0 if seen else count, "marked": count if seen else 0})
+    if not count:
+        output.out(catalogue_text("check_not_sent_none", "No inventory change from before the restore is waiting to be seen."))
+    elif seen:
+        output.result(catalogue_text("check_not_sent_marked", "Marked as seen. They stay in the Hub's records."))
+    else:
+        output.out(catalogue_text("check_not_sent", "{count} inventory changes made before the restore were not confirmed and are not sent again", count=str(count)))
+        output.out("Mark them as seen with: sudo spoolwarden inventory not-sent seen")
+    return 0
+
+
+def cmd_klipper_jobs_go_on() -> int:
+    """`inventory klipper-jobs go-on`: the Checks button for Klipper jobs, through the running Hub."""
+    from .. import spools_cli
+    from ..station.page import catalogue_text
+    from ..web.slots import SlotError
+    api = context._server_api()
+    if api is None:
+        return spools_cli.down()
+    try:
+        answer = api.post("/api/inventory/klipper-jobs/go-on", {})
+    except SlotError as e:
+        return spools_cli.fail(e)
+    output.emit(answer)
+    if not answer["printers"]:
+        output.out(catalogue_text("check_klipper_none_waiting", "No Klipper jobs are waiting."))
+        return 0
+    context._hub_audit(f"Klipper jobs of {answer['printers']} printers: recording goes on past a gap in Moonraker's history")
+    output.result(catalogue_text("check_klipper_going_on", "The Hub records what Moonraker still holds within a few minutes. Jobs it no longer holds stay out of the usage history; check those spools' weights."))
+    return 0
+
+
+def cmd_klipper_jobs_seen() -> int:
+    """`inventory klipper-jobs seen`: the Checks button for counted Klipper jobs, through the running Hub."""
+    from .. import spools_cli
+    from ..station.page import catalogue_text
+    from ..web.slots import SlotError
+    api = context._server_api()
+    if api is None:
+        return spools_cli.down()
+    try:
+        answer = api.post("/api/inventory/klipper-jobs/seen", {})
+    except SlotError as e:
+        return spools_cli.fail(e)
+    output.emit(answer)
+    if not answer["jobs"]:
+        output.out(catalogue_text("check_klipper_none_counted", "Checks counts no Klipper job."))
+        return 0
+    context._hub_audit(f"{answer['jobs']} Klipper jobs not in the usage history marked as seen")
+    output.result(catalogue_text("check_klipper_seen_done", "Marked as seen. Checks no longer counts those jobs."))
+    return 0
 
 
 def cmd_report() -> int:
@@ -163,6 +281,12 @@ def _entity(name: str) -> str | None:
     return None
 
 
+def _lost(what: str, where: str, cmd: str | None = None) -> None:
+    """The error for a write whose result is not known (`e.unsure`): the inventory may have stored it, so it is not "not saved"."""
+    output.error(f"The result is unknown: the inventory did not confirm the {what}, and it may have been stored.",
+                 f"look at {where} before you try again.", cmd=cmd)
+
+
 def cmd_fields_list(entity: str) -> int:
     if _entity(entity) is None:
         return output.USAGE
@@ -189,7 +313,10 @@ def cmd_fields_set(entity: str, key: str, name: str, order: int | None, field_ty
     try:
         _client().post(f"field/{entity}/{key}", body)
     except SpoolmanError as e:
-        output.error(f"the field was not saved: {e}")
+        if e.unsure:
+            _lost("save of the field", "the field list", f"spoolwarden inventory fields list {entity}")
+            return output.FAILED
+        output.error(f"the field was not saved: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"{entity} field {key} saved")
     output.emit({"ok": True})
@@ -204,7 +331,10 @@ def cmd_set_currency(code: str) -> int:
     try:
         _client().post("setting/currency", {"value": json.dumps(code.upper())})
     except SpoolmanError as e:
-        output.error(f"the currency was not saved: {e}")
+        if e.unsure:
+            _lost("save of the currency", "Inventory: Currency in the console")
+            return output.FAILED
+        output.error(f"the currency was not saved: {e.said or e}")
         return output.FAILED
     context._hub_audit("currency changed")
     output.emit({"ok": True, "currency": code.upper()})
@@ -223,7 +353,10 @@ def cmd_vendor_edit(vendor_id: int, name: str | None, comment: str | None) -> in
     try:
         _client().patch(f"vendor/{vendor_id}", body)
     except SpoolmanError as e:
-        output.error("no such vendor." if e.status == 404 else f"the vendor was not changed: {e}")
+        if e.unsure:
+            _lost("change of the vendor", "the vendor in the console")
+            return output.FAILED
+        output.error("no such vendor." if e.status == 404 else f"the vendor was not changed: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"vendor {vendor_id} changed")
     output.emit({"ok": True})
@@ -244,8 +377,10 @@ def cmd_delete(kind: str, record_id: int, yes: bool) -> int:
             output.error(f"{kind} {record_id} is still used by other records, so it was not deleted.")
         elif e.status == 404:
             output.error(f"no such {kind}.")
+        elif e.unsure:
+            _lost("delete", f"the {kind} list in the console")
         else:
-            output.error(f"{kind} {record_id} was not deleted: {e}")
+            output.error(f"{kind} {record_id} was not deleted: {e.said or e}")
         return output.FAILED
     context._hub_audit(f"{kind} {record_id} deleted")
     output.emit({"ok": True})
@@ -286,6 +421,18 @@ COMMANDS: tuple[CommandSpec, ...] = (   # the inventory commands this module reg
     CommandSpec(path=("inventory", "old-data", "remove"), help="archive, then delete the old data (root)", args=(YES,),
                 requires_root=True, handler=lambda a, **_kw: cmd_old_data_remove(a.yes)),
     CommandSpec(path=("inventory", "report"), help="the newest import report", handler=lambda _a, **_kw: cmd_report()),
+    CommandSpec(path=("inventory", "not-sent"), help="the inventory changes kept before a restore and never sent",
+                handler=lambda _a, **_kw: cmd_not_sent(False)),
+    CommandSpec(path=("inventory", "not-sent", "seen"), help="mark the changes never sent after a restore as seen",
+                handler=lambda _a, **_kw: cmd_not_sent(True)),
+    CommandSpec(path=("inventory", "klipper-jobs"), help="Klipper jobs that Checks names"),
+    CommandSpec(path=("inventory", "klipper-jobs", "go-on"), help="record the waiting jobs Moonraker still holds (root)",
+                requires_root=True, handler=lambda _a, **_kw: cmd_klipper_jobs_go_on()),
+    CommandSpec(path=("inventory", "klipper-jobs", "seen"), help="mark the counted Klipper jobs as seen (root)",
+                requires_root=True, handler=lambda _a, **_kw: cmd_klipper_jobs_seen()),
+    CommandSpec(path=("inventory", "end-save"), help="end an unfinished Weigh Station save; the spool stays (root)",
+                args=(ArgSpec(("number",), {"help": "the number Checks gives the save"}),), requires_root=True,
+                handler=lambda a, **_kw: cmd_end_save(a.number)),
     CommandSpec(path=("inventory", "fields"), help="field definitions: list, set"),
     CommandSpec(path=("inventory", "fields", "list"), help="the field definitions of spool, filament or vendor",
                 args=(ArgSpec(("entity",), {"help": "spool, filament or vendor"}),),

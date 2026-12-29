@@ -1,16 +1,21 @@
 """Enterprise database, break-glass, audit export, and policy CLI subcommands.
 
 Private to the enterprise CLI. Wired into `cli.py` under `spoolwarden enterprise`:
-- `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key}`
+- `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key, dba-script}`
 - `enterprise break-glass clear`
 - `enterprise audit {export, verify}`
 - `enterprise policy set admins_local_only on|off`
+- `enterprise policy repair [--allow-list CIDRS]`
 
 Contains zero SQL and zero `psycopg` imports; delegates all DB operations to `enterprise.store.*`.
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
 import os
+import shlex
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,12 +23,31 @@ from typing import Any, Callable
 
 from .. import output
 
-DB_UNAVAILABLE_MSG = (
-    "the Enterprise database is unavailable; restore it first (sudo spoolwarden enterprise db status)"
+DB_UNAVAILABLE_MSG = (    # no answer from the database; a restore is not what mends that
+    "the Enterprise database is unavailable (see why: sudo spoolwarden enterprise db status)"
 )
 RESTORE_INCOMPLETE_MSG = (
     "a restore has not finished: sudo spoolwarden enterprise db restore --resume (or --abandon)"
 )
+
+
+def unavailable_message(exc: Exception) -> str:
+    """What a command says of a StoreUnavailable other than an unfinished restore. Only some of them mean that the
+    database is away: a refused rights check, another schema or a busy pool come from a database that answers."""
+    from ..locations_cli import text as say
+    from .store import refused
+    from .store.errors import CommitUnknown, SchemaIncompatibleError, StoreBusy, UNCONFIRMED_TEXT, role_refusal
+
+    rights = role_refusal(exc)
+    if rights is not None:
+        return f"{refused.what_of(str(rights))}. {refused.fix_of(rights.check)}"
+    if isinstance(exc, SchemaIncompatibleError):
+        return say("cli_ent_db_schema_refused", why=str(exc), command="spoolwarden")
+    if isinstance(exc, CommitUnknown):
+        return UNCONFIRMED_TEXT
+    if isinstance(exc, StoreBusy):
+        return say("cli_ent_db_busy")
+    return DB_UNAVAILABLE_MSG
 
 
 def _cli_actor_name() -> str:
@@ -64,7 +88,9 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
 
     db_res = dbsub.add_parser("restore", help="restore the Enterprise database from a dump file (root)")
     db_res.add_argument("dump", nargs="?", default=None,
-                        help="path to the database dump file (omit with --resume or --abandon)")
+                        help="path to the database dump file or a Hub backup file (omit with --resume or --abandon)")
+    db_res.add_argument("--password-file", default=None, metavar="FILE",
+                        help="read the password of an encrypted backup file from FILE")
     db_res.add_argument("--allow-wider", action="store_true",
                         help="skip never-wider account, credential and service-account rules (policy and roles stay carried)")
     db_res.add_argument("--disaster", action="store_true",
@@ -91,13 +117,15 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
                              help="rotate the HMAC key protecting per-transaction database security contexts (root)")
     add_yes(db_rk)
 
-    ent_bg = entsub.add_parser("break-glass", help="manage the Enterprise break-glass override (root)")
+    dbsub.add_parser("dba-script",
+                     help="print the role script for the administrator of a remote Enterprise database (root)")
+
+    ent_bg = entsub.add_parser("break-glass", help="remove the ignored Enterprise break-glass file (root)")
     ent_bg.add_argument("--network-open", action="store_true", dest="network_open",
-                        help="turn login off and also drop client certificates, the admin allow-list and the trusted "
-                             "proxies while the database is unreachable (root)")
+                        help="retired network override (refused, use clear-allowlist at the root terminal)")
     add_yes(ent_bg)
     bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=False)
-    bg_cl = bgsub.add_parser("clear", help="clear the break-glass override and resume normal login enforcement (root)")
+    bg_cl = bgsub.add_parser("clear", help="remove the ignored Enterprise break-glass file (root)")
     add_yes(bg_cl)
 
     ent_au = entsub.add_parser("audit", help="export or verify the Enterprise PostgreSQL audit trail (root)")
@@ -137,12 +165,19 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     pol_set.add_argument("setting", choices=("admins_local_only",), help="policy setting name")
     pol_set.add_argument("value", choices=("on", "off"), help="new value: on or off")
     add_yes(pol_set)
+    pol_repair = polsub.add_parser(
+        "repair", help="write a new whole policy when the stored one is damaged or blank (root)")
+    pol_repair.add_argument("--allow-list", dest="allow_list", metavar="CIDRS", default=None,
+                            help="the admin IP allow-list to put in the defaults when no earlier version can be restored "
+                                 "(CIDR ranges, comma separated); without it the last known one is used")
+    add_yes(pol_repair)
 
 
-def _enterprise_module_on() -> bool:
-    from .. import config, modules
+def recovery_applies() -> bool:
+    """A forced sign-in policy takes precedence over disabled or unreadable module settings."""
+    from .. import config, datastore_mode, modules
 
-    return "enterprise" in modules.enabled(config.load())
+    return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load_bootstrap())
 
 
 def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> int:
@@ -153,13 +188,29 @@ def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> i
         err_line(RESTORE_INCOMPLETE_MSG)
         return 1
     if isinstance(exc, StoreUnavailable):
-        output.emit({"ok": False, "error": "ent_db_unavailable", "message": DB_UNAVAILABLE_MSG})
-        err_line(DB_UNAVAILABLE_MSG)
+        message = unavailable_message(exc)
+        output.emit({"ok": False, "error": "ent_db_unavailable", "message": message})
+        err_line(message)
         return 1
     msg = str(exc) or type(exc).__name__
     output.emit({"ok": False, "error": msg})
     err_line(msg)
     return 1
+
+
+def _start_fix() -> str:
+    """What to do about a database that cannot be reached, by where the settings say it runs."""
+    from .store import conninfo
+
+    fix = "Start the database cluster: sudo spoolwarden enterprise db start"
+    if conninfo.server_is_remote():
+        fix = "Check the database server and the network to it"
+    else:
+        try:
+            conninfo.load_config()
+        except Exception:  # noqa: BLE001 - settings that cannot be read: words true for a local and a remote database
+            fix = "Start PostgreSQL on the database's machine, then check again"
+    return fix
 
 
 def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
@@ -181,7 +232,19 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
         row = {
             "state": "fail",
             "text": f"Enterprise database unreachable: {exc}",
-            "fix": "Start the database cluster: sudo spoolwarden enterprise db start",
+            "fix": _start_fix(),
+            "key": "hub.enterprise-db",
+        }
+
+    from .store import admin_ops
+
+    if row.get("state") != "ok" and admin_ops.upgrade_running():    # a start now could start the old cluster under it
+        from ..station.page import catalogue_text
+        row = {
+            "state": "fail",
+            "text": catalogue_text("check_busy_upgrade", "The database is being upgraded. Wait for it to end, then "
+                                   "look again."),
+            "fix": "",
             "key": "hub.enterprise-db",
         }
 
@@ -232,10 +295,11 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
     }
     output.emit(doc)
 
-    state_word = {"ok": "OK", "warn": "needs a look", "fail": "failed", "info": "note"}.get(
-        str(row.get("state") or "info"), "note"
-    )
-    output.out_lines(output.status_row(state_word, str(row.get("text") or ""), str(row.get("fix") or "")))
+    for one in (row, *(row.get("notes") or ())):     # the database row, then the notes beside it
+        state_word = {"ok": "OK", "warn": "needs a look", "fail": "failed", "info": "note"}.get(
+            str(one.get("state") or "info"), "note"
+        )
+        output.out_lines(output.status_row(state_word, str(one.get("text") or ""), str(one.get("fix") or "")))
     mode = summary.get("mode") or ("local" if cinfo is not None else "unknown")
     output.out(f"Mode: {mode}")
     if summary.get("pg_major") is not None:
@@ -247,7 +311,7 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
             f"Local cluster: {cinfo.name} (PostgreSQL {cinfo.major}, port {cinfo.port}, "
             f"{'running' if cinfo.running else 'stopped'})"
         )
-    output.out(f"Break-glass override: {'active' if bg_active else 'off'}")
+    output.out("Emergency access requires a root terminal on the Hub.")
     output.out(f"Audit spool backlog: {backlog}")
     if refused:
         output.out(f"Audit spool files the database refused (not in the trail): {refused}")
@@ -269,6 +333,12 @@ def _cmd_db_start(*, err_line: Callable[[str], None], audit_fn: Callable[[str, d
         return 1
     try:
         cluster.start_cluster()
+    except subprocess.SubprocessError:
+        from ..locations_cli import text as say
+
+        unit = cluster.cluster_unit(cluster.cluster_info().major)
+        message = say("cli_ent_db_start_failed", unit=unit, command="spoolwarden")
+        return _handle_store_error(RuntimeError(message), err_line=err_line)
     except (StoreError, OSError, RuntimeError) as exc:
         return _handle_store_error(exc, err_line=err_line)
     info = cluster.cluster_info()
@@ -282,6 +352,32 @@ def _cmd_db_start(*, err_line: Callable[[str], None], audit_fn: Callable[[str, d
         }
     )
     output.result("Enterprise PostgreSQL cluster started.")
+    return 0
+
+
+def _cmd_db_dba_script(*, err_line: Callable[[str], None]) -> int:
+    """Print the script a remote database's administrator runs, and runs again after an update. It holds no secret."""
+    from ..apply.station_sync import default_resolve
+    from .store import admin_ops, remote
+    from .store.errors import StoreError
+
+    try:
+        cfg = admin_ops.read_database_config()
+        if cfg is None or cfg["mode"] != "remote":
+            msg = "The Enterprise database is on this Hub. Its roles are set up by: sudo spoolwarden modules apply"
+            output.emit({"ok": False, "error": "not_remote", "message": msg})
+            err_line(msg)
+            return 1
+        if not cfg["server"].get("hostaddr") and cfg["server"].get("host"):
+            # as apply does: the address is looked up once and pinned
+            addresses = default_resolve(str(cfg["server"]["host"]))
+            if addresses:
+                cfg["server"]["hostaddr"] = addresses[0]
+        script = remote.render_dba_script({"server": cfg["server"], "roles": cfg["roles"]})
+    except (StoreError, admin_ops.AdminOpError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+    output.emit({"ok": True, "script": script})
+    output.out_lines(script.splitlines())
     return 0
 
 
@@ -361,9 +457,12 @@ def _cmd_db_restore(
     *,
     confirm: Callable[..., int | None],
     err_line: Callable[[str], None],
+    backup: Path | None = None,       # the backup zip the dump was taken out of
 ) -> int:
     from .store import restore
     from .store.errors import StoreError
+    from .store.restore import never_wider
+    from .store.restore.live_state import LiveNotInitialised
 
     dump_arg = getattr(args, "dump", None)
     allow_wider = bool(getattr(args, "allow_wider", False))
@@ -371,6 +470,7 @@ def _cmd_db_restore(
     abandon = bool(getattr(args, "abandon", False))
     disaster = bool(getattr(args, "disaster", False))
     yes = bool(getattr(args, "yes", False))
+    password_file = getattr(args, "password_file", None)
 
     if allow_wider and abandon:
         output.error("--allow-wider cannot be combined with --abandon.",
@@ -389,6 +489,25 @@ def _cmd_db_restore(
     if dump_path is not None and not resume and not abandon and not dump_path.is_file():
         err_line(f"{dump_path}: no such file")
         return 1
+
+    if backup is None:          # not the inner call, which runs on a work folder of its own
+        from .store.restore import leftovers
+
+        leftovers.remove_work_folders()      # what a killed `db restore ZIP` or restore left
+    if dump_path is not None and not resume and not abandon:
+        from .store.restore import from_backup
+
+        if from_backup.is_backup(dump_path):
+            try:
+                with from_backup.dump_of(dump_path, password_file=Path(password_file) if password_file else None,
+                                         yes=yes, ask=input) as dump:
+                    inner = argparse.Namespace(**{**vars(args), "dump": str(dump), "password_file": None})
+                    return _cmd_db_restore(inner, confirm=confirm, err_line=err_line, backup=dump_path)
+            except StoreError as exc:
+                return _handle_store_error(exc, err_line=err_line)
+    if password_file:
+        output.error("--password-file goes with a backup file.", "see: spoolwarden enterprise db restore -h")
+        return output.USAGE
 
     wider_rows: tuple[str, ...] | None = None
     pinned_sha: str | None = None       # the dump the --allow-wider preview listed: the restore refuses any other
@@ -448,19 +567,19 @@ def _cmd_db_restore(
         question = "Resume the interrupted Enterprise database restore?"
         doing = "resuming the Enterprise database restore"
     elif disaster:
-        output.out("Disaster mode does not read the live database. It skips:")
+        output.out("Disaster mode still requires a readable destination for the cutover check. It skips:")
         output.out("  the never-wider rules: accounts, credentials, service accounts, roles and policy come back as "
                    "the backup has them")
         output.out("  the pre-restore dump: there is no way back to the database as it is now")
         output.out("  every service-account key and the SCIM token: they are invalidated and must be issued again")
         question = (
-            f"Restore the Enterprise database from {dump_path} in DISASTER MODE? "
+            f"Restore the Enterprise database from {backup or dump_path} in DISASTER MODE? "
             "All active sessions will end and nothing of the live database is kept."
         )
         doing = "restoring the Enterprise database in disaster mode"
     else:
         question = (
-            f"Restore the Enterprise database from {dump_path}? "
+            f"Restore the Enterprise database from {backup or dump_path}? "
             "All active sessions will end and never-wider rules will apply."
         )
         doing = "restoring the Enterprise database"
@@ -479,6 +598,10 @@ def _cmd_db_restore(
             expect_sha256=pinned_sha,
         )
     except (StoreError, ValueError, OSError) as exc:
+        if backup is not None and str(exc) == never_wider._EMPTY_LIVE_REFUSAL:
+            exc = StoreError(f"{never_wider.empty_live_backup_refusal(shlex.quote(str(backup)))}. Nothing was changed.")
+        elif backup is not None and isinstance(exc, LiveNotInitialised):
+            exc = StoreError(f"{never_wider.missing_live_backup_refusal(shlex.quote(str(backup)))}. Nothing was changed.")
         return _handle_store_error(exc, err_line=err_line)
 
     output.emit(
@@ -507,7 +630,26 @@ def _cmd_db_restore(
         output.out(f"Keys kept from live state: {', '.join(res.kept_live_keys)}")
     if res.policy_carried:
         output.out("Live Enterprise policy carried forward.")
+    if res.mode == "disaster":
+        _name_lost_codes()
     return 0
+
+
+def _name_lost_codes() -> None:
+    """The accounts whose authenticator codes this Hub's key does not open, on the screen and in the system log."""
+    from .store.restore import lost_key, models
+
+    try:
+        conninfo_str = models._build_conninfo_for_role("owner")[0]
+        with contextlib.closing(models._connect(conninfo_str)) as conn, conn.cursor() as cur:
+            lines = lost_key.codes_lost(cur)
+    except Exception as exc:  # noqa: BLE001 - the restore stands; only this list is missing
+        output.note(f"Which authenticator codes still work could not be checked ({type(exc).__name__}). For an "
+                    "account whose code is refused: sudo spoolwarden enterprise reset-mfa USERNAME")
+        return
+    for line in lines:
+        output.out(line)
+    lost_key.log_codes_lost(lines)
 
 
 def _remember_restored_network_policy() -> None:
@@ -638,36 +780,23 @@ def _cmd_db_rotate_context_key(
     return 0
 
 
+def refuse_login_override(err_line: Callable[[str], None], *, network: bool = False) -> int:
+    """Old recovery flags remain parseable so scripts get an actionable refusal."""
+    message = ("Emergency access requires the root terminal. Run sudo spoolwarden enterprise reset-password "
+               "<username> or, if no administrator exists, sudo spoolwarden enterprise create-admin <username>.")
+    if network:
+        message += " To remove the administrator allow-list, run sudo spoolwarden enterprise clear-allowlist"
+    err_line(message)
+    return 1
+
+
 def _cmd_break_glass_network_open(
     args: Any,
     *,
     confirm: Callable[..., int | None],
     err_line: Callable[[str], None],
 ) -> int:
-    from .store import break_glass
-
-    stop = confirm(
-        "Turn Enterprise login off and open the network controls (no client certificates, no admin allow-list, no "
-        "trusted proxies) while the database is unreachable?",
-        "opening the network controls under break-glass",
-        yes=bool(getattr(args, "yes", False)),
-    )
-    if stop is not None:
-        return stop
-
-    who = _cli_actor_name()
-    try:
-        break_glass.set_login_off(reason="network_open", actor=who, network_open=True)
-    except OSError as exc:
-        err_line(f"could not write the break-glass override: {exc}")
-        return 1
-
-    output.emit({"ok": True, "break_glass": True, "network_open": True})
-    output.result(
-        "Enterprise break-glass is on with the network controls open. "
-        "Clear it once the database is back: sudo spoolwarden enterprise break-glass clear"
-    )
-    return 0
+    return refuse_login_override(err_line, network=True)
 
 
 def _cmd_break_glass_clear(
@@ -679,8 +808,8 @@ def _cmd_break_glass_clear(
     from .store import break_glass
 
     stop = confirm(
-        "Clear the Enterprise break-glass override and resume normal login enforcement?",
-        "clearing the break-glass override",
+        "Remove the ignored Enterprise break-glass file?",
+        "removing the ignored break-glass file",
         yes=bool(getattr(args, "yes", False)),
     )
     if stop is not None:
@@ -688,16 +817,16 @@ def _cmd_break_glass_clear(
 
     who = _cli_actor_name()
     try:
-        cleared = bool(break_glass.clear(actor=who))
+        cleared = bool(break_glass.clear(actor=who, audit=recovery_applies()))
     except OSError as exc:
-        err_line(f"could not clear break-glass override: {exc}")
+        err_line(f"could not remove the break-glass file: {exc}")
         return 1
 
     output.emit({"ok": True, "cleared": cleared, "break_glass": False})
     output.result(
-        "Enterprise break-glass override cleared."
+        "Enterprise break-glass file removed."
         if cleared
-        else "Enterprise break-glass override was not active."
+        else "No Enterprise break-glass file was present."
     )
     return 0
 
@@ -778,12 +907,19 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
     )
     span = f"ids {res.first_id} to {res.last_id}" if res.count else "no chained events"
     if not res.ok:
-        why = "An event was changed, removed or added outside the chain, or an anchor does not match."
+        where = (f"The trail does not verify at event {res.broken_id}: an event before it" if res.broken_id
+                 else "An event")
+        why = (f"{where} is missing with nothing that accounts for it, an event was changed or added "
+               "outside the chain, or an anchor does not match.")
         if res.prune_log_unmatched:
             why += f" {res.prune_log_unmatched} prune record(s) have no chained audit.pruned event."
         err_line(
             f"Audit chain verification FAILED: {res.count} chained event(s) ({span}), {res.anchors} anchor(s). {why}"
         )
+        from .store import trail_word
+
+        for found in res.breaks:
+            err_line(f"  {trail_word.line_of(found)}")
         for note in res.notes:
             err_line(f"  Note: {note}")
         return 1
@@ -828,7 +964,7 @@ def _cmd_policy_set(
             helper_client.require_root("setting the Enterprise policy")     # the helper's role is root's only
             with get_store("helper").write.helper() as tx:
                 policy_repo.lock_saves(tx)   # before the read this save builds on (RTA-X0009)
-                # the stored policy: break-glass's overlay (login and RBAC off) is never saved as the policy
+                # read the stored policy before saving changes
                 pol = policy.load_policy(tx=tx, apply_break_glass=False)
                 current_toggles = dict(pol.get("toggles") or {})
                 was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
@@ -867,6 +1003,57 @@ def _cmd_policy_set(
     return output.USAGE
 
 
+def _cmd_policy_repair(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from ..cli.common import _cli_text
+    from . import policy
+    from .auth import helper_client
+    from .policy import repair
+    from .store import get as get_store
+    from .store.errors import StoreError
+    from .store.repos import policy as policy_repo
+
+    command = _cli_text("command_name")
+    try:
+        helper_client.require_root("repairing the Enterprise policy")       # the helper's role is root's only
+        allowlist = repair.parse_allowlist(getattr(args, "allow_list", None))
+        with get_store("helper").read.helper() as rtx:
+            current = policy_repo.current(rtx)
+        if repair.readable(current):
+            output.emit({"ok": True, "repaired": False})
+            output.result(_cli_text("cli_policy_repair_readable"))
+            return 0
+        stop = confirm(_cli_text("cli_policy_repair_question"), "policy repair", yes=bool(getattr(args, "yes", False)))
+        if stop is not None:
+            return stop
+        done = repair.run(allowlist=allowlist, actor=_cli_actor_dict())
+    except repair.NoAllowList:
+        output.emit({"ok": False, "error": "no_allow_list"})
+        output.error(_cli_text("cli_policy_repair_no_allowlist"),
+                     output.fill(_cli_text("cli_policy_repair_no_allowlist_fix"), command=command))
+        return 1
+    except (policy.PolicyError, ValueError) as exc:
+        err_line(f"{exc}; nothing was changed")
+        return 1
+    except StoreError as exc:
+        return _handle_store_error(exc, err_line=err_line)
+    if done.state == "readable":        # repaired by another command meanwhile
+        output.emit({"ok": True, "repaired": False})
+        output.result(_cli_text("cli_policy_repair_readable"))
+        return 0
+    listed = ", ".join(done.allowlist) or _cli_text("cli_policy_repair_allowlist_none")
+    output.emit({"ok": True, "repaired": True, "source": done.source, "version": done.version,
+                 "admin_allowlist": list(done.allowlist)})
+    output.result(output.fill(
+        _cli_text("cli_policy_repair_version" if done.source == "version" else "cli_policy_repair_defaults"),
+        version=done.version, allowlist=listed))
+    return 0
+
+
 def dispatch(
     args: Any,
     *,
@@ -892,24 +1079,28 @@ def dispatch(
         if db_cmd == "maintain":
             return _cmd_db_maintain(args, err_line=err_line)
         if db_cmd == "restore":
-            return _cmd_db_restore(args, confirm=confirm, err_line=err_line)
+            from .store.restore import leftovers
+
+            with leftovers.keeping(getattr(args, "dump", None)):     # no cleaning on the way removes what was given
+                return _cmd_db_restore(args, confirm=confirm, err_line=err_line)
         if db_cmd == "drill":
             return _cmd_db_drill(args, err_line=err_line)
         if db_cmd == "upgrade":
             return _cmd_db_upgrade(args, confirm=confirm, err_line=err_line)
         if db_cmd == "rotate-context-key":
             return _cmd_db_rotate_context_key(args, confirm=confirm, err_line=err_line)
+        if db_cmd == "dba-script":
+            return _cmd_db_dba_script(err_line=err_line)
         return output.USAGE
 
     if sub == "break-glass":
-        if not _enterprise_module_on():
-            # a base install: no break-glass file is written or removed, nothing is spooled
+        if args.break_glass_cmd == "clear":
+            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
+        if not recovery_applies():
             err_line("Enterprise is off on this Hub, so there is no login to break glass on; nothing was changed")
             return 1
         if getattr(args, "network_open", False) and not args.break_glass_cmd:
             return _cmd_break_glass_network_open(args, confirm=confirm, err_line=err_line)
-        if args.break_glass_cmd == "clear":
-            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
         return output.USAGE
 
     if sub == "audit":
@@ -922,6 +1113,8 @@ def dispatch(
     if sub == "policy":
         if args.policy_cmd == "set":
             return _cmd_policy_set(args, confirm=confirm, err_line=err_line)
+        if args.policy_cmd == "repair":
+            return _cmd_policy_repair(args, confirm=confirm, err_line=err_line)
         return output.USAGE
 
     return output.USAGE

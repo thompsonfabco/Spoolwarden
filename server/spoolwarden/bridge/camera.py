@@ -60,6 +60,7 @@ HLS_WINDOW = 10.0           # an HLS fetch counts as a viewer for this long
 HLS_START_WAIT = 12.0       # seconds a playlist request waits for ffmpeg's first playlist
 RESTART_AFTER = 5.0         # a dead ffmpeg is restarted by a fetch at most this often
 MJPEG_MIN_INTERVAL = 0.2    # ≤ 5 fps to the phone
+STILL_SECONDS = 5.0         # how often an open MJPEG stream asks whether its opener may still see it
 MAX_FRAME = 8 * 1024 * 1024
 MAX_QUEUED = 1024 * 1024        # the relay stops reading a side once this much waits for the other
 PUMP_CHUNK = 16384              # at most one write's worth, one TLS record
@@ -836,6 +837,18 @@ class Hub:
         _stop(src)
         return self._start(serial, p, kind)
 
+    def serves(self, serial: str, src) -> bool:
+        """Whether `src` is still this printer's running MJPEG source, started for the printer as it is set up now.
+        False once the printer is removed, re-keyed or moved, its certificate changed, or the source was replaced."""
+        try:
+            p, _ = self.check(serial, "mjpeg")
+            cur = self._target(p, self._klipper_target_url(serial, p))
+        except (CameraError, registry.RegistryError):
+            return False
+        with self._lock:
+            t = self._targets.get(serial)
+            return self._running.get(serial) is src and t is not None and self._target(*t) == cur
+
     def release(self, serial: str) -> None:
         """Count a viewer out. Never waits for a source to stop."""
         with self._lock:
@@ -954,9 +967,9 @@ def _guard(fn):
 _TYPES = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t"}
 
 
-def routes(hub: Hub, auth_wrapper: Callable) -> list[Route]:
+def routes(hub: Hub, auth_wrapper: Callable, still_of: Callable | None = None) -> list[Route]:
     """`GET /api/printers/{id}/camera/<index.m3u8|segment.ts>` and `GET /api/printers/{id}/camera.mjpeg`;
-    `auth_wrapper` adds the Bearer check."""
+    `auth_wrapper` adds the Bearer check. `still_of(request)` gives the check an open MJPEG stream repeats, or None."""
 
     async def hls(request: Request):
         serial, name = request.path_params["id"], request.path_params["name"]
@@ -983,24 +996,10 @@ def routes(hub: Hub, auth_wrapper: Callable) -> list[Route]:
         return Response(data, media_type=_TYPES[name.rsplit(".", 1)[1]], headers={"Cache-Control": "no-cache"})
 
     async def mjpeg(request: Request):
-        """The viewer is counted in here and the first frame awaited before any header goes out, so a camera that
-        sends nothing within HLS_START_WAIT gets a 503 rather than an empty 200 stream."""
         serial = request.path_params["id"]
-        src = await run_in_threadpool(hub.acquire, serial, "mjpeg")
-        try:
-            end = time.monotonic() + HLS_START_WAIT
-            while src.frame()[1] is None:
-                if getattr(src, "cert_changed", False):
-                    raise CertChangedError(CERT_CHANGED)
-                if time.monotonic() >= end or not src.alive() or hub.stopping.is_set():
-                    raise Unavailable("the camera sent no picture; check that the printer is on and "
-                                      "LAN mode liveview is enabled")
-                await asyncio.sleep(0.05)
-        except BaseException:
-            with anyio.CancelScope(shield=True):
-                await run_in_threadpool(hub.release, serial)
-            raise
-        return _ViewerStream(_frames(hub, src), functools.partial(hub.release, serial),
+        still = None if still_of is None else still_of(request)
+        src = await open_viewer(hub, serial)
+        return _ViewerStream(_frames(hub, src, still), functools.partial(hub.release, serial),
                              media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-cache"})
 
@@ -1008,6 +1007,26 @@ def routes(hub: Hub, auth_wrapper: Callable) -> list[Route]:
         Route("/api/printers/{id}/camera/{name:path}", auth_wrapper(_guard(hls))),
         Route("/api/printers/{id}/camera.mjpeg", auth_wrapper(_guard(mjpeg))),
     ]
+
+
+async def open_viewer(hub: Hub, serial: str):
+    """The viewer is counted in here and the first frame awaited before any header goes out, so a camera that
+    sends nothing within HLS_START_WAIT gets a 503 rather than an empty 200 stream. The caller releases the viewer."""
+    src = await run_in_threadpool(hub.acquire, serial, "mjpeg")
+    try:
+        end = time.monotonic() + HLS_START_WAIT
+        while src.frame()[1] is None:
+            if getattr(src, "cert_changed", False):
+                raise CertChangedError(CERT_CHANGED)
+            if time.monotonic() >= end or not src.alive() or hub.stopping.is_set():
+                raise Unavailable("the camera sent no picture; check that the printer is on and "
+                                  "LAN mode liveview is enabled")
+            await asyncio.sleep(0.05)
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await run_in_threadpool(hub.release, serial)
+        raise
+    return src
 
 
 class _ViewerStream(StreamingResponse):
@@ -1026,10 +1045,33 @@ class _ViewerStream(StreamingResponse):
                 await run_in_threadpool(self._on_close)
 
 
-async def _frames(hub: Hub, src):
-    """The multipart body; ends when the source dies or the server is stopping."""
+class Unanswered(Exception):
+    """Raised by a stream's `still` check when nothing could say whether its opener may still see it."""
+
+
+async def _still_holds(still: Callable[[], bool]) -> bool:
+    """`still()` asked in a thread. A check nothing answered (the database or the setup helper away) ends nothing and is
+    asked again at the next turn; any other error counts as no."""
+    from ..enterprise.store.errors import StoreUnavailable, TransactionConflict
+    try:
+        return bool(await run_in_threadpool(still))
+    except (Unanswered, StoreUnavailable, TransactionConflict):
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("camera: an open stream ends, its sign-in could not be checked (%s)", type(exc).__name__)
+        return False
+
+
+async def _frames(hub: Hub, src, still: Callable[[], bool] | None = None):
+    """The multipart body; ends when the source dies, the server is stopping, or `still` (asked at most every
+    STILL_SECONDS) no longer holds."""
     seq, last = 0, 0.0
+    asked = time.monotonic()
     while src.alive() and not hub.stopping.is_set():
+        if still is not None and time.monotonic() - asked >= STILL_SECONDS:
+            if not await _still_holds(still):
+                return
+            asked = time.monotonic()
         s, img = src.frame()
         if s == seq or img is None:
             await asyncio.sleep(0.05)

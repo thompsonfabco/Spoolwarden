@@ -90,6 +90,30 @@ if AS_ROOT:
         ]
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
+    def _cluster_files() -> set[Path]:
+        """Every file and folder a cluster named spoolwarden has on this computer."""
+        tops = [*Path("/etc/postgresql").glob("*/spoolwarden"), *Path("/var/lib/postgresql").glob("*/spoolwarden"),
+                *Path("/var/log/postgresql").glob("postgresql-*-spoolwarden.log*")]
+        return {path for top in tops for path in (top, *top.rglob("*"))}
+
+    def _drop_what_was_made(before: set[Path], conf: bytes | None) -> None:
+        """Remove the cluster this run made, whole or half made, and every file it added; what was there stays."""
+        for c in cluster.list_clusters():
+            if c["name"] == cluster.CLUSTER_NAME:
+                subprocess.run(["systemctl", "disable", "--now", cluster.cluster_unit(c["major"])], check=False,
+                               stdin=subprocess.DEVNULL)
+                subprocess.run(["pg_dropcluster", "--stop", str(c["major"]), cluster.CLUSTER_NAME], check=False,
+                               stdin=subprocess.DEVNULL)
+        for path in sorted(_cluster_files() - before, key=lambda p: len(p.parts), reverse=True):    # deepest first
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        if conf is None:
+            cluster.CREATECLUSTER_CONF.unlink(missing_ok=True)
+        else:
+            cluster.CREATECLUSTER_CONF.write_bytes(conf)
+
     @pytest.mark.real_system_paths("verifies real local PostgreSQL cluster, setgid socket, peer/ident auth, and idempotency")
     def test_root_real_cluster_setgid_socket_peer_ident_and_idempotent_reapply(tmp_path, monkeypatch):
         missing: list[str] = []
@@ -107,12 +131,14 @@ if AS_ROOT:
                 "Missing PostgreSQL 16-18 prerequisites ("
                 + ", ".join(missing)
                 + "); install apt packages: "
-                + ", ".join(cluster.PG_APT_PACKAGES)
+                + ", ".join(pg_release.packages(pg_release.package_major()))
             )
 
         created_users: list[str] = []
-        created_cluster_major: int | None = None
         existing = cluster.cluster_info()
+        files_before = _cluster_files()  # what stays when the run ends
+        conf_before = cluster.CREATECLUSTER_CONF.read_bytes() if cluster.CREATECLUSTER_CONF.is_file() else None
+        had_socket_dir = cluster.SOCKET_DIR.exists()
         had_tmpfiles = cluster.TMPFILES_PATH.exists()
         try:
             grp.getgrnam(cluster.DB_GROUP)
@@ -122,14 +148,12 @@ if AS_ROOT:
         db_xml = tmp_path / "database.xml"
 
         try:
-            for u in (config.KIT_USER, config.WEB_USER):
+            for u in (config.KIT_USER, config.WEB_USER, "spoolwarden-inventory"):
                 if _ensure_os_user(u):
                     created_users.append(u)
 
             # 1. Provision local cluster (creates if absent, idempotent if already present)
             info, _changed = cluster.provision_local_cluster(db_xml_path=db_xml)
-            if existing is None:
-                created_cluster_major = info.major
 
             assert info.name == "spoolwarden"
             assert info.running is True
@@ -162,7 +186,8 @@ if AS_ROOT:
             for allowed_role in ("sw_service_r", "sw_service_w"):
                 r = _psql_as(config.KIT_USER, allowed_role, info.port, extra_groups=[cluster.DB_GROUP])
                 assert r.returncode == 0 and r.stdout.strip() == allowed_role, (allowed_role, r.stderr)
-            for denied_role in ("sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup", "postgres"):
+            for denied_role in ("sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup", "sw_inventory_r",
+                                "sw_inventory_w", "postgres"):
                 r = _psql_as(config.KIT_USER, denied_role, info.port, extra_groups=[cluster.DB_GROUP])
                 assert r.returncode != 0, f"{config.KIT_USER} must be refused as {denied_role}"
 
@@ -172,6 +197,14 @@ if AS_ROOT:
             for denied_role in ("sw_service_r", "sw_service_w", "sw_helper_w", "sw_owner", "postgres"):
                 r = _psql_as(config.WEB_USER, denied_role, info.port, extra_groups=[cluster.DB_GROUP])
                 assert r.returncode != 0, f"{config.WEB_USER} must be refused as {denied_role}"
+
+            # spoolwarden-inventory can connect ONLY as sw_inventory_r/w
+            for allowed_role in ("sw_inventory_r", "sw_inventory_w"):
+                r = _psql_as("spoolwarden-inventory", allowed_role, info.port, extra_groups=[cluster.DB_GROUP])
+                assert r.returncode == 0 and r.stdout.strip() == allowed_role, (allowed_role, r.stderr)
+            for denied_role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_w", "sw_owner", "postgres"):
+                r = _psql_as("spoolwarden-inventory", denied_role, info.port, extra_groups=[cluster.DB_GROUP])
+                assert r.returncode != 0, f"spoolwarden-inventory must be refused as {denied_role}"
 
             # root can connect as sw_helper_r, sw_helper_w, sw_owner, sw_backup
             for root_role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
@@ -200,12 +233,10 @@ if AS_ROOT:
             assert drift_events == [["pg_hba.conf"]]
             assert cluster.check_config_drift(major=info.major) == []
         finally:
-            if created_cluster_major is not None:
-                subprocess.run(
-                    ["pg_dropcluster", "--stop", str(created_cluster_major), cluster.CLUSTER_NAME],
-                    check=False,
-                    stdin=subprocess.DEVNULL,
-                )
+            if existing is None:    # a Hub's own cluster, found here before, is left alone
+                _drop_what_was_made(files_before, conf_before)
+                if not had_socket_dir:
+                    shutil.rmtree(cluster.SOCKET_DIR, ignore_errors=True)
             for u in created_users:
                 subprocess.run(["userdel", u], check=False, stdin=subprocess.DEVNULL)
             if not had_tmpfiles:

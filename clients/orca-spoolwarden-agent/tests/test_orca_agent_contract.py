@@ -416,6 +416,109 @@ def test_at045_at063_status_mapping_and_stale_clearing() -> None:
     assert clear_stale_state()["print"]["spoolwarden_available"] is False
 
 
+# The temperatures and heater targets of Orca's print envelope
+TEMPERATURE_KEYS = ("nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper")
+
+
+def test_a_stale_frame_passes_on_the_temperatures_the_hub_still_knows() -> None:
+    temps = {"nozzle": 212, "nozzle_target": 230, "bed": 61, "bed_target": 0, "chamber": None}
+    frame = {"printer_state": "unknown", "stale": True, "connection_state": "stale", "temperatures_c": temps}
+    env = map_gateway_status(frame)["print"]
+    assert env["gcode_state"] == "OFFLINE" and env["spoolwarden_available"] is False
+    assert [env[key] for key in TEMPERATURE_KEYS] == [212.0, 230.0, 61.0, 0.0, None]
+    for lost in ({"available": False}, {"connection_state": "offline"}, {"connection_state": "disconnected"}):
+        env = map_gateway_status({**frame, **lost})["print"]
+        assert all(env[key] is None for key in TEMPERATURE_KEYS), lost
+
+
+@pytest.mark.parametrize("temps", [{"nozzle": 212, "bed": 61, "nozzle_target": None, "bed_target": None}, {}],
+                         ids=["null", "absent"])
+def test_an_unknown_target_of_a_live_frame_stays_unknown(temps) -> None:
+    env = map_gateway_status({"printer_state": "printing", "connection_state": "connected", "temperatures_c": temps})["print"]
+    assert env["gcode_state"] == "RUNNING"
+    assert env["nozzle_target_temper"] is None and env["bed_target_temper"] is None
+
+
+@pytest.mark.parametrize("frame", [
+    {"state": "printing", "stale": True, "temperatures_c": {"nozzle": None, "nozzle_target": None, "bed_target": None}},
+    {"state": "printing", "available": False},
+    {"state": "printing", "connection_state": "offline"},
+    None,
+], ids=["stale", "unavailable", "offline", "no-frame"])
+def test_heater_targets_of_a_stale_frame_are_unknown_not_off(frame) -> None:
+    env = map_gateway_status(frame)["print"]
+    assert env["gcode_state"] == "OFFLINE"
+    assert all(env[key] is None for key in TEMPERATURE_KEYS)
+    off = map_gateway_status({"state": "idle", "nozzle_target_temp": 0, "bed_target_temp": 0})["print"]
+    assert off["nozzle_target_temper"] == off["bed_target_temper"] == 0.0   # a heater known to be off stays 0
+
+
+# The other readings of Orca's print envelope
+PROGRESS_KEYS = ("mc_percent", "mc_remaining_time")
+
+
+@pytest.mark.parametrize("frame", [
+    {"printer_state": "unknown", "connection_state": "unknown", "stale": False, "progress_percent": None,
+     "eta_seconds": None, "temperatures_c": dict.fromkeys(("nozzle", "bed", "chamber", "nozzle_target", "bed_target"))},
+    {"connection_state": "unknown"},
+    {"printer_state": "printing", "connection_state": "connected", "progress_percent": None, "eta_seconds": None,
+     "temperatures_c": {"nozzle": None, "bed": None, "chamber": None}},
+    {"printer_state": "idle", "connection_state": "connected"},
+    {"printer_state": "printing", "connection_state": "connected", "progress_percent": "?", "eta_seconds": float("inf"),
+     "temperatures_c": {"nozzle": float("nan"), "bed": True, "chamber": "warm"}},
+], ids=["unknown-connection", "unknown-connection-empty", "live-null", "live-absent", "live-no-number"])
+def test_a_reading_that_the_hub_does_not_know_is_null_and_never_0(frame) -> None:
+    env = map_gateway_status(frame)["print"]
+    assert {key: env[key] for key in TEMPERATURE_KEYS + PROGRESS_KEYS} == dict.fromkeys(TEMPERATURE_KEYS + PROGRESS_KEYS)
+    json.dumps(env, allow_nan=False)
+
+
+def test_a_reading_that_is_known_to_be_0_stays_0() -> None:
+    temps = dict.fromkeys(("nozzle", "bed", "chamber", "nozzle_target", "bed_target"), 0)
+    env = map_gateway_status({"printer_state": "idle", "connection_state": "connected", "progress_percent": 0,
+                              "eta_seconds": 0, "temperatures_c": temps})["print"]
+    assert all(env[key] == 0 and env[key] is not None for key in TEMPERATURE_KEYS + PROGRESS_KEYS)
+
+
+@pytest.mark.parametrize("states,percents,expected", [
+    (["finished", "printing", "printing", "printing"], [100, None, None, 3], [100, 0, 0, 3]),
+    (["finished", "preparing", "printing", "paused", "printing"], [100, None, None, None, 7], [100, 0, 0, 0, 7]),
+    (["failed", "idle", "printing"], [60, None, None], [60, None, 0]),
+    (["finished", "unknown", "printing"], [100, None, None], [100, None, 0]),
+    (["preparing", "printing"], [None, None], [0, 0]),
+    (["printing", "printing", "paused", "printing"], [40, None, None, 41], [40, None, None, 41]),
+    (["printing", "unknown", "printing"], [40, None, None], [40, None, None]),
+    (["finished", "printing", "printing"], [100, 5, None], [100, 5, None]),
+    (["printing"], [None], [None]),
+], ids=["new", "prepared", "after-idle", "after-unknown", "first-seen-preparing", "lost-in-a-print", "lost-over-unknown",
+        "lost-after-a-reading", "first-seen-printing"])
+def test_a_new_print_starts_at_0_and_a_lost_reading_stays_null(states, percents, expected) -> None:
+    agent = SpoolwardenOrcaAgent("https://localhost:9", "fka_scoped_agent_token")
+    shown: list = []
+    try:
+        gen = agent.select_endpoint("ep-a", callback=lambda env: shown.append(env["print"]["mc_percent"]))
+        for state, percent in zip(states, percents, strict=True):
+            agent.handle_status_snapshot(gen, "ep-a", {"printer_state": state, "connection_state": "connected",
+                                                       "progress_percent": percent})
+            assert agent.last_envelope["print"]["mc_percent"] == shown[-1]
+    finally:
+        agent.shutdown()
+    assert shown == expected
+
+
+def test_the_end_of_a_print_counts_for_its_own_printer_only() -> None:
+    agent = SpoolwardenOrcaAgent("https://localhost:9", "fka_scoped_agent_token")
+    frame = {"printer_state": "printing", "connection_state": "connected", "progress_percent": None}
+    try:
+        agent.handle_status_snapshot(agent.select_endpoint("ep-a"), "ep-a", {**frame, "printer_state": "finished"})
+        agent.handle_status_snapshot(agent.select_endpoint("ep-b"), "ep-b", frame)
+        assert agent.last_envelope["print"]["mc_percent"] is None
+        agent.handle_status_snapshot(agent.select_endpoint("ep-a"), "ep-a", frame)
+        assert agent.last_envelope["print"]["mc_percent"] == 0
+    finally:
+        agent.shutdown()
+
+
 def test_at051_at061_at062_at064_probe_held_start_gcode_and_permissions(tmp_path: Path) -> None:
     """AT-051, AT-061, AT-062, AT-064: verify_job no-op, held start != 0, raw G-code -7010/-7020, permission flow."""
     ca_good, cert_good, key_good = _make_ca_and_leaf(tmp_path, name="ops")

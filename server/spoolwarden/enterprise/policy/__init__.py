@@ -113,8 +113,8 @@ def save_policy(
     )
 
 
-def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
-    return _store.get_toggles(tx=tx, apply_break_glass=apply_break_glass)
+def get_toggles(*, tx: Any = None, read: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
+    return _store.get_toggles(tx=tx, read=read, apply_break_glass=apply_break_glass)
 
 
 def root_op_window_problem(new_policy: Any) -> str | None:

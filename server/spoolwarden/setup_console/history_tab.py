@@ -2,6 +2,8 @@
 
     GET  /setup/api/activity                  (open)     activity events with actor/subject/kind filters
     POST /setup/api/events/{id}/undo          (code)     undo a reversible event
+    POST /setup/api/saves/{id}/give-up        (code)     end an unfinished save of new spools that Checks shows
+    POST /setup/api/renames/{kind}/discard    (code)     give up an unfinished rename that Checks shows
     GET  /setup/api/health                    (open)     check health history (days=7|30)
     GET  /setup/api/export/{set}.csv          (code)     CSV export download
     POST /setup/api/import/spools             (code)     CSV spool import (raw body, X-Setup-Code)
@@ -23,10 +25,10 @@ from starlette.responses import Response, StreamingResponse
 
 from .. import alerts_api, audit_read, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
 from ..enterprise.sessions import session_token
+from ..enterprise.store.errors import UNCONFIRMED_CODE
 from ..inventory import AddFailed
 from ..inventory_client import InventoryError
 from ..profiles.errors import ProfileError
-from ..spoolman import SpoolmanError
 from .texts import say
 
 EXPORT_SETS = (
@@ -151,7 +153,7 @@ def _export_enterprise_activity(*, days: float = 30, audit=None) -> str:
 
     all_events.reverse()
     from .. import enterprise
-    ent_on = enterprise.is_enabled()
+    ent_on = enterprise.auth_enabled()
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     if ent_on:
@@ -196,15 +198,18 @@ def _call_export(page, set_name: str, params: dict) -> str | bytes:
     return data
 
 
-def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict) -> dict:
+def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict, import_id: str | None = None,
+                 again: bool = False) -> dict:
     with event_sink.acting(actor):
         if kind == "spools":
-            return csv_io.import_spools(_spoolman(page), raw_text, dry_run=dry_run)
+            return csv_io.import_spools(_spoolman(page), raw_text, dry_run=dry_run, import_id=import_id, again=again,
+                                        hint="csv_again_page")
         return csv_io.import_locations(raw_text, dry_run=dry_run, sm=_spoolman(page))
 
 
 def routes(page) -> list[tuple]:
     from ..setup_page import NEED_CODE, Refused
+    from .spools_tab import inventory_refusal
 
     g = page.guard
     w = lambda fn: page.guard(fn, write=True)  # noqa: E731
@@ -227,7 +232,7 @@ def routes(page) -> list[tuple]:
 
         # F-016, F-076: security events (user names, addresses, policy) only for the audit right, whatever the toggles:
         # a signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code
-        if not enterprise.is_enabled():
+        if not audit_read.still_on(enterprise.auth_enabled()):
             decision = audit_read.decide(None, module_on=False)
         elif user is not None:
             decision = await anyio.to_thread.run_sync(
@@ -259,17 +264,46 @@ def routes(page) -> list[tuple]:
             res = await anyio.to_thread.run_sync(_call_undo, page, event_id, actor)
         except LookupError as e:
             raise Refused(404, str(e) or say("hub_no_such_event")) from None
-        except SpoolmanError:
+        except InventoryError as e:
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            if e.unsure:        # the change may be stored (D706)
+                raise Refused(500, say("ent_db_unconfirmed"), code=UNCONFIRMED_CODE) from None
             raise Refused(502, say("hub_undo_spoolman_down")) from None
         except Exception as e:
             status = getattr(e, "status", None)
             code = getattr(e, "code", None) or getattr(e, "error", None)
-            if status in (404, 409) or code in ("changed_since", "too_old", "already_undone", "not_undoable"):
+            if status in (404, 409) or code in ("changed_since", "too_old", "already_undone", "not_undoable", "tag_save_pending", "tag_taken"):
                 extra = {"code": code} if code else {}
                 raise Refused(int(status or 409), str(e), **extra) from None
             raise
         page.audit(request, f"event {event_id} undone")
         return res
+
+    async def give_up_route(request, body):
+        from ..inventory import save_intent, save_replay
+        number = request.path_params.get("id", "")
+        try:
+            ended = await anyio.to_thread.run_sync(save_replay.give_up, number)
+        except save_intent.Unwritten:
+            raise Refused(503, say("check_station_save_unwritten")) from None
+        if not ended:
+            raise Refused(404, say("check_saves_none"))
+        page.audit(request, f"save {number} of new spools given up")
+        return {"given_up": True}
+
+    async def discard_rename_route(request, body):
+        from .. import rename_discard
+        kind = request.path_params.get("kind", "")
+        if not await anyio.to_thread.run_sync(rename_discard.unfinished):
+            raise Refused(404, say("check_rename_none"))
+        try:
+            item, copy = await anyio.to_thread.run_sync(rename_discard.discard, kind, str(body.get("token") or ""))
+        except rename_discard.Changed as e:
+            raise Refused(409, str(e)) from None
+        page.audit(request, f"unfinished {kind} rename discarded")
+        return {"discarded": item.text, "left": [*item.left, *item.moved], "copy": copy}
 
     async def health_route(request, body):
         days = _parse_int(request.query_params.get("days"), "days")
@@ -307,7 +341,7 @@ def routes(page) -> list[tuple]:
             params["printer"] = q["printer"].strip()
         from .. import enterprise
         # the code (or a signed-in user) got this far; the store shows security events only with the audit decision
-        decision = (audit_read.decide(None, module_on=False) if not enterprise.is_enabled() else
+        decision = (audit_read.decide(None, module_on=False) if not audit_read.still_on(enterprise.auth_enabled()) else
                     await anyio.to_thread.run_sync(
                         lambda: audit_read.decide(user, caller=audit_read.hub_caller(request))) if user is not None else
                     audit_read.decide(None, unlocked=True, caller=audit_read.hub_caller(request)))
@@ -337,15 +371,26 @@ def routes(page) -> list[tuple]:
         dry_run = request.query_params.get("dry_run", "1").lower() not in ("0", "false", "no")
         actor = await page_actor(page, request)
         try:
-            res = await anyio.to_thread.run_sync(_call_import, page, kind, raw_text, dry_run, actor)
+            res = await anyio.to_thread.run_sync(_call_import, page, kind, raw_text, dry_run, actor,
+                                                 request.query_params.get("import_id"),
+                                                 request.query_params.get("again") == "1")
+        except csv_io.CsvError as e:
+            raise Refused(e.status, e.message, code=e.code,
+                          **({"partial_spool_ids": e.spool_ids} if e.spool_ids else {})) from None
         except ValueError as e:
             raise Refused(400, str(e)) from None
         except AddFailed as e:                  # some spools exist already: say which, so nobody imports them twice
-            raise Refused(502, str(e), code="inventory_error", partial_spool_ids=e.partial.spool_ids) from None
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise Refused(502, e.shown, code="inventory_error", partial_spool_ids=e.partial.spool_ids) from None
         except ProfileError as e:
             raise Refused(e.status, e.message, code=e.code, **e.extra) from None
         except InventoryError as e:             # the inventory's own refusal or silence (Spoolman or the built-in one)
-            raise Refused(503 if e.status is None else 404 if e.status == 404 else 502, str(e),
+            refused = inventory_refusal(e)
+            if refused is not None:
+                raise refused from None
+            raise Refused(503 if e.status is None else 404 if e.status == 404 else 502, e.said or str(e),
                           code="inventory_unreachable" if e.status is None else "inventory_error") from None
         if not dry_run:
             page.audit(request, f"{kind} CSV imported")
@@ -387,7 +432,7 @@ def routes(page) -> list[tuple]:
             return await _serve_report(request, "")
         credentials = {"code": request.headers.get("x-setup-code", "")}
         token = page._trusted_token(request, credentials)
-        if not credentials["code"].strip():
+        if not credentials["code"].strip() and await page._code_asked():
             raise Refused(403, NEED_CODE, field="code")
         resp = await _serve_report(request, credentials["code"])
         if token:
@@ -404,6 +449,8 @@ def routes(page) -> list[tuple]:
         *assurance_tab.routes(page),
         ("/activity", g(activity), "GET"),
         ("/events/{id}/undo", w(undo_route), "POST"),
+        ("/saves/{id}/give-up", w(give_up_route), "POST"),
+        ("/renames/{kind}/discard", w(discard_rename_route), "POST"),
         ("/health", g(health_route), "GET"),
         ("/export/{set}.csv", g(export_csv), "GET"),
         ("/import/spools", rw(import_spools), "POST"),

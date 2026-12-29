@@ -572,12 +572,15 @@ def test_a_managed_source_is_off_before_the_listener_starts_on_its_port(cut, nat
                 step=lambda s: None)
     source_off = events.index(("disable", "--now", mig.SOURCE_UNIT))
     assert source_off < events.index(("save", "native"))
-    assert ("start", mig.takeover.UNIT) not in events                      # the cutover never starts the listener
+    assert ("start", mig.takeover.UNIT) not in events and ("restart", mig.takeover.UNIT) not in events      # the cutover never starts the listener
     monkeypatch.setattr(mig, "_wait_native", lambda: events.append("native answered"))
     monkeypatch.setattr(mig, "_wait_takeover", lambda: events.append("listener answered"))
+    monkeypatch.setattr(mig.takeover, "require_port_owner", lambda *, serving=False: events.append(("port checked", serving)))
     mig.finish(raw, ["hub.service"], policy, lambda s: None, reenable_source=True)
-    listener_on = events.index(("start", mig.takeover.UNIT))
-    assert source_off < events.index("native answered") < listener_on < events.index("listener answered")
+    listener_on = events.index(("restart", mig.takeover.UNIT))      # restarted: one that ran from before an update has no secret of this start
+    assert ("start", mig.takeover.UNIT) not in events
+    assert source_off < events.index("native answered") < events.index(("port checked", False)) < listener_on
+    assert listener_on < events.index("listener answered") < events.index(("port checked", True)) < events.index(("enable", mig.takeover.UNIT))
     assert not [e for e in events[source_off + 1:] if isinstance(e, tuple) and mig.SOURCE_UNIT in e]
 
 
@@ -622,6 +625,8 @@ def test_a_failed_health_check_reverts_but_a_failed_activation_after_it_does_not
     state["cfg"] = {**raw, "inventory_backend": "native"}
     monkeypatch.setattr(mig, "_wait_native", lambda: None)
     monkeypatch.setattr(mig, "_wait_takeover", lambda: None)
+    monkeypatch.setattr(mig.takeover, "require_port_owner", lambda *, serving=False: None)
+    monkeypatch.setattr(mig.takeover, "port_taken", lambda: "")
     monkeypatch.setattr(mig.takeover, "UNIT", "listener.service")
     with pytest.raises(mig.MigrationError, match="modules apply"):
         mig.finish(raw, ["hub.service"], Policy(), lambda s: None)
@@ -1727,3 +1732,15 @@ def test_the_import_docs_name_the_networks_the_unit_really_allows():
         assert entry in page, entry
         assert entry in " ".join((mig.OutsideNetwork.__doc__ or "").split()), entry
     assert "link-local and localhost addresses" not in page and "is not allowed" in page
+
+
+def test_a_move_starts_numbering_above_a_number_recently_added_names(native, tmp_path, monkeypatch):
+    """A deleted highest number is still in Recently added: the new inventory does not give it out again."""
+    from spoolwarden import intake_history
+    record = {"at": "2020-01-01T00:00:00Z", "saved": [{"spool_ids": [57]}]}
+    monkeypatch.setattr(intake_history, "_ids_newest_first", lambda: ["r1"])
+    monkeypatch.setattr(intake_history, "_load", lambda rid: record)
+    (tmp_path / "numbered").mkdir()
+    staged = mig.build(_snapshot(tmp_path), tmp_path / "numbered")
+    with closing(sqlite3.connect(staged.store)) as db:
+        assert db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'spool'").fetchone()[0] == 57

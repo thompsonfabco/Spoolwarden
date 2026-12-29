@@ -7,7 +7,10 @@ import com.thompsonfabco.spoolwarden.session.PairNotice
 import com.thompsonfabco.spoolwarden.session.PairRouter
 import com.thompsonfabco.spoolwarden.session.UNPAIRED_MESSAGE
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -65,6 +68,7 @@ class UpdaterTest {
 
     private class FakeSource(var apkVersion: String?, var api: Int = 1) : UpdateSource {
         var infoCalls = 0
+        override var isGitHub = false
         var infoError: Exception? = null
         val downloads = mutableListOf<File>()
         var downloadError: Exception? = null
@@ -104,6 +108,112 @@ class UpdaterTest {
     private fun updater(source: UpdateSource, installer: ApkInstall = FakeInstaller(true), router: PairRouter = PairRouter()) =
         Updater(source, installer, currentVersion = 5, apkFile = File(tmp.root, "update.apk"), onProblem = router::report, words = { it.name })
 
+    private val gitHubSwitch = MutableStateFlow(true) // "Use GitHub when the Hub can't answer" of [switched]
+    private var looksByItself = true // "Look for app updates by itself" of [switched]
+
+    private fun switched(source: FakeSource, installer: ApkInstall = FakeInstaller(true)) = Updater(
+        source, installer, currentVersion = 5, apkFile = File(tmp.root, "update.apk"), onProblem = {}, words = { it.name },
+        autoCheck = { looksByItself }, gitHubOn = gitHubSwitch,
+    )
+
+    @Test fun aGitHubOfferIsGoneWhenGitHubIsSwitchedOffAndTheHubIsAskedOnce() {
+        val source = FakeSource("7").apply { isGitHub = true }
+        val u = switched(source)
+        scheduler.runCurrent()
+        assertEquals(7, u.state.value.available)
+        source.isGitHub = false
+        source.apkVersion = null
+        gitHubSwitch.value = false
+        scheduler.runCurrent()
+        assertNull(u.state.value.available)
+        assertEquals("1.0", u.state.value.offeredVersion) // the Hub's answer
+        assertFalse(u.state.value.fromGitHub)
+        assertEquals(2, source.infoCalls)
+    }
+
+    @Test fun aHubOfferStaysWhenGitHubIsSwitchedOff() {
+        val source = FakeSource("7")
+        val u = switched(source)
+        scheduler.runCurrent()
+        gitHubSwitch.value = false
+        scheduler.runCurrent()
+        assertEquals(7, u.state.value.available)
+        assertEquals(1, source.infoCalls)
+    }
+
+    @Test fun withTheAppNotLookingByItselfSwitchingGitHubOffMakesNoCheck() {
+        looksByItself = false
+        val source = FakeSource("7").apply { isGitHub = true }
+        val u = switched(source)
+        u.checkNow()
+        scheduler.runCurrent()
+        gitHubSwitch.value = false
+        scheduler.runCurrent()
+        assertNull(u.state.value.available)
+        assertNull(u.state.value.offeredVersion)
+        assertFalse(u.state.value.checked)
+        assertEquals(1, source.infoCalls)
+    }
+
+    @Test fun switchingGitHubOffStopsItsDownloadAndRemovesTheFile() {
+        val source = FakeSource("7").apply { isGitHub = true }
+        val installer = FakeInstaller(allowed = true)
+        source.downloadHook = {
+            source.downloads.last().writeText("half")
+            awaitCancellation()
+        }
+        val u = switched(source, installer)
+        scheduler.runCurrent()
+        u.install()
+        scheduler.runCurrent()
+        assertTrue(source.downloads.single().exists())
+        gitHubSwitch.value = false
+        scheduler.runCurrent()
+        assertFalse(u.state.value.busy)
+        assertFalse(source.downloads.single().exists())
+        assertTrue(installer.installed.isEmpty())
+    }
+
+    @Test fun aGitHubApkBeingHandedToAndroidIsNotStopped() {
+        val source = FakeSource("7").apply { isGitHub = true }
+        val handover = CompletableDeferred<Unit>()
+        val installer = FakeInstaller(allowed = true).apply { installGate = { handover.await() } }
+        val u = switched(source, installer)
+        scheduler.runCurrent()
+        u.install()
+        scheduler.runCurrent()
+        assertTrue(u.state.value.writing)
+        gitHubSwitch.value = false
+        scheduler.runCurrent()
+        assertTrue(u.state.value.busy)
+        handover.complete(Unit)
+        scheduler.runCurrent()
+        assertEquals(1, installer.installed.size)
+        assertTrue(u.state.value.installing)
+        assertFalse(u.state.value.busy)
+    }
+
+    @Test fun checkForUpdatesDuringTheAppsOwnCheckIsAnswered() {
+        val answer = CompletableDeferred<ServerInfo>() // holds every check until the test lets the Hub answer
+        var asked = 0 // checks that reached the Hub
+        val source = object : UpdateSource {
+            override suspend fun info(): ServerInfo { asked++; return answer.await() }
+            override suspend fun downloadApk(to: File, onProgress: (Long, Long) -> Unit) = Unit
+        }
+        val u = updater(source)
+        scheduler.runCurrent() // the check at start is under way
+        u.checkNow()
+        scheduler.runCurrent()
+        assertTrue(u.state.value.checking)
+        u.checkNow() // a second tap starts nothing
+        scheduler.runCurrent()
+        assertEquals(2, asked)
+        answer.completeExceptionally(IOException("no route"))
+        scheduler.runCurrent()
+        assertFalse(u.state.value.checking)
+        assertEquals(UpdateFailure.CheckFailed, u.state.value.failure)
+    }
+
     @Test fun decidesOnNullEqualLowerHigherAndJunkVersions() {
         assertFalse(isNewer(null, 5))
         assertFalse(isNewer("5", 5))
@@ -112,6 +222,8 @@ class UpdaterTest {
         assertTrue(isNewer(" 12\n", 5))
         assertFalse(isNewer("six", 5))
         assertFalse(isNewer("", 5))
+        assertFalse(isNewer("802", 890))    // a phone on a build from unstable (0.8.90) is not offered 0.8.2
+        assertTrue(isNewer("900", 890))
     }
 
     @Test fun noBannerWhenServerHasNoApk() {

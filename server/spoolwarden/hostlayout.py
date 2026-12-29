@@ -18,7 +18,7 @@ STATION_USER = "filament-kit-station"        # the station's user and group
 INVENTORY_USER = "spoolwarden-inventory"     # the inventory services' user and group
 
 # ---- systemd units (file names under install/systemd/) ----
-UNIT_PREFIX = "filament-kit"                     # every unit the Hub ships starts with this (updates.py unit scan)
+UNIT_PREFIX = "filament-kit"                     # legacy Hub unit prefix for rollback; the database check has its own name
 HUB_UNIT = "filament-kit.service"                # the Hub
 WEB_UNIT = "filament-kit-web.service"            # the web unit
 STATION_UNIT = "filament-kit-station.service"    # the Weigh Station
@@ -43,13 +43,18 @@ LIBRARY_UNIT = "filament-kit-library.service"    # filament library update
 LIBRARY_TIMER = "filament-kit-library.timer"     # starts the library unit
 UPDATE_UNIT = "filament-kit-update.service"      # scheduled update
 UPDATE_TIMER = "filament-kit-update.timer"       # starts the update unit
+ARCHIVE_EXPIRE_UNIT = "spoolwarden-archive-expire.service"  # removes old conversion archives
+ARCHIVE_EXPIRE_TIMER = "spoolwarden-archive-expire.timer"   # starts it once a day
 SETUP_SOCKET_UNIT = "filament-kit-setup.socket"  # the setup helper's socket
+DATASTORE_CHECK_UNIT = "spoolwarden-datastore-check.service"   # root oneshot before the writers
+UNIT_START_TIMEOUT_S = 360   # wait for a unit ordered after the check: longer than the check unit's TimeoutStartSec
 SETUP_TEMPLATE_UNIT = "filament-kit-setup@.service"          # the setup helper, one instance per connection
 SETUP_JOB_TEMPLATE_UNIT = "filament-kit-setup-job@.service"  # a setup job, one instance per job name
 UNIT_FILES = (                                   # every unit file the install ships, in install/systemd/
     HUB_UNIT, WEB_UNIT, STATION_UNIT, STATION_PAIR_UNIT, STATION_PAIR_PATH, STATION_OTA_UNIT, STATION_OTA_PATH, INVENTORY_UNIT, MOONRAKER_INVENTORY_UNIT,
     BACKUP_UNIT, BACKUP_TIMER, BUILD_UNIT, BUILD_PATH, DB_MAINT_UNIT, DB_MAINT_TIMER, EGRESS_UNIT, EGRESS_TIMER,
     LDAP_SYNC_UNIT, LDAP_SYNC_TIMER, LIBRARY_UNIT, LIBRARY_TIMER, UPDATE_UNIT, UPDATE_TIMER, SETUP_SOCKET_UNIT,
+    DATASTORE_CHECK_UNIT, ARCHIVE_EXPIRE_UNIT, ARCHIVE_EXPIRE_TIMER,
     SETUP_TEMPLATE_UNIT, SETUP_JOB_TEMPLATE_UNIT,
 )
 OLD_SETUP_APPLY_UNIT = "filament-kit-setup-apply.service"    # a retired unit that install.sh still removes
@@ -82,6 +87,7 @@ STATION_DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"  
 HUB_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"   # Hub egress allow-list
 LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"   # sync egress
 UNIT_DROPIN_TEMPLATE = "/etc/systemd/system/{unit}.d/{name}"     # a drop-in of any unit, by unit and file name
+HUB_OPEN_DROPIN_NAME = "15-any-address.conf"         # drop-in file name: the Hub may reach any address
 KEY_DROPIN_NAME = "30-enterprise-master-key.conf"    # drop-in file name: the Enterprise master key credential
 DB_DROPIN_NAME = "40-enterprise-db.conf"             # drop-in file name: the Enterprise database settings
 DB_REMOTE_DROPIN_NAME = "41-enterprise-db-remote.conf"   # drop-in file name: a remote Enterprise database
@@ -92,6 +98,11 @@ ROUTER_CONF = "/etc/nginx/conf.d/filament-kit-router.conf"   # the Remote nginx 
 NGINX_DROPIN = "/etc/systemd/system/nginx.service.d/filament-kit-pair.conf"  # checks certificate and key at nginx start
 DEPLOY_HOOK_FILE = "/etc/letsencrypt/renewal-hooks/deploy/filament-kit"      # certbot deploy hook
 MOONRAKER_POLICY_FILE = "/etc/filament-kit-moonraker-inventory.json"         # the Moonraker inventory legacy policy
+
+
+def still_starting(units: str) -> str:
+    """What to say when a wait of UNIT_START_TIMEOUT_S ran out: systemd goes on starting, nothing has failed."""
+    return f"{units} is still starting. Check with: systemctl status {units}"
 
 
 def setup_unit(instance: str) -> str:

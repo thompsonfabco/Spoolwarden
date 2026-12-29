@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from .. import config, demo, hub_view, redact
+from .. import config, datastore_mode, demo, hub_view, redact
 from ..inventory import admin
 from .context import get_ctx
 from .middleware import BadRequest, _err, _json
@@ -24,7 +24,9 @@ OLD_DATA_DIR = Path("/var/lib/spoolman")      # the managed old inventory's data
 def _safe(what: str, fn, default):
     try:
         return fn()
-    except Exception:  # noqa: BLE001 - one part must not take the answer down
+    except Exception as exc:  # noqa: BLE001 - one part must not take the answer down
+        if datastore_mode.refusal_from(exc) is not None:
+            raise
         log.debug("inventory state: cannot read %s", what, exc_info=True)
         return default
 
@@ -78,7 +80,10 @@ def _fail_closed(cfg: dict):
 def _listener(cfg: dict):
     from .. import moonraker_takeover
     s = moonraker_takeover.state(cfg)
-    return {"on": s.on, "armed": s.armed, "port_holder": s.port_holder, "printer_edits": s.printer_edits}
+    out = {"on": s.on, "armed": s.armed, "port_holder": s.port_holder, "port_reason": s.port_reason, "printer_edits": s.printer_edits}
+    if (cfg.get("native_moonraker") or {}).get("nfc_readers"):      # only a Hub with a tag reader's address has the switch
+        out["reader_only"] = moonraker_takeover.reader_only(cfg)
+    return out
 
 
 def state_body(sm) -> dict:
@@ -131,7 +136,7 @@ async def report_get(request: Request):
 
 
 def _refusal(e: admin.Refused):
-    return _err(400, e.code, str(e))
+    return _err(e.status, e.code, str(e))
 
 
 async def fields_get(request: Request):
@@ -205,6 +210,20 @@ async def demo_start(request: Request):
         return _err(409, e.code, e.message)
 
 
+async def klipper_jobs_go_on(request: Request):
+    """The command line's `inventory klipper-jobs go-on`: only the Hub's service may write what it changes."""
+    from ..bridge.klipper import usage as klipper_usage
+
+    return JSONResponse({"printers": await run_in_threadpool(klipper_usage.go_on)})
+
+
+async def klipper_jobs_seen(request: Request):
+    """The command line's `inventory klipper-jobs seen`."""
+    from ..bridge.klipper import usage as klipper_usage
+
+    return JSONResponse({"jobs": await run_in_threadpool(klipper_usage.seen)})
+
+
 ROUTES = (      # the inventory routes `api.create_app` mounts (also listed in `WEB_ROUTES` for the web unit)
     route("GET", "/api/inventory/state", state_get),
     route("GET", "/api/inventory/api-clients", api_clients_get),
@@ -217,4 +236,6 @@ ROUTES = (      # the inventory routes `api.create_app` mounts (also listed in `
     route("DELETE", "/api/filaments/{id:int}", filament_delete),
     route("DELETE", "/api/vendors/{id:int}", vendor_delete),
     route("POST", "/api/demo/start", demo_start),
+    route("POST", "/api/inventory/klipper-jobs/go-on", klipper_jobs_go_on),
+    route("POST", "/api/inventory/klipper-jobs/seen", klipper_jobs_seen),
 )

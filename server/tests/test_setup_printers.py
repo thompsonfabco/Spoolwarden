@@ -402,6 +402,45 @@ def test_lane_data_and_rename(both, kl, manager):
     assert (registry.load()[kl.serial].host, registry.load()[kl.serial].port) == ("h2d.local", 7130)
 
 
+def test_setup_rename_reports_the_locked_outcome(both, kl, manager, caplog):
+    caplog.set_level(logging.INFO, logger="spoolwarden")
+    c = client(both)
+    path = f"printers/{kl.serial}/rename"
+    assert post(c, path, {"name": "Bench"}, code=None).status_code == 403
+    assert registry.load()[kl.serial].name == "Workshop"
+    for _ in range(2):
+        response = post(c, path, {"name": "Bench"})
+        assert response.status_code == 200 and response.json() == {"ok": True}
+    assert manager.synced == 2
+    assert caplog.text.count(f"printer {kl.serial} renamed from") == 1
+    assert caplog.text.count(f"printer {kl.serial} name unchanged from") == 1
+
+
+def test_setup_collision_repeat_is_unchanged(both, kl, caplog):
+    caplog.set_level(logging.INFO, logger="spoolwarden")
+    _bambu()
+    c = client(both)
+    for _ in range(2):
+        assert post(c, f"printers/{kl.serial}/rename", {"name": "H2D"}).status_code == 200
+    assert registry.load()[kl.serial].name == "H2D 2"
+    assert caplog.text.count(f"printer {kl.serial} renamed from") == 1
+    assert caplog.text.count(f"printer {kl.serial} name unchanged from") == 1
+
+
+def test_setup_rename_refusal_never_reports_success(both, kl, manager, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="spoolwarden")
+
+    def blocked(*args, **kwargs):
+        raise registry.RenameBlocked("Unfinished rename")
+
+    monkeypatch.setattr(registry, "rename_with_result", blocked)
+    response = post(client(both), f"printers/{kl.serial}/rename", {"name": "Bench"})
+    assert response.status_code == 409 and response.json()["field"] == "name"
+    assert manager.synced == 0 and registry.load()[kl.serial].name == "Workshop"
+    assert f"printer {kl.serial} renamed" not in caplog.text
+    assert f"printer {kl.serial} name unchanged" not in caplog.text
+
+
 def test_controls_are_for_their_own_family(both, kl):
     _bambu()
     c = client(both)
@@ -824,7 +863,7 @@ def _listener_on(monkeypatch, addresses):
 
     applied = []        # what the root side applied
     monkeypatch.setattr(apply, "execute", lambda actions: applied.extend(actions))
-    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("listener"))
     monkeypatch.setattr(takeover, "_hub_url", lambda ip: f"http://192.168.50.2:{takeover.PORT}")
     monkeypatch.setattr(takeover, "_api_clients", lambda: types.SimpleNamespace(clients=(), bind=None, allow_entries=lambda: ()))
     monkeypatch.setattr(takeover, "_addresses", lambda p: {ipaddress.IPv4Address(addresses[p.host])} if p.host in addresses else set())
@@ -865,7 +904,7 @@ def test_registering_a_klipper_printer_in_the_console_admits_it_when_the_listene
 
 
 @POSIX_QUEUE
-def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listener(both, names, monkeypatch):
+def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listener(both, names, monkeypatch, tmp_path):
     from spoolwarden import config
     from spoolwarden import moonraker_takeover as takeover
     from spoolwarden.enterprise.auth import helper_client
@@ -873,11 +912,15 @@ def test_forgetting_a_klipper_printer_in_the_console_removes_it_from_the_listene
     near, far = registry.add_klipper("Near", "near.example", 7125), registry.add_klipper("Far", "far.example", 7125)
     _listener_on(monkeypatch, {"near.example": "192.168.50.18", "far.example": "192.168.50.19"})
     config.save({**config.load_raw(), "native_moonraker": {"bind": "0.0.0.0", "clients": ["192.168.50.18", "192.168.50.19"]}})
+    policy = tmp_path / "policy.json"     # the listener's policy as the job leaves it (the applied actions are not run here)
+    policy.write_text('{"armed": true, "bind": "0.0.0.0", "clients": ["192.168.50.18"]}', encoding="utf-8")
+    monkeypatch.setattr(takeover, "POLICY", policy)
     try:
         r = post(c, f"printers/{far.serial}/forget", {})
     finally:
         helper_client.set_transport(None)
-    assert r.status_code == 200 and r.json()["listener"] == takeover.UNFOLLOWING_NOTE
+    assert r.status_code == 200 and r.json()["listener"] == ("The printer list of the Klipper compatibility listener holds only "
+                                                             "registered printers and NFC readers.")
     assert config.load()["native_moonraker"]["clients"] == ["192.168.50.18"]
     assert near.serial in registry.load()
 

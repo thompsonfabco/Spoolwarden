@@ -157,6 +157,7 @@ def _uninstall(m, rec, tmp_path):
     m.setattr(cli.cmd_core, "_kept_release", lambda: ("1.2.0", tmp_path / "1.2.0.tar.gz"))
     m.setattr(updates, "current_version", lambda: "1.2.0")
     m.setattr(release, "extract", lambda tarball, ver, work: root)
+    m.setattr(cli.cmd_core, "_installed_removal", lambda: b"# example\n")
     m.setattr(cli.cmd_core, "_run_removal", lambda cmd, stdin_file: (rec("uninstall")() or 0, ""))
     return ["uninstall"], "Remove Spoolwarden from this machine? Its data stays unless you add --purge."
 
@@ -186,7 +187,7 @@ def _local_intake_remove(m, rec, tmp_path):
     m.setattr(lii, "installed", lambda: {"version": "0.2.0"})
     m.setattr(lii, "remove", lambda **k: rec("remove")())
     m.setattr(modules, "enabled", lambda cfg: {"server", "local_intake"})
-    m.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(): 0)
+    m.setattr(cli.context, "_save_and_apply", lambda cfg, notes=(), **_: 0)
     return ["local-intake", "remove"], "Remove the local label reader 0.2.0 from this machine? Its settings are kept."
 
 

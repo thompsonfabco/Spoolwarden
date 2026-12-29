@@ -50,7 +50,7 @@ ROOT_OP_MAX_AGE_LIMIT_S = 86400
 # whenever ldap_sso is on and this is above 0). One place to change the default.
 DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
 
-# Local audit retention in days; 0 = unset: effective retention uses events.keep_days with the 365-day Enterprise floor.
+# Local audit retention in days (it may be longer than events.keep_days); 0 = unset: events.keep_days decides, with the 365-day Enterprise floor.
 SIEM_RETENTION_DEFAULT_DAYS = 0
 AUDIT_KEEP_FLOOR_DAYS = 365
 AUDIT_KEEP_CAP_DAYS = 3650
@@ -292,16 +292,19 @@ def effective_audit_keep_days(
     events_keep_days: int | None = None,
 ) -> tuple[int, str | None]:
     """Compute effective Enterprise audit retention (§6.3, D-07):
-    `min(events.keep_days, siem.retention_days if > 0)`, raised to floor 365 (with notice) and capped at 3650."""
+    `siem.retention_days` when > 0, else `events.keep_days`, raised to floor 365 (with notice) and capped at 3650."""
     if events_keep_days is None:
+        from ... import moved_store
         try:
             cfg = config.load()
             events_keep_days = int((cfg.get("events") or {}).get("keep_days", 400))
+        except moved_store.Unreachable:
+            raise               # a database that does not answer is not the default retention
         except Exception:  # noqa: BLE001
             events_keep_days = 400
     base_days = int(events_keep_days)
     siem_days = int(((pol or {}).get("siem") or {}).get("retention_days", 0) or 0)
-    raw = min(base_days, siem_days) if siem_days > 0 else base_days
+    raw = siem_days if siem_days > 0 else base_days
     if raw < AUDIT_KEEP_FLOOR_DAYS:
         return AUDIT_KEEP_FLOOR_DAYS, AUDIT_KEEP_RAISED_NOTICE
     return min(raw, AUDIT_KEEP_CAP_DAYS), None
@@ -528,15 +531,14 @@ def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
 
 def _parse_xml(raw: bytes | str) -> dict:
     raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
-    if not raw_bytes.strip():
-        return copy.deepcopy(DEFAULTS)
+    if not raw_bytes.strip():       # every save writes a whole document, also one with nothing but defaults
+        raise PolicyError("The enterprise policy document is blank")
     try:
         root = DET.fromstring(raw_bytes)
-    except (DefusedXmlException, ET.ParseError) as exc:
+    except (DefusedXmlException, ET.ParseError, LookupError, ValueError) as exc:     # the last two: the encoding it names
         raise PolicyError(f"Malformed enterprise policy XML: {exc}") from exc
     if root.tag != "enterprise-policy":
         raise PolicyError("Invalid enterprise policy root element")
-
     data: dict = {
         "toggles": {},
         "sessions": {},
@@ -702,6 +704,10 @@ def _parse_xml(raw: bytes | str) -> dict:
                     e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
                 ]
 
+    # every save writes all the toggles, in every release: a document without one known toggle holding a valid value is
+    # damage and is never read as the defaults
+    if not any(_parse_bool(value, None) is not None for value in data["toggles"].values()):
+        raise PolicyError("The enterprise policy document holds no settings")
     return _normalize_policy(data)
 
 

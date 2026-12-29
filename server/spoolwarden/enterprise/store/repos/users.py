@@ -9,7 +9,7 @@ from . import _pg_sql, _resolve_read_rel, _with_id_retry
 if TYPE_CHECKING:
     from ..tx import Tx
 
-_USER_COLS = (
+_USER_COLS = (  # the columns every user row is read with
     "id",
     "username",
     "display_name",
@@ -213,6 +213,11 @@ def count_active_admins(tx: Tx, *, local_only: bool = False, builtin_only: bool 
     tx.cur.execute(sql.Composed(parts))
     row = tx.cur.fetchone()
     return int(row[0]) if row else 0
+
+
+def all_ids(connection) -> tuple[str, ...]:
+    """The id of every account, disabled ones too, over a connection of the caller's own (the import has no pool)."""
+    return tuple(row[0] for row in connection.execute("SELECT id FROM identity.app_user").fetchall())
 
 
 def list_users(tx: Tx, *, include_inactive: bool = True) -> list[UserRecord]:

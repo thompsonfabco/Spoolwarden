@@ -96,6 +96,9 @@ def test_challenge_store_and_http_route():
 
 
 def test_obtain_certificate_installs_real_ec_cert_via_cert_upload(monkeypatch, pg_store):
+    from test_w00_acme_preflight import forward_http
+
+    forward_http(monkeypatch)
     monkeypatch.setattr(acme_client, "_POLL_INTERVAL", 0.0)
     ca_key, ca_cert = _make_ca()
     issued_chain_pem: bytes | None = None
@@ -146,7 +149,7 @@ def test_obtain_certificate_installs_real_ec_cert_via_cert_upload(monkeypatch, p
                 json.dumps(
                     {
                         "status": "pending",
-                        "authorizations": ["https://acme.test/authz/1"],
+                        "authorizations": ["https://acme.test/authz/1", "https://acme.test/authz/2"],
                         "finalize": "https://acme.test/finalize/1",
                     }
                 ),
@@ -158,6 +161,7 @@ def test_obtain_certificate_installs_real_ec_cert_via_cert_upload(monkeypatch, p
                 json.dumps(
                     {
                         "status": "pending",
+                        "identifier": {"type": "dns", "value": "hub.corp.local"},
                         "challenges": [
                             {
                                 "type": "http-01",
@@ -167,6 +171,12 @@ def test_obtain_certificate_installs_real_ec_cert_via_cert_upload(monkeypatch, p
                         ],
                     }
                 ),
+            )
+        if url == "https://acme.test/authz/2":
+            return (
+                200,
+                {"Replay-Nonce": next_nonce()},
+                json.dumps({"status": "valid", "identifier": {"type": "ip", "value": "10.0.0.10"}}),
             )
         if url == "https://acme.test/chal/1":
             observed_challenge_during_trigger = acme_client.get_challenge("chal-tok-1")

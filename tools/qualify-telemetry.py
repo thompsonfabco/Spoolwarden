@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter, time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-from spoolwarden import telemetry
+from spoolwarden import datastore_mode, telemetry
 from spoolwarden.telemetry_history import CAPACITY, TelemetryHistory
 
 
@@ -83,6 +83,17 @@ def qualify_projection(path, count, devices, capacity):
             "bytes_on_disk": sum(p.stat().st_size for p in path.parent.iterdir() if p.is_file())}
 
 
+def refusal() -> str:
+    """Why this machine's Hub must not be measured on: with its readings in PostgreSQL the store writes there, whatever
+    folder is given, and the made-up samples push the real readings out. "" when it may."""
+    state = datastore_mode.read_mode()
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        return "this Hub's readings are in PostgreSQL: the made-up samples would push them out"
+    if state.reason == "record_unreadable":
+        return f"the Hub's database record cannot be read ({state.detail}), so its readings may be in PostgreSQL"
+    return ""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, help="parent for a temporary isolated history")
@@ -103,6 +114,8 @@ def main():
     for target in (args.min_samples_per_second, args.max_recovery_ms):
         if target is not None and (not math.isfinite(target) or target <= 0):
             parser.error("performance targets must be positive and finite")
+    if why := refusal():
+        parser.exit(1, f"Nothing was written: {why}. Measure on a machine whose Hub is not on PostgreSQL.\n")
     with TemporaryDirectory(dir=args.directory, prefix="telemetry-qualification-") as scratch:
         path = Path(scratch) / "history.json"
         result = (qualify(path, args.samples, args.batch_size) if args.projection_devices is None else

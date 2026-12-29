@@ -6,8 +6,10 @@ commit point (plan 2.5). Root only, called by the helper's jobs and the update m
 from __future__ import annotations
 
 from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 import dataclasses
 from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -30,13 +32,13 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
-from . import apply, backup, backup_io as bio, config, demo, inventory_database, modules, steps, work_admission
+from . import moved_store, apply, backup, backup_io as bio, config, datastore_mode, demo, hostlayout, inventory_access, inventory_database, modules, spool_reuse, steps, work_admission
 from . import moonraker_takeover as takeover
 from .bridge import registry
 from .backup.archive import _spoolman_pin
 from .backup.policy import native_db
 from .inventory_backends import NATIVE_UNIT, NATIVE_URL
-from .inventory_database import import_inventory, verify_import
+from .inventory_database import import_inventory, start_above, verify_import
 
 SOURCE_URL = "http://127.0.0.1:7912"  # the Hub-managed local Spoolman, as 0.7.x installed it
 SOURCE_UNIT = "spoolman.service"  # that Spoolman's systemd unit
@@ -69,7 +71,9 @@ PENDING_FILE = "inventory-file.db"  # the pinned uploaded Spoolman file in the r
 SCRATCH_PREFIX = ".import-read-"  # the name start of the folder the file check reads in, in the backups folder
 SCRATCH_FILES = (PENDING_FILE + ".tmp", PENDING_FILE + ".part", REQUEST_NAME + ".tmp")  # temp files of the pin and request
 SCRATCH_MIN_AGE = 300  # seconds before a leftover is swept (longer than the helper's 120 s limit, so a live check is safe)
-FAILED_CODES = ("spoolman_unreachable", "spoolman_error")  # usage entry errors that mean "nothing was written"
+FAILED_CODES = ("spoolman_unreachable", "spoolman_error", "settlement_interrupted", "settlement_failed",
+                "spool_changed")  # usage entry errors of a write that did not happen: the owner can add the grams by hand
+OPEN_CODE = "deduction_uncertain"  # the entry error of a deduction not confirmed yet: added by hand, it could come off twice
 SPOOLMAN_DATA = Path("/var/lib/spoolman")  # the old Spoolman data kept after a migration (D16)
 OLD_DATA_FOLDER = "old-data"  # folder in the backups folder holding the final archive of D16
 HEX64 = frozenset("0123456789abcdef")  # characters of a SHA-256 fingerprint
@@ -83,6 +87,11 @@ _log = logging.getLogger(__name__)  # the module logger
 
 class MigrationError(RuntimeError):
     pass
+
+
+def refusal_text(exc: datastore_mode.DatastoreRefused) -> str:
+    """One line for a database mode refusal: its sentence, its reason code and the action (never the detail)."""
+    return f"{datastore_mode.REASONS.get(exc.reason, exc.reason)} (reason {exc.reason}); {exc.action}"
 
 
 class OutsideNetwork(MigrationError):
@@ -209,6 +218,11 @@ class ImportReport:
     printers: tuple = ()  # archive only: printer names of the archive's registry
     printers_pending: tuple = ()  # OffHub entries still not on the Hub's 7912; never in the hash
     notes: tuple = ()  # cleanup and "cannot see deleted ids" notes; never in the hash
+
+    @staticmethod
+    def guard_destination() -> None:
+        """Check the live report destination before installing a converted archive."""
+        datastore_mode.guard_store("I16", report_path())
 
     def to_dict(self) -> dict:
         return _plain(self)
@@ -431,9 +445,20 @@ def _capture(get=None) -> dict:
     return snapshot
 
 
+class StillStarting(Exception):
+    """A start was not over within the wait: systemd goes on with it, so nothing has failed and nothing is undone."""
+
+
 def _systemctl(*args: str) -> str:
-    proc = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=90)
+    starts = args[0] in ("start", "restart") or "--now" in args and args[0] == "enable"      # waits for a unit start
+    try:
+        proc = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=hostlayout.UNIT_START_TIMEOUT_S if starts else 90)
+    except subprocess.TimeoutExpired:
+        if not starts:
+            raise
+        units = " ".join(a for a in args[1:] if not a.startswith("-"))
+        raise StillStarting(hostlayout.still_starting(units)) from None
     if proc.returncode:
         raise MigrationError(f"systemctl {args[0]} did not complete. Check the Hub system log.")
     return proc.stdout.strip()
@@ -1036,10 +1061,14 @@ def _wal_alone(path: Path, beside: bool = True) -> bool:
 def _flatten(db, scratch: Path, into: Path) -> None:
     """Write what `db` reads (the -wal included) as one self-contained rollback-journal file `into` (new, mode 0600),
     so a -wal put beside the pin later is never read."""
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, into)  # before the scratch copy and the flattened file
     flat = scratch / "flat.db"
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, flat)
     with closing(sqlite3.connect(flat)) as out:
         db.backup(out)
         out.execute("PRAGMA journal_mode=DELETE")
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, flat)
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, into)
     with flat.open("rb") as fin, bio.create_excl(into) as fout:
         shutil.copyfileobj(fin, fout)
 
@@ -1050,17 +1079,20 @@ def read_database_file(path: Path, scratch: Path, *, rows: bool = True, into: Pa
     for a pinned file); returns (rows, sha256), rows None when only the schema is asked for. The source is only read.
     Refuses while a writer holds it. With `into`, the file as read is also written there as one self-contained file
     (a later read needs no sidecar)."""
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, path)
     if not path.is_file():
         raise MigrationError("The Spoolman file is not there.")
     if _writer_holds(path):
         raise MigrationError("A program is writing to that Spoolman file. Stop it, or upload a copy.")
     copy = scratch / "spoolman.db"
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, copy)
     for suffix in ("", "-wal", "-shm") if sidecars else ("",):
         src = path.with_name(path.name + suffix)
         if src.is_file():
             shutil.copyfile(src, scratch / ("spoolman.db" + suffix))
     sha = _sha_file(path)
     try:
+        datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, copy)
         with closing(sqlite3.connect(f"file:{copy}?mode=ro", uri=True)) as db:
             if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise MigrationError("The Spoolman file is damaged.")
@@ -1088,6 +1120,7 @@ def check_file(path: Path, into: Path | None = None) -> str:
 
 
 def _capture_file(path: Path) -> Snapshot:
+    datastore_mode.guard_store("I12", path)  # before the read folder and the copy
     pinned = Path(path).name == PENDING_FILE  # the pin lies where the Hub user can write: its neighbours are ignored
     folder = Path(_scratch_root()) / (SCRATCH_PREFIX + secrets.token_hex(6))
     folder.mkdir(mode=0o700)
@@ -1121,6 +1154,26 @@ def release_freeze() -> None:
             pass
 
 
+# The update already owns the transition lock outside both leases. Nested capture must not close its descriptor.
+_CAPTURE_LOCK = ContextVar("inventory_capture_lock", default=None)
+
+
+@contextmanager
+def capture_transition():
+    """Serialize the update and standalone managed captures with database transitions."""
+    held = _CAPTURE_LOCK.get()
+    if datastore_mode.windows() or (held is not None and held.fd >= 0):
+        yield
+        return
+    with datastore_mode.transition_lock() as lock:
+        token = _CAPTURE_LOCK.set(lock)
+        try:
+            yield
+        finally:
+            _CAPTURE_LOCK.reset(token)
+
+
+@capture_transition()
 def _capture_managed() -> Snapshot:
     cfg = config.load()
     if not eligible(cfg) or not SOURCE_MARKER.is_file():
@@ -1128,6 +1181,7 @@ def _capture_managed() -> Snapshot:
     if _systemctl("is-enabled", SOURCE_UNIT) != "enabled":
         raise MigrationError("The managed Spoolman service must be enabled for automatic recovery.")
     source = backup.spoolman_db()
+    datastore_mode.guard_store("I09", source)
     pin = _spoolman_pin(source)
     if pin is None or not stat.S_ISREG(pin.st_mode):
         raise MigrationError("The managed Spoolman SQLite file is unavailable.")
@@ -1138,12 +1192,15 @@ def _capture_managed() -> Snapshot:
     if klipper:
         work_admission.refresh(klipper)
         work_admission.check_idle(klipper)
+    # Admission and the API read can wait. Owning the lock does not authorize a migrating or sealed source.
+    datastore_mode.guard_store("I09", source)
     gate = sqlite3.connect(source.as_uri() + "?mode=rw", uri=True, timeout=5)
     _FREEZE.append(gate)
     try:
         # A reserved SQLite lock blocks every writer, including direct LAN/API clients.
         # The existing API and online backup can still read the frozen committed state.
         gate.execute("BEGIN IMMEDIATE")
+        datastore_mode.guard_store("I09", source)
         if not os.path.samestat(pin, source.stat(follow_symlinks=False)):
             raise MigrationError("The Spoolman SQLite file changed before migration.")
         pid = _source_pid()
@@ -1152,12 +1209,13 @@ def _capture_managed() -> Snapshot:
         if _source_pid() != pid:
             raise MigrationError("Spoolman restarted during the inventory capture.")
         _owns_source(pid, pin)
+        datastore_mode.guard_store("I09", source)
+        return Snapshot([_strip(r) for r in data["vendors"]], [_strip(r) for r in data["filaments"]],
+                        [_strip(r) for r in data["spools"]], fields, _plain_settings(settings),
+                        SourceIdentity("managed", SOURCE_URL, version, None, None), None)
     except BaseException:
         release_freeze()
         raise
-    return Snapshot([_strip(r) for r in data["vendors"]], [_strip(r) for r in data["filaments"]],
-                    [_strip(r) for r in data["spools"]], fields, _plain_settings(settings),
-                    SourceIdentity("managed", SOURCE_URL, version, None, None), None)
 
 
 def capture(source: Source, answers: Answers) -> Snapshot:
@@ -1189,6 +1247,8 @@ def _service_ids() -> tuple[int, int]:
 def prepare_native_folder() -> None:
     """Make the service user and its data folder (the user's, mode 0700) before the admission lock is taken in it: a
     lock made while the folder is absent or root's is root's, and the service could not take it (F-06). Idempotent."""
+    datastore_mode.guard_store("I01", native_db())
+    datastore_mode.guard_store("I02", meta_path())
     apply.execute([apply.Action("user", USER)])
     folder = native_db().parent
     if folder.is_symlink():
@@ -1218,10 +1278,15 @@ def build(snapshot: Snapshot, folder: Path, *, own: bool = False) -> Staged:
     """Build and verify the store and the meta file of `snapshot` in the existing folder `folder`; the report says
     what was found. `own` gives both files to the inventory service user (root, staging for a cutover)."""
     rows = {"vendors": snapshot.vendors, "filaments": snapshot.filaments, "spools": snapshot.spools}
+    datastore_mode.guard_store("I14", folder)  # before the store and the meta file are made in the staging folder
     store, meta = folder / "inventory.db", folder / META_NAME
     with closing(sqlite3.connect(store)) as db:
+        db.execute("PRAGMA synchronous=EXTRA")  # an answered write survives a power cut
         import_inventory(db, **rows)
         verify_import(db, **rows)
+        top = spool_reuse.highest_number()     # a deleted number that the Hub still names is not given out again
+        if top:
+            start_above(db, top)
     mod = _meta()
     mod.create(meta)
     with closing(mod.open_meta(meta, write=True)) as mdb:
@@ -1249,11 +1314,14 @@ def stage(snapshot: Snapshot) -> Staged:
     """Build and verify store and meta file in `<native parent's parent>/.native-import-<token>/` on the target's
     filesystem. Links nothing to the target; the folder stays until the cutover renames the files out of it."""
     target = native_db()
+    datastore_mode.guard_store("I01", target)
+    datastore_mode.guard_store("I02", meta_path())
     parent = target.parent
+    folder = parent.parent / (STAGE_PREFIX + secrets.token_hex(8))
+    datastore_mode.guard_store("I14", folder)  # before the folder is made
     if parent.is_symlink():
         raise MigrationError("The native data directory is a symbolic link.")
     parent.mkdir(mode=0o700, exist_ok=True)
-    folder = parent.parent / (STAGE_PREFIX + secrets.token_hex(8))
     folder.mkdir(mode=0o700)
     try:
         if os.stat(folder).st_dev != os.stat(parent).st_dev:
@@ -1310,13 +1378,25 @@ def leases(cfg: dict | None = None):
         yield
 
 
+def _guard_staging_report(folder: Path) -> None:
+    """A recursive removal touches both the staging folder and its independently sealed pending report."""
+    datastore_mode.guard_store("I14", folder)
+    datastore_mode.guard_store("I15", folder / PENDING_REPORT)
+
+
 def cleanup_at_start(cfg: dict) -> list[str]:
     """2.5 rules 1 and 2, called under the job's leases: delete staging folders; set an uncommitted store aside."""
     notes = []
     target = native_db()
+    datastore_mode.guard_store("I01", target)     # an uncommitted store may be set aside below
+    datastore_mode.guard_store("I02", meta_path())
     for folder in sorted(target.parent.parent.glob(STAGE_PREFIX + "*")):
+        if folder.name.endswith(datastore_mode.SEAL_SUFFIX) or folder.is_symlink() or not folder.is_dir():
+            continue
+        _guard_staging_report(folder)
         shutil.rmtree(folder, ignore_errors=True)
-        notes.append(f"Removed the unfinished import folder {folder.name}.")
+        if not folder.exists():
+            notes.append(f"Removed the unfinished import folder {folder.name}.")
     if cfg.get("inventory_backend") != "native" and _store_files(target):
         if (_unit_says("is-enabled", NATIVE_UNIT) != "enabled"
                 and _unit_says("is-active", NATIVE_UNIT) not in ("active", "activating")):
@@ -1378,7 +1458,19 @@ def aside_stores() -> list[AsideStore]:
 
 
 def failed_usage(since: datetime | None = None) -> list[FailedUsage]:
-    """Usage entries recorded as unreachable or erroring and not written, newest first (F48)."""
+    """Usage entries whose write did not happen, newest first (F48). A print reported again counts for none, so it is
+    left out, unless the owner said its grams did not come off and the spool is gone."""
+    return _usage_with(lambda e: e.get("error") in FAILED_CODES and (e.get("why") != "print_repeated"
+                                                                    or e["error"] == "spool_changed"), since)
+
+
+def open_usage(since: datetime | None = None) -> list[FailedUsage]:
+    """Usage entries whose deduction is not confirmed: it waits for the owner's answer or goes out later."""
+    return _usage_with(lambda e: e.get("error") == OPEN_CODE, since)
+
+
+def _usage_with(wanted: Callable[[dict], bool], since: datetime | None) -> list[FailedUsage]:
+    """The usage entries of the last 14 days (or from `since`) that `wanted` picks and that were not undone."""
     from .bridge import usage
 
     days = 14.0 if since is None else max(0.0, (datetime.now(timezone.utc) - since).total_seconds() / 86400)
@@ -1389,7 +1481,7 @@ def failed_usage(since: datetime | None = None) -> list[FailedUsage]:
         except usage.UsageError:
             continue
         for e in rows:
-            if e.get("error") in FAILED_CODES and not e.get("undone"):
+            if wanted(e) and not e.get("undone"):
                 out.append(FailedUsage(str(e.get("job") or ""), printer.name, e.get("grams"), str(e.get("at") or "")))
     return sorted(out, key=lambda f: f.at, reverse=True)
 
@@ -1420,18 +1512,33 @@ def _rename_in(staged: Staged, target: Path, moved: list[Path]) -> None:
     inventory_database.fsync_folder(target.parent)
 
 
-def _revert(raw: dict, units: list[str], *, saved: bool, moved: list[Path], stopped: bool, source_stopped: bool,
+def _revert(raw: dict, candidate: dict, units: list[str], *, saved: bool, moved: list[Path], stopped: bool, source_stopped: bool,
             reenable_source: bool) -> None:
     """Back to the old config, the new store set aside, and (when asked) the old writer running."""
     if saved:
-        config.save(raw)
+        config.put_back(candidate, raw)
     if moved:
         _set_aside(native_db())
     if source_stopped and reenable_source:
         _systemctl("enable", SOURCE_UNIT)
-        _systemctl("start", SOURCE_UNIT)
+        _start("start", SOURCE_UNIT)
     if stopped:
-        _systemctl("start", *units)
+        _start("start", *units)
+    try:
+        inventory_access.revoke(config.paths().etc)     # the unit this run installed is off again (D657)
+    except (OSError, ValueError) as exc:    # everything else is back: not a failed recovery
+        print(f"warning: the inventory service's access to the settings folder was not taken back ({exc}); "
+              "`sudo spoolwarden modules apply` sets it.", flush=True)
+
+
+def _start(*args: str) -> bool:
+    """_systemctl of a start where nothing waits on the result: one that is still starting is said, and False."""
+    try:
+        _systemctl(*args)
+    except StillStarting as exc:
+        print(exc, flush=True)
+        return False
+    return True
 
 
 def _require_no_slot_rename() -> None:
@@ -1448,6 +1555,11 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
     save it reverts (old config, new files aside, the managed Spoolman enabled and started again unless
     `reenable_source` is False) and raises MigrationError; after it, it never reverts."""
     target = native_db()
+    datastore_mode.guard_store("I01", target)
+    datastore_mode.guard_store("I02", meta_path())
+    datastore_mode.guard_store("I14", staged.folder)
+    datastore_mode.guard_store("I15", staged.folder / PENDING_REPORT)
+    datastore_mode.guard_store("I16", report_path())
     managed = staged.report.kind == "managed"
     step("Installing the native service")
     actions = [apply.Action("user", USER), apply.Action("install_unit", NATIVE_UNIT)]
@@ -1481,11 +1593,11 @@ def cutover(staged: Staged, raw: dict, candidate: dict, *, units: list[str], pol
         bio.write_file(staged.folder / PENDING_REPORT, staged.report.to_xml(), 0o600, owner_root=True)
         _rename_in(staged, target, moved)
         saved = True  # config.save can change JSON before failing to write XML.
-        config.save(candidate)
+        config.save_changes(raw, candidate)     # the settings may have changed while the units stopped
     except Exception as exc:
         release_freeze()
         try:
-            _revert(raw, units, saved=saved, moved=moved, stopped=stopped,
+            _revert(raw, candidate, units, saved=saved, moved=moved, stopped=stopped,
                     source_stopped=source_stopped, reenable_source=reenable_source)
         except (OSError, ValueError, subprocess.SubprocessError, MigrationError) as bad:
             raise MigrationError("Automatic recovery did not finish. Keep inventory clients paused and "
@@ -1511,9 +1623,13 @@ def write_missing_report() -> bool:
         return False
     wrote = False
     for folder in sorted(native_db().parent.parent.glob(STAGE_PREFIX + "*")):
-        pending = folder / PENDING_REPORT
-        if folder.is_symlink() or not pending.exists():
+        if folder.name.endswith(datastore_mode.SEAL_SUFFIX) or folder.is_symlink() or not folder.is_dir():
             continue
+        _guard_staging_report(folder)
+        pending = folder / PENDING_REPORT
+        if not pending.exists():
+            continue
+        datastore_mode.guard_store("I16", report_path())
         try:
             if not report_path().exists() or pending.stat().st_mtime > report_path().stat().st_mtime:  # a newer run's report wins
                 with os.fdopen(_open_root_file(pending, "pending import report"), "rb") as fh:
@@ -1522,6 +1638,7 @@ def write_missing_report() -> bool:
                 wrote = True
         except (OSError, ValueError, MigrationError):
             continue  # the folder stays; the next apply or finish tries again
+        _guard_staging_report(folder)
         shutil.rmtree(folder, ignore_errors=True)
     return wrote
 
@@ -1529,16 +1646,21 @@ def write_missing_report() -> bool:
 def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *, reenable_source: bool = False) -> None:
     """2.5 step 5: enable and start native, check it, bring the listener up, start the Hub units. A failure before
     native answers is reverted (config back, store aside); after that it never is, and names the repair."""
-    answered = False
+    candidate = config.load_raw()       # as the cutover committed them: a revert takes back only what differs from `raw`
+    answered = starting = False
     try:
         step("Checking the native service")
-        _systemctl("enable", "--now", NATIVE_UNIT)
+        starting = not _start("enable", "--now", NATIVE_UNIT)
         _wait_native()
         answered = True
     except Exception as exc:
+        if starting:        # not a failed health check: it has not had its turn yet, so nothing is reverted
+            _start("start", *units)
+            print("Native inventory is selected. When it runs, finish with: sudo spoolwarden modules apply", flush=True)
+            return
         try:
             _systemctl("disable", "--now", NATIVE_UNIT)
-            _revert(raw, units, saved=True, moved=_store_files(native_db()), stopped=True, source_stopped=True,
+            _revert(raw, candidate, units, saved=True, moved=_store_files(native_db()), stopped=True, source_stopped=True,
                     reenable_source=reenable_source)
         except (OSError, ValueError, subprocess.SubprocessError, MigrationError) as bad:
             raise MigrationError("Automatic recovery did not finish. Keep inventory clients paused and "
@@ -1547,16 +1669,21 @@ def finish(raw: dict, units: list[str], policy: takeover.Policy | None, step, *,
         raise MigrationError("The native inventory did not pass its health check; the change was reverted.") from exc
     try:
         if policy is not None:
-            _systemctl("start", takeover.UNIT)
+            takeover.require_port_owner()
+            _systemctl("restart", takeover.UNIT)       # restart, not start: a unit that runs from before an update has no secret of this start
             _wait_takeover()
+            takeover.require_port_owner(serving=True)      # the answer alone does not say who gave it
             _systemctl("enable", takeover.UNIT)
             apply.execute([policy.policy_action(armed=True)])
-    except Exception:
+    except StillStarting as exc:
+        print(f"{exc}. When it runs, finish with: sudo spoolwarden modules apply", flush=True)
+    except Exception as exc:
+        why = str(exc) if isinstance(exc, takeover.TakeoverError) else takeover.port_taken() if policy is not None else ""
         raise MigrationError("Native inventory was selected, but activation did not finish. "
-                             "Finish with: sudo spoolwarden modules apply") from None
+                             f"{why + ' ' if why else ''}Finish with: sudo spoolwarden modules apply") from None
     finally:
         if answered:
-            _systemctl("start", *units)
+            _start("start", *units)
 
 
 # ---------------------------------------------------------------- the report and the pending request
@@ -1578,6 +1705,7 @@ def inventory_file_path() -> Path:
 
 
 def _write_report(report: ImportReport) -> None:
+    datastore_mode.guard_store("I16", report_path())
     bio.write_file(report_path(), report.to_xml(), 0o644, owner_root=True)
 
 
@@ -1622,8 +1750,8 @@ def _open_root_file(path: Path, what: str) -> int:
     return fd
 
 
-def read_request() -> dict:
-    """The pending request, deleted as it is read; refused unless root wrote it (`_open_root_file`)."""
+def read_request(*, keep: bool = False) -> dict:
+    """The pending request, deleted as it is read (unless `keep`); refused unless root wrote it (`_open_root_file`)."""
     try:
         fd = _open_root_file(request_path(), "request")
         with os.fdopen(fd, "rb") as fh:
@@ -1631,7 +1759,8 @@ def read_request() -> dict:
     except FileNotFoundError:
         raise MigrationError("There is no request waiting.") from None
     finally:
-        bio.unlink(request_path())
+        if not keep:
+            bio.unlink(request_path())
     try:
         root = bio.parse_xml(data)
     except Exception:  # noqa: BLE001
@@ -1651,17 +1780,38 @@ def follow_queue_path() -> Path:
     return config.paths().backups / "klipper-follow-queue"
 
 
+_FOLLOW_FULL = "The Klipper compatibility listener has many changes waiting. Try again in a minute."  # a full queue
+
+
+def _follow_records():
+    return moved_store.forms().Records("ops.follow_queue", ("id",))
+
+
 def queue_follow(pid: str, change: str) -> None:
     """Add one change (`add` or `remove`, and the printer's id: never an address) to the queue the follow job drains
-    (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry."""
+    (root 0600, written by the helper). Running it twice for one change does no harm: the job reads the registry. A removal
+    while one already waits adds nothing (the job reads no id of a removal), so removals cannot fill the queue."""
+    if moved_store.in_database("I18"):
+        with moved_store.transaction("I18", "helper") as tx:
+            rows = _follow_records().rows(tx)
+            if change == "remove" and any(row["change"] == change and row["batch_id"] is None for row in rows):
+                return
+            if len(rows) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
+                raise MigrationError(_FOLLOW_FULL)
+            _follow_records().add(tx, {"change": change, "printer_id": pid})
+        return
+    datastore_mode.guard_store("I18", follow_queue_path())
+    datastore_mode.guard_store("I19", follow_work_path())
     try:
         fd = _open_root_file(follow_queue_path(), "queue")
         with os.fdopen(fd, "rb") as fh:
             old = fh.read(FOLLOW_QUEUE_MAX)
     except FileNotFoundError:
         old = b""
+    if change == "remove" and any(line.startswith(b"remove ") for line in old.split(bytes([10]))):
+        return
     if old.count(bytes([10])) >= FOLLOW_QUEUE_LINES or len(pid) > 128:
-        raise MigrationError("The Klipper compatibility listener has many changes waiting. Try again in a minute.")
+        raise MigrationError(_FOLLOW_FULL)
     bio.write_file(follow_queue_path(), old + (change + " " + pid + chr(10)).encode("utf-8"), 0o600, owner_root=True)
 
 
@@ -1670,11 +1820,23 @@ def follow_work_path() -> Path:
     return follow_queue_path().with_suffix(".work")
 
 
+def follow_waiting() -> bool:
+    """Whether a follow change waits or a batch was left: the queue table once moved, else the two files."""
+    if moved_store.in_database("I18"):
+        with moved_store.reading() as tx:
+            return bool(_follow_records().rows(tx))
+    return follow_queue_path().exists() or follow_work_path().exists()
+
+
 def take_follow_queue() -> list[tuple[str, bool]]:
     """The queued changes as (printer id, added): the batch a failed or killed job left (`follow_work_path`), else the queue
     file, renamed first so a change queued while this one is applied stays for the next drain. The batch file stays until
     `drop_follow_batch` is called after the change was applied. A file that is not root's is dropped unread."""
+    if moved_store.in_database("I18"):
+        return _take_database_follows()
     path, work = follow_queue_path(), follow_work_path()
+    datastore_mode.guard_store("I18", path)  # at each take (the job takes again while the queue fills)
+    datastore_mode.guard_store("I19", work)
     if not work.exists():
         try:
             os.replace(path, work)
@@ -1698,8 +1860,27 @@ def take_follow_queue() -> list[tuple[str, bool]]:
     return out
 
 
+def _take_database_follows() -> list[tuple[str, bool]]:
+    """The batch a failed job left, else every waiting change, marked as one batch."""
+    with moved_store.transaction("I18", "helper") as tx:
+        rows = _follow_records().rows(tx)
+        batch = [row for row in rows if row["batch_id"] is not None]
+        if not batch and rows:
+            number = rows[-1]["id"]
+            for row in rows:
+                _follow_records().change(tx, {"id": row["id"]}, {"batch_id": number})
+            batch = rows
+    return [(row["printer_id"], row["change"] == "add") for row in batch]
+
+
 def drop_follow_batch() -> None:
     """The batch `take_follow_queue` returned was applied: remove it. A job that fails or is killed first leaves it for the next run."""
+    if moved_store.in_database("I19"):
+        with moved_store.transaction("I18", "helper") as tx:
+            from .enterprise.store.repos import ops
+            ops.drop_follow_batch(tx)
+        return
+    datastore_mode.guard_store("I19", follow_work_path())
     bio.unlink(follow_work_path())
 
 
@@ -1720,6 +1901,15 @@ def _run_follow_queue() -> int:
 
 def _flag(req: dict, key: str) -> bool:
     return req.get(key) == "true"
+
+
+def pending_writes_printers() -> bool:
+    """Whether the waiting request sets printers' own settings, which restarts them; the request is left waiting."""
+    try:
+        req = read_request(keep=True)
+    except (MigrationError, OSError):
+        return False        # the run itself says what is wrong with it
+    return req.get("job") == "klipper_compat" and req.get("action") != "disable" and _flag(req, "write_printer_config")
 
 
 # ---------------------------------------------------------------- the pending jobs
@@ -1776,6 +1966,7 @@ def refresh_printers_pending() -> None:
 
 def _store_state(target: Path) -> str:
     """none (no store), empty (a v1 store without records) or records."""
+    datastore_mode.guard_store("I01", target)
     if not os.path.lexists(target):
         return "none"
     try:
@@ -1837,7 +2028,7 @@ def import_into_empty(staged: Staged, *, units: list[str], step) -> str | None:
         if stopped:
             for names in ((NATIVE_UNIT,), tuple(units)):   # the Hub units start even when the native one does not
                 try:
-                    _systemctl("start", *names)
+                    _start("start", *names)
                 except Exception as exc:  # noqa: BLE001 - the first one is kept and said
                     first = first or exc
     shutil.rmtree(staged.folder, ignore_errors=True)
@@ -1894,6 +2085,7 @@ def run_cli_import(*, url: str | None = None, path: str | None = None, trust_cer
                 return refuse(f"{path}: no such file")
             lone_wal = _wal_alone(src)   # decided here, from the given file: the pin is flattened and says nothing of it
             dest = inventory_file_path()
+            datastore_mode.guard_store("I12", dest)  # before the part file and the pin
             part = dest.with_name(dest.name + ".part")
             bio.unlink(part)
             try:
@@ -1903,6 +2095,8 @@ def run_cli_import(*, url: str | None = None, path: str | None = None, trust_cer
                 raise
             os.replace(part, dest)
             write_request("inventory_import_file", wal_alone=lone_wal)
+    except datastore_mode.DatastoreRefused as exc:
+        return refuse(refusal_text(exc))
     except (MigrationError, OSError, ValueError) as exc:
         return refuse(str(exc))
     return run_pending()
@@ -1934,11 +2128,14 @@ def check_archive(path: Path, out=print) -> int:
         if m.spoolman is None:
             return _refuse_line("this is not a backup of a Hub that used Spoolman", out)
         folder = _scratch_root() / (".import-check-" + secrets.token_hex(6))
+        datastore_mode.guard_store("I14", folder)  # Admit the import stage before creating or reading scratch copies.
         folder.mkdir(mode=0o700)
         try:
             _zip, report = convert_archive(path, folder)
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+    except datastore_mode.DatastoreRefused as exc:
+        return _refuse_line(refusal_text(exc), out)
     except (BackupError, OSError, ValueError) as exc:
         return _refuse_line(str(exc), out)
     for line in report_lines(report):
@@ -1952,6 +2149,10 @@ def _refuse_line(text: str, out) -> int:
 
 
 def _run_import(req: dict) -> int:
+    datastore_mode.guard_store("I01", native_db())
+    datastore_mode.guard_store("I02", meta_path())
+    datastore_mode.guard_store("I12", inventory_file_path())
+    datastore_mode.guard_store("I16", report_path())     # do not install inventory with a sealed report
     cfg = config.load()
     if demo.is_on():
         raise MigrationError("Leave demo mode before importing inventory.")
@@ -1983,6 +2184,7 @@ def _run_import(req: dict) -> int:
         snapshot = capture(source, answers)
         step("Importing and verifying")
         staged = stage(snapshot)
+        datastore_mode.guard_store("I16", report_path())     # capture and staging may have taken some time
         not_started = import_into_empty(staged, units=_hub_units(cfg), step=step)
     step("Writing the import report")
     report = dataclasses.replace(staged.report, finished=_now_iso(),
@@ -2018,6 +2220,10 @@ def _run_klipper(req: dict) -> int:
         print(f"The Klipper compatibility listener is on for {len(result.policy.clients)} printers.", flush=True)
         for line in result.instructions:
             print(f"On {line.name}, set: {line.line}", flush=True)
+        for said in result.tell:
+            print(said, flush=True)
+        if result.instructions:
+            print(takeover.RESTART_NOTE, flush=True)
     report = read_report()
     if report is not None:
         _write_report(dataclasses.replace(report, printers_pending=_printers_pending(config.load())))
@@ -2027,17 +2233,22 @@ def _run_klipper(req: dict) -> int:
 def run_pending() -> int:
     """Run the pending import or Klipper request the helper wrote; print the steps; the exit status."""
     try:
-        if not request_path().exists() and (follow_queue_path().exists() or follow_work_path().exists()):
+        # once moved, the second start cannot look into the queue first: with no request it drains, also when empty
+        if not request_path().exists() and (moved_store.in_database("I18") or follow_waiting()):
             return _run_follow_queue()
         req = read_request()
         if req.get("job") in ("inventory_import_url", "inventory_import_file"):
             return _run_import(req)
         if req.get("job") == "klipper_compat":
             code = _run_klipper(req)
-            if code == 0 and (follow_queue_path().exists() or follow_work_path().exists()):
+            if code == 0 and follow_waiting():
                 code = _run_follow_queue()      # a change queued while this job ran: this job is the one that is running, so it drains it
             return code
         raise MigrationError("The request is not one this command runs.")
+    except datastore_mode.DatastoreRefused as exc:     # the job's log names the reason and the action
+        release_freeze()
+        print(f"error: {refusal_text(exc)}", flush=True)
+        return 1
     except (MigrationError, backup.BackupError, apply.ApplyError, OSError, ValueError, sqlite3.Error,
             subprocess.SubprocessError, http.client.HTTPException, work_admission.WorkBusy) as exc:
         release_freeze()
@@ -2163,9 +2374,10 @@ def finish_archive_import(report: ImportReport, run, out) -> None:
         for s in skipped:
             notes.append(f"Printer {s.name} is not on the compatibility listener ({s.reason}).")
         if policy is not None:
-            raw = config.load_raw()
-            raw["native_moonraker"] = policy.config()
-            config.save(raw)
+            with config.editing():
+                raw = config.load_raw()
+                raw["native_moonraker"] = policy.config()
+                config.save(raw)
             if run([WRAPPER, "modules", "apply", "--no-pair"]) != 0:
                 notes.append("The compatibility listener did not start. Switch it on from the Klipper page.")
         else:
@@ -2178,6 +2390,10 @@ def finish_archive_import(report: ImportReport, run, out) -> None:
     try:
         _write_report(dataclasses.replace(
             report, finished=_now_iso(), printers_pending=pending, notes=report.notes + tuple(notes)))
+    except datastore_mode.DatastoreRefused as e:
+        warning = f"The import report could not be written. {refusal_text(e)}"
+        _log.warning("restore: %s", warning)
+        out(f"warning: {warning}")
     except OSError as e:
         _log.warning("restore: the import report could not be written (%s)", type(e).__name__)
     for text in notes:

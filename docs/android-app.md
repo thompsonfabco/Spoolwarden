@@ -56,11 +56,11 @@ app shows **The Hub's certificate has changed**, it lists the new fingerprint, w
 device may be answering at that address, and trusting it gives that device this phone's access. If the Hub no
 longer knows this phone, for example after a reinstall with `--purge`, the app asks you to pair again.
 
-**Check the fingerprint when pairing by address**, in **Settings**, is on by default. With it off, picking a Hub from
+**Check the fingerprint when pairing by address**, in **Settings**, **Security**, is on by default. With it off, picking a Hub from
 the list or typing its address goes straight to the 6-digit code and the app trusts the certificate the Hub presents. A scanned
 QR code is checked either way, and a certificate that changes after pairing still asks you first.
 
-**Settings**, **App updates** has two switches, both on by default: **Look for app updates by itself** and **Use GitHub
+**Settings**, **Security** also has two update switches, both on by default: **Look for app updates by itself** and **Use GitHub
 when the Hub can't answer**. What off means for each: [Security settings](security-settings.md#in-the-app-android).
 
 **Licences and third-party software**, at the bottom of **Settings**, shows the app's licence (GPL-3.0-or-later) and the
@@ -70,7 +70,8 @@ third-party software list, and the full GPL text. It works offline.
 
 ## 2. Set up a printer
 
-You need a Bambu Lab printer on the same network as the Hub, switched on.
+You need a Bambu Lab or Klipper printer on the same network as the Hub, switched on. The steps below are for a Bambu
+Lab printer; for a Klipper printer follow [Klipper printers](klipper.md).
 
 1. Open **Printers**. The Hub finds printers by itself; each shows its name, model and state. If the list is
    empty, check the printer is on and tap **Refresh**.
@@ -117,7 +118,7 @@ printer's screen under **Filament used (last 7 days)**.
 Once a printer has been mapped, the Hub maps it again by itself when its AMS layout changes (you add or remove a
 unit) and stays unchanged for 30 seconds, or after two prints in a row that disagreed with the map. It waits until
 the printer is idle and tries up to 3 times, 10 minutes apart. The slot colours change briefly while it runs, without
-you tapping anything. To switch this off, set `"auto_remap": false` in `/etc/filament-kit/config.json`.
+you tapping anything. To switch this off, run `sudo spoolwarden config set auto_remap off` on the Hub.
 
 1. Open the printer, make sure it's idle, and tap **Map slots**.
 2. Read the box and tap **Map slots** again. The app briefly changes each slot's colour on the printer, one at a

@@ -44,13 +44,17 @@ that have none. Sort takes several fields (`filament.name:asc,id:desc`), empty v
 Live events: connect to the spool, filament or vendor event stream and you are told when a record is added, changed or
 deleted through this port. Changes made elsewhere (the Hub's own pages, the phone app, the command line) are not
 announced on these streams; a tool that must see them reads the list again.
+A tool that is removed from the list is disconnected, at the latest before the next event.
 
 ## What is not offered
 
 The Spoolman web page, backups and exports, the external filament database, labels and print presets, other settings
-than the currency, deleting an extra field or changing its type, and renaming a location. A request for any of these is
-answered like a path that does not exist (404). There is no access from outside your home network, and no write from an
-unlisted or read-only tool.
+than the currency, deleting an extra field, and renaming a location. Requests for these operations return HTTP 404.
+
+Trying to change the type of an existing extra field with `POST /field/{entity}/{key}` returns HTTP 400.
+The field keeps its original type.
+
+There is no access from outside your home network, and no write from an unlisted or read-only tool.
 
 ## Differences you may notice
 

@@ -11,11 +11,20 @@ from starlette.responses import JSONResponse
 from .. import event_sink, http_body, pairing
 from ..core.constants import BodyLimit
 from .context import get_ctx
+
+
+def _auth_on(request: Request) -> bool:
+    """Enterprise sign-in applies to this request: the startup module set, or the database mode per request.
+    In ENTERPRISE_PG, MIGRATING and RECOVERY_REQUIRED these routes answer as on, never "module off"."""
+    from .. import enterprise
+    return enterprise.auth_enabled(on="enterprise" in get_ctx(request).on)
 from .middleware import (
     _LEGACY_MFA_CODES,
     BadRequest,
     _admins_local_only_message,
-    _db_unavailable_message,
+    _client_address,
+    _db_busy_response,
+    _db_unavailable_response,
     _device_kind,
     _err,
     _gate_full,
@@ -62,10 +71,9 @@ CLIENT_LABEL_MAX = 32   # the helper's limit for a session's client_type; a long
 def _client_ctx(request: Request, *, client_type: str = "api", surface: str = "api"):
     from .. import enterprise
     from ..enterprise.auth.types import ClientContext
-    from ..setup_page import SetupPage
 
     hop = _web_unit_hop_address(request, client_type=client_type)
-    client_ip = hop if hop is not None else SetupPage._effective_client_ip(request)
+    client_ip = hop if hop is not None else _client_address(request)
     device_marker = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
     net = enterprise.users.client_network(client_ip) if client_ip else ""
     return ClientContext(
@@ -127,8 +135,11 @@ def _format_refused_outcome(outcome, *, exchange_shape: bool, legacy_mfa: bool) 
         code = _LEGACY_MFA_CODES.get(code, code)
         if code == "factor_not_applicable":
             status, code = 401, "mfa_not_enabled"
+    if status == 503 and getattr(outcome, "datastore_refusal", None):
+        return JSONResponse({"error": code, **outcome.datastore_refusal}, 503, headers={"Cache-Control": "no-store"})
     if status == 503 or code == "ent_db_unavailable":
-        return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
+        busy = getattr(outcome, "busy_reason", "")
+        return _db_busy_response(busy) if busy else _db_unavailable_response(outcome)
     if code == "admins_local_only":
         return _err(403, "admins_local_only", _admins_local_only_message(), code="admins_local_only")
     if code == "admin_ip_denied" and status == 403:
@@ -166,6 +177,7 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
         if prin is not None and prin.permissions
         else (enterprise.rbac.effective_permissions(role_id) if role_id else {})
     )
+    advertised = enterprise.rbac.advertised_permissions(k for k, lvl in perms.items() if lvl > 0)
     restrictions = tuple(outcome.restrictions or (prin.restrictions if prin is not None else ()) or sess.get("restrictions") or ())
     must_change = ("change_password" in restrictions) or bool(sess.get("must_change_password"))
     mfa_enroll = ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required"))
@@ -174,7 +186,7 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
             "token": outcome.session_token,
             "user": {"id": user_id, "username": username},
             "role": role_id,
-            "permissions": [k for k, lvl in perms.items() if lvl > 0],
+            "permissions": advertised,
             "must_change_password": must_change,
         }
         if mfa_enroll:
@@ -188,7 +200,7 @@ def _format_session_outcome(outcome, *, client_type: str, exchange_shape: bool) 
         "token": outcome.session_token,
         "user": {"id": user_id, "username": username},
         "role": role_id,
-        "permissions": [k for k, lvl in perms.items() if lvl > 0],
+        "permissions": advertised,
         "client": client_type or str(sess.get("client_type") or "api"),
     }
     if mfa_enroll:
@@ -237,8 +249,21 @@ def _format_api_outcome(outcome, *, client_type: str = "api", exchange_shape: bo
     return _format_session_outcome(outcome, client_type=client_type, exchange_shape=exchange_shape)
 
 
+def _auth_store_response(exc: Exception) -> JSONResponse | None:
+    from .. import datastore_mode
+    from ..enterprise.auth.helper_client import HelperRefused
+
+    refused = datastore_mode.refusal_from(exc)
+    fields = datastore_mode.refusal_fields(refused) if refused is not None else None
+    if isinstance(exc, HelperRefused):
+        fields = exc.datastore_fields()
+    if fields is not None:
+        return JSONResponse({"error": fields["code"], **fields}, 503, headers={"Cache-Control": "no-store"})
+    return _store_error_response(exc)
+
+
 def _map_factor_exception(exc: Exception) -> JSONResponse:
-    mapped = _store_error_response(exc)
+    mapped = _auth_store_response(exc)
     if mapped is not None:
         return mapped
     if isinstance(exc, KeyError):
@@ -264,7 +289,7 @@ async def _store_down() -> JSONResponse | None:
 
 
 async def auth_login(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -305,7 +330,7 @@ async def auth_login(request: Request):
 async def auth_mfa_verify(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -339,7 +364,7 @@ async def auth_mfa_verify(request: Request):
 
 
 async def auth_mfa_enroll(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     user = getattr(request.state, "user", None)
@@ -391,7 +416,7 @@ async def auth_mfa_enroll(request: Request):
 
 
 async def auth_mfa_confirm(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     user = getattr(request.state, "user", None)
@@ -432,7 +457,7 @@ async def auth_mfa_confirm(request: Request):
 
 
 async def auth_change_password(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     user = getattr(request.state, "user", None)
@@ -449,9 +474,8 @@ async def auth_change_password(request: Request):
 
     def _run():
         from ..enterprise.auth import helper_client
-        from ..setup_page import SetupPage
 
-        client_ip = SetupPage._effective_client_ip(request)
+        client_ip = _client_address(request)
         raw_tok = getattr(request.state, "token", "") or ""
         return helper_client.call(
             "enterprise_change_password",
@@ -473,7 +497,7 @@ async def auth_change_password(request: Request):
 
 
 async def auth_exchange(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -502,7 +526,7 @@ async def auth_exchange(request: Request):
 async def auth_factors_available(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -541,7 +565,7 @@ async def auth_factors_available(request: Request):
 async def auth_factor_begin(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -594,7 +618,7 @@ def _is_redirect_federated(provider_id: str) -> bool:
 async def auth_factor_verify(request: Request):
     if (refused := await _refuse_web_token(request)) is not None:
         return refused
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     if (down := await _store_down()) is not None:
         return down
@@ -641,7 +665,7 @@ async def auth_factor_verify(request: Request):
 
 
 async def auth_factors_list(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -666,7 +690,7 @@ async def auth_factors_list(request: Request):
 
 
 async def auth_factor_enrol_begin(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -703,7 +727,7 @@ async def auth_factor_enrol_begin(request: Request):
 
 
 async def auth_factor_enrol_confirm(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -740,7 +764,7 @@ async def auth_factor_enrol_confirm(request: Request):
 
 
 async def auth_factor_revoke(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -772,7 +796,7 @@ async def auth_factor_revoke(request: Request):
 
 
 async def auth_step_up_begin(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -808,7 +832,7 @@ async def auth_step_up_begin(request: Request):
 
 
 async def auth_step_up_verify(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "type", None) != "user":
@@ -838,7 +862,7 @@ async def auth_step_up_verify(request: Request):
 
 
 async def auth_logout(request: Request):
-    if "enterprise" not in get_ctx(request).on:
+    if not _auth_on(request):
         return _module_off("enterprise")
     user = getattr(request.state, "user", None)
     if user and user.get("session_id"):
@@ -871,7 +895,7 @@ async def auth_approver(request: Request):
     if recheck and not (isinstance(approval, str) and approval and len(approval) <= 128):
         return JSONResponse({"approver": False})
     if (
-        "enterprise" not in get_ctx(request).on
+        not _auth_on(request)
         or not isinstance(uid, str)
         or not uid
         or len(uid) > 64
@@ -901,7 +925,7 @@ async def auth_approver(request: Request):
     try:
         answer = await run_in_threadpool(_check)
     except Exception as exc:  # noqa: BLE001
-        mapped = _store_error_response(exc)
+        mapped = _auth_store_response(exc)
         if mapped is not None:
             return mapped
         answer = {"approver": False}
@@ -909,6 +933,8 @@ async def auth_approver(request: Request):
 
 
 async def auth_me(request: Request):
+    from ..enterprise import rbac
+
     user = getattr(request.state, "user", None)
     if user is not None:
         return JSONResponse({
@@ -917,7 +943,7 @@ async def auth_me(request: Request):
                 "username": user.get("username") or user.get("name") or user.get("id") or "",
             },
             "role": user.get("role"),
-            "permissions": list(user.get("permissions") or ()),
+            "permissions": await run_in_threadpool(rbac.advertised_permissions, user.get("permissions") or ()),
         })
     dev_id = getattr(request.state, "device", None)
     role = await run_in_threadpool(pairing.role_of, dev_id) if dev_id else None

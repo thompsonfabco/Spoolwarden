@@ -75,7 +75,7 @@ class FakeClient:
         self.calls.append(("rebuild", live_hash, orca_live_hash))
         raise AssertionError("forbidden rebuild() in secondary mode")
 
-    def installed(self, stamp, trees=None, written=None):
+    def installed(self, stamp, trees=None, written=None, install_id=None):
         self.calls.append(("installed", stamp))
         raise AssertionError("forbidden installed() in secondary mode")
 

@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.net.ActivityEvent
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.UndoAnswer
@@ -84,12 +85,12 @@ class SpoolUndoToastTest {
         val (vm, _) = moved()
         events = listOf(event(31, UndoKinds.MOVED))
         vm.move("Shelf B")
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().size >= 1 }
+        rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().size >= 1 }
         // the toast says what happened, with Undo
         assertTrue(rule.onAllNodesWithText("Moved to Shelf B.").fetchSemanticsNodes().isNotEmpty())
         rule.onAllNodesWithText("Undo").fetchSemanticsNodes().let { assertEquals("the toast's Undo and the list's", 2, it.size) }
         rule.onAllNodesWithText("Undo")[0].performClick()
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Put back.").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText("Put back.").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(listOf(31L), undone)
     }
 
@@ -98,9 +99,9 @@ class SpoolUndoToastTest {
         events = listOf(event(31, UndoKinds.MOVED))
         refusal = ApiError(409, "changed_since", "This changed again since, so it cannot be undone.")
         vm.move("Shelf B")
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodesWithText("Undo")[0].performClick()
-        rule.waitUntil(5_000) {
+        rule.waitUntil(WAIT_MS) {
             rule.onAllNodesWithText("This changed again since, so it cannot be undone.").fetchSemanticsNodes().isNotEmpty()
         }
     }
@@ -109,9 +110,9 @@ class SpoolUndoToastTest {
         val (vm, _) = moved()
         events = emptyList()
         vm.move("Shelf B")
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Undo").performClick()
-        rule.waitUntil(5_000) { fake.calls.any { it.contains("location=Workshop X1 A1") } }
+        rule.waitUntil(WAIT_MS) { fake.calls.any { it.contains("location=Workshop X1 A1") } }
         assertTrue("no Hub undo was asked", undone.isEmpty())
     }
 
@@ -120,7 +121,7 @@ class SpoolUndoToastTest {
         fake.spools = listOf(spoolJson(214))
         val vm = SpoolViewModel(214, backend, spoolJson(214).toSpoolSummary(), null)
         show(vm, SwToastState())
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Recent activity").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText("Recent activity").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(2, rule.onAllNodesWithText("Moved to Shelf B.").fetchSemanticsNodes().size)
         assertEquals("one Undo: the row the Hub allows", 1, rule.onAllNodesWithText("Undo").fetchSemanticsNodes().size)
         assertTrue(rule.onAllNodesWithText("Pixel", substring = true).fetchSemanticsNodes().size >= 2)

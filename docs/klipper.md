@@ -23,8 +23,8 @@ Moonraker's port is 7125; if yours differs, add `--port <number>`.
 
 The command reports the printer model (from the printer data file), its filament system (one extruder, a
 toolchanger, an AFC unit such as a Box Turtle, a Happy Hare MMU), and its slots. Use the printer's host name when it
-has one; an address works too. A name that doesn't resolve yet is still saved, with a note, and so is an address outside
-your home network (the note says how to allow it).
+has one; an address works too. A name that doesn't resolve is refused. An address outside your home network is saved,
+with a note that says how to allow it.
 
 - **Discover printers:** `sudo spoolwarden printer scan` looks for Moonraker on the Hub's own network (at
   most 256 addresses, only when you run it); `--subnet <network>` scans another range, up to 256 addresses. A scan asked for through the Hub's API keeps to the private networks the Hub may reach (10.x, 172.16-31.x, 192.168.x), one at a time with 30 seconds between them. Printers that announce themselves (Moonraker's `[zeroconf]`) appear by
@@ -83,8 +83,24 @@ Software rollback is not an undo of the inventory migration.
 
 Moonraker deducts the filament it uses from the active spool in the inventory while it prints (its own `[spoolman]`
 support). The Hub only records each finished job in the printer's usage log; those entries cannot be undone from the
-Hub (correct the spool in the inventory instead). The printer status warns when Moonraker reports usage to another
+Hub (correct the spool in the inventory instead). One exception: a spool whose number an earlier spool had is not
+charged (the port answers 404) until it is placed on that printer in the Hub. The printer status warns when Moonraker reports usage to another
 spool server, or to none.
+
+The Hub lists a job only when it sees it end. A job that ends while the Hub is stopped or cannot reach the printer can be
+missing from the usage log and its totals. The weight of the spool is still right, unless Moonraker restarts while the Hub is
+stopped.
+
+After Moonraker has restarted, also after an update, restart Klipper (`RESTART` in the console) when no print is running and before you choose another spool. Otherwise that spool is charged for all filament fed since Klipper started.
+This concerns Moonraker v0.10.0 and v0.11.0. Where the printer add-on or `klipper-compat` restarts Moonraker on an idle
+printer, it restarts Klipper first, so the printer has to home again.
+
+Usage that Moonraker could not yet hand over, because the Hub was away, is held in Moonraker's memory only. If Moonraker
+restarts before the Hub is back, that usage is lost: correct the spool's weight by hand.
+
+Fluidd may say "Live updates from Spoolman aren't working. Spoolman is blocking Fluidd's browser origin...". This is
+known and harmless: the Hub takes no live-update connection from a browser page, and picking a spool in Fluidd works (a spool whose number
+was used before must first be placed on that printer in the Hub).
 
 On a multi-tool printer Moonraker charges only one spool at a time, so the active spool must follow the tool: the Klipper add-on's `_FK_TOOL_CHANGED T=<n>` does that (an alias of `_SW_TOOL_CHANGED`); add it to the end of your tool-change macro. Your own macros use this earlier name, which every version of the add-on defines, so going back to an earlier add-on keeps working. A tag read by the Tag Reader the add-on installs goes in the active tool. AFC and Happy Hare do
 this themselves.
@@ -97,9 +113,11 @@ Orca's filament slots: for a multi-tool printer it reads Moonraker's `lane_data`
 toolchangers (`sudo spoolwarden printer lane-data <printer> auto|on|off`; never on AFC printers, AFC writes it
 itself). OrcaSlicer's own "Sync filaments" reads `lane_data` too.
 
-To install the plugin, copy `spool_sync.py` into `%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows) and enable it in
-Orca's Plugins dialog. It needs an Orca build with the preset plugin API (nightly after 2026-10-23). To use it with more
-printers, list their addresses, one per line, in `hosts.txt` in the plugin's storage folder. See the [Spool Sync guide](../integrations/orca-spool-sync/README.md).
+To install the plugin (OrcaSlicer 2.5.4 or newer), copy `spool_sync.py` into
+`%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows), choose the host type **Moonraker (Klipper)** for the printer,
+and tick **Activate** for Spool Sync under the menu **Plugins**. Restart Orca after you change the printer's host. For
+another printer, restart Orca with that printer chosen, and allow it once. See the
+[Spool Sync guide](../integrations/orca-spool-sync/README.md).
 
 ## The Klipper add-on (optional, runs on the printer)
 
@@ -133,7 +151,8 @@ keep that release, or when it's a build that was never released. Run it again wh
 It asks about each part and before every change, except that a Tag Reader it installs brings the spool part's macros, which
 the reader's gcode calls. It never overwrites a file it did not write, and makes a backup before
 its only edits to your own files: one `[include filament-kit/*.cfg]` line in `printer.cfg` and the `moonraker.conf`
-sections. It restarts Klipper or Moonraker only when the printer is idle and you say yes. `status` shows what is installed;
+sections. It restarts Klipper or Moonraker only when the printer is idle and you say yes; with Moonraker it restarts Klipper
+too (see [Filament usage](#filament-usage)). `status` shows what is installed;
 `uninstall` removes what the pack installed. The changes it made to `moonraker.conf` stay in place, and it tells you
 which ones. Install and uninstall can be run again at any time: a service you choose to keep at uninstall keeps
 its files and stays in the pack's list, a reinstall keeps lasttag's allow list unless you give `--allow`, and an
@@ -145,7 +164,7 @@ is checked against the pack's version but never changed. If Klipper is not in `~
 After unpacking a verified release that includes the managed printer-pack assets,
 run `sh fk-printer-pack.sh install --managed-updates` as the printer user, or accept
 the installer prompt. This registers `spoolwarden-printer-pack` in Moonraker's native
-Update Manager. Restart Moonraker once to see it in Mainsail or Fluidd. Updates refresh
+Update Manager. Restart Moonraker once to see it in Mainsail or Fluidd, then see [Filament usage](#filament-usage). Updates refresh
 the pack's macros and helpers without replacing printer configuration, changing
 `[spoolman]`, or managing the separate nfc2klipper checkout. Update while idle.
 See the [Klipper add-on installation guide](../printer-pack/README.md) for installation details.
@@ -216,7 +235,18 @@ not fall back to plain HTTP or the full inventory list.
 **Trusted private network without certificates.** The `inventory-migrate --legacy-nfc-reader`
 option that admitted a printer's IP for tag lookups on the old port was removed with the
 guided migration; use the certificate setup above. IP filtering is not authentication.
+A Hub that was moved with that option keeps the address. It now only looks up tags and reads,
+unless a registered Klipper printer is at the same address or **Tag readers only look up tags**
+is switched off ([security settings](security-settings.md)).
 Use a trusted printer network and never forward this port to the internet.
+
+Checks (`spoolwarden status`, the Hub page, the web app and Android) says what such
+a reader may do. A note says that it only looks up tags, that the switch is off, or that it
+may change spools because its own API client entry says read and write. A note that it shares
+its address with a printer is normal for a printer with a reader: both then have the printer's
+rights, and only the certificate setup above separates them. **Needs a look** means that a
+registered printer now has a reader's address and its usage reports are refused; run
+`sudo spoolwarden features apply`. The web app and Android hide the address itself.
 
 Restart only the Tag Reader service, after configuring both ends and while idle.
 Test with two already-linked tags: scan each, verify Moonraker's active spool ID

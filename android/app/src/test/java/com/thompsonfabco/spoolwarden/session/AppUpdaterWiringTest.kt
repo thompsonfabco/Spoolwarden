@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.AppSecurityPrefs
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.ServerInfo
@@ -79,7 +80,7 @@ class AppUpdaterWiringTest {
     )[Updater::class.java]
 
     private fun waitFor(what: String, look: () -> Boolean) {
-        val until = System.currentTimeMillis() + 5_000
+        val until = System.currentTimeMillis() + WAIT_MS
         while (!look()) {
             check(System.currentTimeMillis() < until) { "waited for $what" }
             Thread.sleep(20)
@@ -105,6 +106,15 @@ class AppUpdaterWiringTest {
         runBlocking { prefs.setUpdateGitHub(true) }
         u.checkNow()
         waitFor("Check for updates with GitHub") { u.state.value.checked && !u.state.value.checking }
+        assertEquals(1, github.infoCalls.get())
+    }
+
+    @Test fun switchingGitHubOffTakesItsOfferAway() {
+        val u = updater()
+        waitFor("GitHub's offer") { u.state.value.checked }
+        runBlocking { prefs.setUpdateGitHub(false) }
+        waitFor("the offer to go") { !u.state.value.fromGitHub }
+        assertEquals(null, u.state.value.offeredVersion)
         assertEquals(1, github.infoCalls.get())
     }
 

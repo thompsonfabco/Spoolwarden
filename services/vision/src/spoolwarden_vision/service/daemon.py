@@ -34,7 +34,7 @@ from ..xml_io import (
     to_xml_string,
     write_xml_atomic,
 )
-from .feedback import DEFAULT_FEEDBACK_DIR, FeedbackQueue, ensure_install_keypair
+from .feedback import DEFAULT_FEEDBACK_DIR, FeedbackQueue, SelectionChanged, SendBusy, ensure_install_keypair
 
 log = logging.getLogger(__name__)
 
@@ -475,7 +475,7 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
             if not self._check_auth():
                 self._send_error(401, "unauthorized", "Missing or invalid bearer token")
                 return
-            st = self.recognizer.feedback_queue.status()
+            st = self.recognizer.feedback_queue.status(digests=True)
             self._send_json(
                 200,
                 {
@@ -543,7 +543,12 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
             if not entry_id:
                 self._send_error(400, "bad_request", "Missing feedback entry id")
                 return
-            if not self.recognizer.feedback_queue.delete(entry_id):
+            try:
+                removed = self.recognizer.feedback_queue.delete(entry_id)
+            except SendBusy as exc:
+                self._send_error(409, "send_running", str(exc))
+                return
+            if not removed:
                 self._send_error(404, "not_found", f"Feedback entry not found: {entry_id}")
                 return
             st = self.recognizer.feedback_queue.status()
@@ -553,7 +558,7 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path not in ("/v1/read", "/read", "/v1/revise", "/revise", "/v1/feedback", "/feedback", "/v1/feedback/submit", "/feedback/submit"):
+        if parsed.path not in ("/v1/read", "/read", "/v1/revise", "/revise", "/v1/feedback", "/feedback", "/v1/feedback/submit", "/feedback/submit", "/v1/feedback/submit/reviewed"):
             self._send_error(404, "not_found", f"Unknown route: {parsed.path}")
             return
 
@@ -604,6 +609,7 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
                     note=str(body.get("note") or ""),
                     source=str(body.get("source") or "local"),
                     record_id=str(body.get("record_id") or ""),
+                    replaces=str(body.get("replaces") or ""),
                 )
                 self._send_json(200, {"api_version": API_VERSION, **res})
             except ValueError as exc:
@@ -613,8 +619,18 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
                 self._send_error(500, "feedback_failed", str(exc))
             return
 
-        # Handle POST /v1/feedback/submit
+        # The old send named no corrections and took the whole queue: a Hub that still asks this way gets nothing sent.
         if parsed.path in ("/v1/feedback/submit", "/feedback/submit"):
+            self._send_error(
+                400,
+                "selection_required",
+                "Nothing was sent. This Label Reader sends only corrections that were reviewed. Update the Hub, then try again.",
+            )
+            return
+
+        # Handle POST /v1/feedback/submit/reviewed. A path of its own, so that an older reader answers 404 and does not
+        # ignore the selection and send its whole queue.
+        if parsed.path == "/v1/feedback/submit/reviewed":
             if not self.recognizer.feedback_opt_in:
                 self._send_error(403, "feedback_disabled", "Training feedback opt-in is disabled")
                 return
@@ -623,8 +639,16 @@ class _DaemonRequestHandler(BaseHTTPRequestHandler):
                 return
             endpoint = str(body.get("endpoint") or self.recognizer.feedback_endpoint or "").strip()
             try:
-                res = self.recognizer.feedback_queue.submit_async(endpoint_url=endpoint)
+                res = self.recognizer.feedback_queue.submit_async(
+                    endpoint_url=endpoint,
+                    selection=body.get("selection"),
+                    send_id=str(body.get("send_id") or ""),
+                )
                 self._send_json(202, {"api_version": API_VERSION, **res})
+            except SelectionChanged as exc:
+                self._send_error(409, "selection_changed", str(exc))
+            except SendBusy as exc:
+                self._send_error(409, "send_running", str(exc))
             except ValueError as exc:
                 self._send_error(400, "bad_request", str(exc))
             except Exception as exc:

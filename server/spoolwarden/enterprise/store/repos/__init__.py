@@ -84,11 +84,15 @@ def _is_helper_writer(tx: Tx) -> bool:
     """Return True when the transaction runs as helper_w (or owner) rather than service_w."""
     if getattr(tx, "_spool_source", None) == "root":
         return True
+    from .. import migrate
+
+    roles = migrate._configured_roles()    # the owner has no ops.process_role row
     tx.cur.execute(
         "SELECT EXISTS ("
         "  SELECT 1 FROM ops.process_role pr "
         "   WHERE pr.process = 'helper_w' AND pr.role = current_user"
-        ") OR current_user IN ('sw_helper_w', 'sw_owner')"
+        ") OR current_user IN (%s, %s)",
+        (roles["helper_w"], roles["owner"]),
     )
     row = tx.cur.fetchone()
     return bool(row and row[0])

@@ -96,16 +96,37 @@ export function announce(text) {
 }
 
 // ----- the lock (1.4) and guard(); its chip and the unlock dialog (3.1, 3.2) are components-lock.js (globalThis.SW_LOCK) -----
-export const lock = { state: "locked", code: null, trustId: null, until: "", trustOffered: true };
+export const lock = { state: "locked", generation: 0, code: null, trustId: null, until: "", trustOffered: true, trustDays: 90, off: false };   // off: the Hub asks no setup code
 
 export function setLock(state, o = {}) {
+  if (state === "locked") lock.off = false;   // the Hub asked for the code, or the page was told that it does
   const was = lock.state;
-  Object.assign(lock, o, { state });
+  // `generation` names one unlock: a trust refresh keeps it, every new unlock changes it, also with the same code. The code is never compared.
+  const replaced = was !== state || (state === "unlocked" && Object.hasOwn(o, "code")) ||
+    (state === "trusted" && Object.hasOwn(o, "trustId") && o.trustId !== lock.trustId);
+  Object.assign(lock, o, { state, generation: lock.generation + (replaced ? 1 : 0) });
   if (state !== "unlocked") lock.code = null;
   for (const chip of $$(".chip--lock")) chip._paint();
   if (was !== state && !o.quiet) announce(t(state === "locked" ? "lock_announce_locked" : "lock_announce_unlocked"));
   doc.dispatchEvent(new CustomEvent("sw:lock", { detail: state }));
 }
+
+// The Hub's switch for the setup code, as its state says: off leaves the page open with no code and no lock chip.
+export function setCodeOff(off) {
+  if (off === lock.off) return;
+  if (!off) return setLock("locked");
+  lock.off = true;
+  setLock("unlocked", { code: null, quiet: true });
+}
+
+// the unlock or trust a request is sent under, taken before it is sent
+export const heldGrant = () => ({ generation: lock.generation, trustId: lock.state === "trusted" ? lock.trustId : null });
+// Whether a late trust loss is about what the page holds now. A newer unlock or trust is not; the same trust read again is.
+export const isHeldGrant = (sent) => !sent || lock.state === "locked" || sent.generation === lock.generation ||
+  (lock.state === "trusted" && sent.trustId != null && sent.trustId === lock.trustId);
+
+// After a trust loss that is not about the held grant: the page asks the Hub whether it still trusts this browser.
+export const doubtTrust = () => { if (lock.state === "trusted" && conf.trustDoubt) conf.trustDoubt(); };
 
 const unlock = (...a) => globalThis.SW_LOCK.unlock(...a);
 const restarting = () => !!$('.shell[data-state="restarting"]');
@@ -121,8 +142,14 @@ export function guard(what, run, onCancel) {
 }
 
 // ----- the Hub request helper: api(path, {method, body, form, code, signal, timeout}) -----
+// The Hub's answer for a change that may have been stored: an answer, an Error made from one, or the bare code.
+const UNCONFIRMED = "ent_db_unconfirmed"; // the Hub's word for it
+export const isUnconfirmed = (x) => !!x && [x, x.error, x.code, x.message, x.data?.error, x.data?.code].includes(UNCONFIRMED);
+// the one place that gives its sentence, for the console and the page: "" for any other answer
+export const unconfirmedText = (x) => (isUnconfirmed(x) ? t(UNCONFIRMED) : "");
+
 export class HubError extends Error {
-  constructor(o) { super(o.message || o.error || ""); Object.assign(this, o); }
+  constructor(o) { super(o.message || o.error || ""); Object.assign(this, o); if (isUnconfirmed(o)) this.message = unconfirmedText(o); }
   text(fallback) { return this.timeout ? (this.message || t("common_timeout")) : this.unreachable ? t("common_hub_no_answer") : this.message || this.error || fallback; }
 }
 
@@ -130,7 +157,7 @@ export class HubError extends Error {
 export const errText = (err, fallback) => (err && err.text ? err.text(fallback) : err && err.status && err.message ? err.message : fallback);
 
 export async function api(path, o = {}) {
-  const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET");
+  const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET"), sent = heldGrant();
   const headers = {};
   let reqBody;
   const code = method !== "GET" && o.code !== false ? lock.code : null;
@@ -172,10 +199,12 @@ export async function api(path, o = {}) {
     clearTimeout(timer);
     if (onAbort) o.signal.removeEventListener("abort", onAbort);
   }
-  if (data && data.trust_gone && lock.state === "trusted") setLock("locked");
+  const lost = !!(data && data.trust_gone), held = !lost || isHeldGrant(sent);
+  if (lost && held && lock.state === "trusted") setLock("locked");
+  if (!held) doubtTrust();
   if (!r.ok || !data || data.error) {
     throw new HubError({ status: r.status, error: data && data.error, message: data && data.message,
-      field: data && data.field, data, locked: r.status === 401 });
+      field: data && data.field, data, locked: r.status === 401 && held });
   }
   return data;
 }

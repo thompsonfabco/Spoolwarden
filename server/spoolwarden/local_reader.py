@@ -19,7 +19,9 @@ two write a field differently, both forms are accepted):
     API 1.1 (opt-in correction queue, the "Share corrections" feature; bearer token like /v1/read):
     GET  <url>/v1/feedback               -> {"opt_in", "endpoint_configured", "count", "bundle_mb", "entries": [...]}
     POST <url>/v1/feedback               <- {"images_b64", "predicted", "corrected", "note"} (+ "source", "record")
-    DELETE <url>/v1/feedback/<id>        GET <url>/v1/feedback/bundle.zip     POST <url>/v1/feedback/submit
+    DELETE <url>/v1/feedback/<id>        GET <url>/v1/feedback/bundle.zip
+    POST <url>/v1/feedback/submit/reviewed <- {"send_id", "selection": [{"id", "revision", "digest"}]}, the entries
+                                            exactly as GET /v1/feedback gave them; GET <url>/v1/feedback/submit -> the state
     The upload address is the reader's own and never the kit's business: no call here sends one (`endpoint`,
     `feedback_endpoint` or any URL).
 
@@ -43,13 +45,16 @@ import http.client
 import json
 import logging
 import socket
+import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from . import config, demo, station_client
+from . import config, datastore_mode, demo, moved_store, station_client
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +72,13 @@ FEEDBACK_TIMEOUT = 30            # list, add, delete: the reader strips and shri
 BUNDLE_TIMEOUT = 120
 BUNDLE_CAP = 40 * 1048576        # the reader's own bundle limit is 25 MB; more than this is not a bundle of ours
 SUBMIT_TIMEOUT = 600             # the upload plus the reader's proof of work (a few seconds of CPU, more on a slow box)
+SUBMIT_LOST = 60                 # seconds without an answer during a send until its result counts as unknown
+ASK_AGAIN_TIMEOUT = 5            # seconds for the small question why a reader ended a call before it had the whole body
+ASK_AGAIN_CAP = 65536            # bytes of the answer to that question that are read; more is no answer
 ENFORCE_HTTPS = False            # True once the reader serves HTTPS: an http:// address on another machine is then refused
+TEXT_TOKEN = ("the local reader's token is wrong or missing (set it on the setup page or with sudo spoolwarden "
+              "local-intake token)")    # the reader answered 401
+TEXT_TOKEN_UNOPENED = "the reader's token cannot be read: the stored token cannot be opened"  # sealed, wrong key
 TEXT_NEEDS_HTTPS = "A Label Reader on another machine needs an https address."
 TEXT_NOT_HTTPS_NOTE = "The Label Reader at {address} is not using HTTPS. A later Label Reader version adds it."
 TEXT_NOT_HTTPS_ROW = "The Label Reader at {address} is not using HTTPS."      # with the switch on
@@ -147,6 +158,19 @@ def https_row(cfg: dict) -> dict | None:
     return {"group": ROW_GROUP, "state": "note", "text": TEXT_NOT_HTTPS_NOTE.format(address=address), "fix": None}
 
 
+def _token_in_database() -> bool:
+    """True when the token is in the database; else the file's guard, as before."""
+    if moved_store.in_database("S09"):
+        return True
+    datastore_mode.guard_store("S09", config.paths().etc / TOKEN_FILE)
+    return False
+
+
+def _token_db():
+    from .enterprise.store.repos import intake_state_c   # lazily: the database packages are not always installed
+    return intake_state_c
+
+
 def write_token(token: str):
     """Store the reader's bearer token (root: the setup page's helper, `spoolwarden local-intake token`),
     root:filament-kit 640 like the other secrets the service reads. The value is never printed or logged. ValueError
@@ -157,6 +181,10 @@ def write_token(token: str):
     if not token or not token.isprintable() or " " in token or len(token) > 400:
         raise ValueError("the reader's token is one word of printable characters")
     dest = config.paths().etc / TOKEN_FILE
+    if _token_in_database():
+        with moved_store.write() as tx:
+            _token_db().set_secret(tx, "S09", token)
+        return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_str = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".tmp")
     tmp = Path(tmp_str)
@@ -175,6 +203,7 @@ def write_token(token: str):
             fh.flush()
             os.fsync(fh.fileno())
         config.grant_web_read(tmp)
+        datastore_mode.guard_store("S09", dest)
         os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -183,16 +212,24 @@ def write_token(token: str):
 
 
 def remove_token() -> bool:
+    dest = config.paths().etc / TOKEN_FILE
+    if _token_in_database():
+        with moved_store.write() as tx:
+            return _token_db().delete_secret(tx, "S09")
     try:
-        (config.paths().etc / TOKEN_FILE).unlink()
+        dest.unlink()
         return True
     except FileNotFoundError:
         return False
 
 
 def _token() -> str:
+    dest = config.paths().etc / TOKEN_FILE
+    if _token_in_database():
+        with moved_store.reading() as tx:
+            return (_token_db().secret(tx, "S09") or "").strip()
     try:
-        return (config.paths().etc / TOKEN_FILE).read_text(encoding="utf-8").strip()
+        return dest.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -244,17 +281,72 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+class _Watch:
+    """The sockets of one question that must end by its time, and whether that time has run out."""
+
+    def __init__(self, deadline: float):
+        self.deadline = deadline              # the time.monotonic() at which the whole question must have ended
+        self.socks: list = []                 # the sockets opened for the question, to be shut when its time runs out
+        self.late = threading.Event()         # set when the time has run out
+
+
+class _Watched:
+    """A connection that hands its socket to `watch` (set by the handler that made it) as soon as it is connected to
+    something: before a proxy's CONNECT answer and the TLS handshake, so those cannot outlast the question's limit."""
+    watch: _Watch | None = None               # the question's watch
+
+    def connect(self):
+        def open_socket(address, *_ignored):        # one deadline for the lookup and for every address tried
+            sock = station_client._connect_before(address, self.watch.deadline)
+            self.watch.socks.append(sock.dup())     # a copy: TLS takes over the original, shutting the copy still ends it
+            return sock
+
+        self._create_connection = open_socket
+        super().connect()
+        self.watch.socks.append(self.sock)
+        if self.watch.late.is_set():          # the time ran out while the address was looked up or the connection made
+            self.close()
+            raise TimeoutError("the question took too long")
+
+
+class _WatchedConnection(_Watched, http.client.HTTPConnection):
+    pass
+
+
+class _WatchedPinned(_Watched, station_client.PinnedConnection):
+    pass
+
+
+class _WatchHTTP(urllib.request.HTTPHandler):
+    """http:// through a connection that `watch` can shut."""
+
+    def __init__(self, watch: _Watch):
+        super().__init__()
+        self.watch = watch                    # the question's watch
+
+    def http_open(self, req):
+        def make(host, timeout=None, **_ignored):
+            conn = _WatchedConnection(host, timeout=timeout)
+            conn.watch = self.watch
+            return conn
+        return self.do_open(make, req)
+
+
 class _PinHandler(urllib.request.HTTPSHandler):
     """https:// through a connection pinned to `fp` (station_client.PinnedConnection); with `fp` None the certificate
-    met is left in `seen` for the caller to keep (trust on first use)."""
+    met is left in `seen` for the caller to keep (trust on first use). With a `watch` the socket is also handed to it."""
 
-    def __init__(self, fp: str | None):
+    def __init__(self, fp: str | None, watch: _Watch | None = None):
         super().__init__()
-        self.fp, self.seen, self._conn = fp, None, None
+        self.fp, self.seen, self._conn, self.watch = fp, None, None, watch
 
     def https_open(self, req):
         def make(host, timeout=None, **_ignored):
-            self._conn = station_client.PinnedConnection(host, None, self.fp, timeout)
+            if self.watch is None:
+                self._conn = station_client.PinnedConnection(host, None, self.fp, timeout)
+            else:
+                self._conn = _WatchedPinned(host, None, self.fp, timeout)
+                self._conn.watch = self.watch
             return self._conn
         try:
             return self.do_open(make, req)
@@ -267,26 +359,80 @@ def _origin(url: str) -> str:
     return f"{u.scheme.lower()}://{(u.hostname or '').lower()}:{u.port or (443 if u.scheme.lower() == 'https' else 80)}"
 
 
-def _opener_for(url: str):
-    """(opener, pin handler or None): plain for http, a pinned one for https."""
+def _opener_for(url: str, watch: _Watch | None = None):
+    """(opener, pin handler or None): plain for http, a pinned one for https. With a `watch` the sockets are handed to it."""
     if urlparse(url).scheme.lower() != "https":
-        return _OPENER, None
-    h = _PinHandler(station_client.pin_get(PIN_KIND, _origin(url)))
+        return (_OPENER if watch is None else urllib.request.build_opener(_NoRedirect, _WatchHTTP(watch))), None
+    h = _PinHandler(station_client.pin_get(PIN_KIND, _origin(url)), watch)
     return urllib.request.build_opener(_NoRedirect, h), h
 
 
+# What a call meets when the reader closes the connection while the body is still on its way
+_CUT_OFF = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
+
+
+def _refuses_token(url: str, headers: dict, timeout: float) -> bool:
+    """Whether the reader refuses the token of a call that it cut off. It checks the token before it reads the body, and
+    its answer is lost when it closes the connection on a large one. A read without photos carries the same token in a
+    body too small for that, and the reader reads nothing for it. The question goes the way of the first request (the same
+    kind of opener: address, proxy and pin). `timeout` is for the whole question, not for each socket step; no redirect is
+    followed; only a complete 401 is a yes, whatever goes wrong with the answer is a no."""
+    base, found, _rest = url.partition("/v1/")
+    if not found:
+        return False
+    watch = _Watch(time.monotonic() + timeout)
+    opener, _pin = _opener_for(url, watch)
+
+    def give_up():                                   # ends a step that waits past the limit of the whole question
+        watch.late.set()
+        for sock in watch.socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    timer = threading.Timer(timeout, give_up)
+    timer.daemon = True
+    timer.start()
+    req = urllib.request.Request(f"{base}/v1/read", data=b"{}", method="POST", headers=headers)
+    try:
+        with opener.open(req, timeout=timeout):  # noqa: build-step
+            return False
+    except urllib.error.HTTPError as e:
+        try:
+            with e:
+                body = e.read(ASK_AGAIN_CAP + 1)
+                whole = len(body) <= ASK_AGAIN_CAP and not getattr(e.fp, "length", None) and not watch.late.is_set()
+                return whole and e.code == 401
+        except (http.client.HTTPException, OSError, ValueError):
+            return False
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        return False
+    finally:
+        timer.cancel()
+        for sock in watch.socks:                     # the copies too; closing a finished socket again does nothing
+            sock.close()
+
+
 def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False, method: str | None = None,
-             errors: dict | None = None, raw_cap: int | None = None) -> dict | bytes:
+             errors: dict | None = None, raw_cap: int | None = None, ask_again: bool = True) -> dict | bytes:
     """One call. `method` defaults to GET without a body, POST with one. `errors`: {reader error code or HTTP status:
     (kind, text)} tried before the generic mapping (the feedback calls' own words). `raw_cap`: the answer is bytes
-    (a download) of at most that many, else `too_large`; without it the answer is a JSON object."""
+    (a download) of at most that many, else `too_large`; without it the answer is a JSON object. `ask_again`: a call
+    with a token and a body that the reader cut off is followed by the small question whether the token is refused; a
+    send that may have been taken whole must not take that answer for its own."""
     demo.stop()                  # the demo never calls a reader (the feedback calls too); health() and test() answer first
+    # Health probes do not send a token but still report whether this reader can be used.
+    _token_in_database()
     _reachable(url)
     opener, pin = _opener_for(url)
     data = None if body is None else json.dumps(body).encode("utf-8")
     headers = {"Accept": "application/json" if raw_cap is None else "*/*",
                **({"Content-Type": "application/json"} if body is not None else {})}
-    token = _token() if auth else ""
+    try:
+        token = _token() if auth else ""
+    except ValueError:          # stored, but it does not open: not the same as no token
+        raise LocalReaderError("unauthorized", TEXT_TOKEN_UNOPENED) from None
     if token:
         headers["Authorization"] = f"Bearer {token}"
     deadline = time.monotonic() + timeout
@@ -294,6 +440,8 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
     log.debug("local reader %s %s (timeout=%.1fs, auth=%s)", actual_method, url, timeout, bool(token))
     for attempt in (1, 2):
         req = urllib.request.Request(url, data=data, method=actual_method, headers=headers)
+        # Reachability and the busy retry can both wait across a datastore transition.
+        _token_in_database()
         try:
             with opener.open(req, timeout=max(1.0, deadline - time.monotonic())) as resp:  # noqa: build-step
                 status = getattr(resp, "status", 200)
@@ -316,8 +464,7 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
                 f": {msg}" if msg else "")
             log.warning("local reader %s %s -> HTTP %s (code=%s)", actual_method, url, e.code, code or "-")
             if e.code == 401 or code == "unauthorized":
-                raise LocalReaderError("unauthorized", "the local reader's token is wrong or missing (set it on "
-                                                       "the setup page or with sudo spoolwarden local-intake token)") from None
+                raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
             if code == "unsupported_api_version":
                 raise LocalReaderError("version", "the local reader does not speak this kit's API version: "
                                                   "update the local reader") from None
@@ -343,6 +490,11 @@ def _request(url: str, *, body: dict | None, timeout: float, auth: bool = False,
                 raise LocalReaderError("cert_changed", f"{TEXT_CERT_CHANGED.format(address=urlparse(url).netloc)} "
                                                        f"{TEXT_CERT_FIX}") from None
             log.warning("local reader %s %s failed: %s", actual_method, url, reason)
+            if auth and data and ask_again and isinstance(reason, _CUT_OFF):
+                _token_in_database()
+                left = min(ASK_AGAIN_TIMEOUT, deadline - time.monotonic())
+                if left > 0 and _refuses_token(url, headers, left):
+                    raise LocalReaderError("unauthorized", TEXT_TOKEN) from None
             raise LocalReaderError("unreachable", f"the local reader at {urlparse(url).netloc} does not answer "
                                                   f"({reason})") from None
     if raw_cap is not None:
@@ -454,20 +606,32 @@ def capabilities(h) -> dict:
         return none
 
 
+def _offline(url: str) -> dict:
+    return {"ok": False, "degraded": False, "url": url, "api_version": None, "version": None, "tiers": {},
+            "revise": False, "auth_required": False, "last_read_at": None, "error": None,
+            "capabilities": capabilities(None)}
+
+
+def _refused_health(url: str, exc: datastore_mode.DatastoreRefused) -> dict:
+    fields = datastore_mode.refusal_fields(exc)
+    return {**_offline(url), **fields, "error": f"{fields['message']} ({fields['reason']}). {fields['action']}"}
+
+
 def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
     """{ok, degraded, url, api_version, version, tiers, revise, auth_required, last_read_at, capabilities, error}:
     never raises (`capabilities`: see capabilities()).
     `ok`: a read can be served now (status ok, or degraded with a usable tier); `error` says why not, or what is
     degraded."""
     s = settings(cfg)
-    out = {"ok": False, "degraded": False, "url": s["url"], "api_version": None, "version": None, "tiers": {},
-           "revise": False, "auth_required": False, "last_read_at": None, "error": None,
-           "capabilities": capabilities(None)}
+    out = _offline(s["url"])
     if demo.is_on():
         out["error"] = demo.NOT_IN_DEMO
         return out
     try:
         h = _request(f"{s['url']}/v1/health", body=None, timeout=timeout)
+        _token_in_database()
+    except datastore_mode.DatastoreRefused as exc:
+        return _refused_health(s["url"], exc)
     except LocalReaderError as e:
         out["error"] = str(e)
         return out
@@ -489,7 +653,17 @@ def health(cfg: dict, timeout: float = HEALTH_TIMEOUT) -> dict:
                                                     for k, t in tiers.items() if not t["usable"])
     else:
         out["error"] = f"the local reader is not ready ({h.get('status')!r})"
-    if out["auth_required"] and out["ok"] and not _token():
+    try:
+        needs_token = out["auth_required"] and out["ok"] and not _token()
+    except datastore_mode.DatastoreRefused as exc:
+        return _refused_health(s["url"], exc)
+    except OSError:                              # Unreachable: the token is in the database, which does not answer
+        out["ok"], out["error"] = False, "the reader's token cannot be read: the database does not answer"
+        return out
+    except ValueError:
+        out["ok"], out["error"] = False, TEXT_TOKEN_UNOPENED
+        return out
+    if needs_token:
         out["ok"], out["error"] = False, ("the local reader needs a token: set it on the setup page (Settings, Local "
                                           "label reader) or with sudo spoolwarden local-intake token")
     log.debug("local reader health %s: ok=%s degraded=%s api=%s error=%s",
@@ -505,20 +679,29 @@ def test(cfg: dict, timeout: float = HEALTH_TIMEOUT, trust: bool = False) -> dic
     raises."""
     if demo.is_on():             # no TLS handshake, no pin kept
         return {**health(cfg, timeout), "fp": None, "pin": None, "https": False, "warning": None}
-    u = urlparse(settings(cfg)["url"])
+    url = settings(cfg)["url"]
+    u = urlparse(url)
     out: dict = {"fp": None, "pin": None, "https": u.scheme == "https", "warning": (https_row(cfg) or {}).get("text")}
     if u.scheme == "https" and u.hostname:
-        key = _origin(settings(cfg)["url"])
-        known = station_client.pin_get(PIN_KIND, key)
+        try:
+            _token_in_database()
+            key = _origin(url)
+            known = station_client.pin_get(PIN_KIND, key)
+        except datastore_mode.DatastoreRefused as exc:
+            return {**_refused_health(url, exc), **out}
         try:
             seen = station_client.peer_fingerprint(u.hostname, u.port or 443, CONNECT_TIMEOUT)
         except OSError as e:
             log.warning("local reader TLS fingerprint probe %s failed: %s", u.netloc, e)
             seen = None         # health below says it does not answer
         if seen:
-            out["fp"] = seen
-            if known is None or (known != seen and trust):
-                station_client.pin_set(PIN_KIND, key, seen)
+            try:
+                _token_in_database()
+                out["fp"] = seen
+                if known is None or (known != seen and trust):
+                    station_client.pin_set(PIN_KIND, key, seen)
+            except datastore_mode.DatastoreRefused as exc:
+                return {**_refused_health(url, exc), **out}
             out["pin"] = "new" if known is None else "same" if known == seen else "replaced" if trust else "changed"
             if out["pin"] == "changed":
                 log.warning("local reader TLS pin changed at %s (trust=%s)", u.netloc, trust)
@@ -695,11 +878,17 @@ _FEEDBACK_ERRORS = {
     "empty_feedback_queue": ("empty", "there are no corrections waiting"),
     "feedback_upload_failed": ("upload_failed", "the local reader could not send the corrections; they are still "
                                                 "waiting, try again later"),
+    "send_running": ("send_running", "the local reader is already sending corrections"),
     409: ("conflict", "the local reader already has this correction"),
     "too_large": _TOO_BIG,
     413: _TOO_BIG,
     404: ("not_found", "the local reader has no such correction (or is too old to keep them: update it)"),
 }
+
+# A send has a path of its own: a reader from before reviewed sends answers 404 there and sends nothing
+_SUBMIT_ERRORS = {**_FEEDBACK_ERRORS,
+                  404: ("too_old", "the local reader is too old to send only the reviewed corrections: update it"),
+                  "selection_changed": ("selection_changed", "the corrections waiting are not the reviewed ones any more")}
 
 
 def _feedback_base(cfg: dict) -> str:
@@ -733,10 +922,12 @@ def feedback_list(cfg: dict) -> dict:
 
 
 def feedback_add(cfg: dict, images: list[bytes], predicted: dict, corrected: dict, note: str = "", *,
-                 source: str | None = None, record: str | None = None, caps: dict | None = None) -> dict:
+                 source: str | None = None, record: str | None = None, replaces: str | None = None,
+                 caps: dict | None = None) -> dict:
     """Queue one correction: the reader strips the photos' metadata and shrinks them. `source` ("local" | "cloud")
     and `record` (the Hub's record id) go along only when the reader advertises them (`caps`, else read from its
-    health); a reader that does not know them is sent neither. Returns the reader's answer (the entry's id ...)."""
+    health); a reader that does not know them is sent neither. `replaces`: the waiting entry this one takes the
+    place of, keeping its id (only for a reader whose entries have a `revision`). Returns the reader's answer (the entry's id ...)."""
     body = {"api_version": API_SENT, "images_b64": [base64.standard_b64encode(b).decode("ascii") for b in images],
             "predicted": predicted or {}, "corrected": corrected or {}, "note": note or ""}
     if source is not None or record is not None:
@@ -747,6 +938,8 @@ def feedback_add(cfg: dict, images: list[bytes], predicted: dict, corrected: dic
                 body["source"] = str(source)
             if record is not None:
                 body["record"] = str(record)
+    if replaces is not None:
+        body["replaces"] = str(replaces)
     return _request(_feedback_base(cfg), body=_check_body(body), timeout=FEEDBACK_TIMEOUT, auth=True,
                     errors=_FEEDBACK_ERRORS)
 
@@ -775,26 +968,48 @@ def feedback_image(cfg: dict, entry_id: str, index: int = 0, cap: int = BUNDLE_C
                     timeout=FEEDBACK_TIMEOUT, auth=True, errors=_FEEDBACK_ERRORS, raw_cap=cap)
 
 
-def feedback_submit(cfg: dict, *, poll_interval: float = 1.0) -> dict:
-    """Ask the reader to send what is waiting to where the reader itself sends it; handles both synchronous 200 and
-    v0.2.1+ asynchronous 202 + GET /v1/feedback/submit polling. No address of ours goes along, ever."""
-    out = _request(f"{_feedback_base(cfg)}/submit", body=_check_body({"api_version": API_SENT}),
-                   timeout=SUBMIT_TIMEOUT, auth=True, errors=_FEEDBACK_ERRORS)
-    if out.get("ok") is True and out.get("status") != "running":
-        return out
-    if out.get("accepted") is True or out.get("status") == "running":
-        deadline = time.monotonic() + SUBMIT_TIMEOUT
-        while True:
-            if time.monotonic() >= deadline:
-                raise LocalReaderError("upload_failed", "the local reader's feedback upload timed out")
-            time.sleep(poll_interval)
-            st = _request(f"{_feedback_base(cfg)}/submit", body=None, method="GET", timeout=FEEDBACK_TIMEOUT,
-                          auth=True, errors=_FEEDBACK_ERRORS)
-            status = str(st.get("status") or "").lower()
-            if status in ("running", "pending"):
-                continue
-            if status in ("error", "failed") or st.get("ok") is False:
-                msg = str(st.get("error") or st.get("message") or "upload failed")
-                raise LocalReaderError("upload_failed", f"the local reader could not send the corrections: {msg}")
-            return st
-    return out
+def feedback_submit(cfg: dict, selection: list[dict], *, poll_interval: float = 1.0) -> dict:
+    """Ask the reader to send exactly `selection` ([{id, revision, digest}] as `feedback_list` gave them) to where the
+    reader itself sends it, and wait until it has finished: its final state, with the real `submitted_count`. No address
+    of ours goes along, ever. LocalReaderError `selection_changed`, `too_old`, `send_running` or `upload_failed`: nothing
+    was taken; `unknown`: the corrections may have arrived (a lost answer, a reader that restarted)."""
+    base, send_id = f"{_feedback_base(cfg)}/submit", uuid.uuid4().hex
+    _reachable(base)                     # a reader that is down is told apart from an answer that was lost
+    body = _check_body({"api_version": API_SENT, "send_id": send_id, "selection": [
+        {k: e[k] for k in ("id", "revision", "digest")} for e in selection]})
+    deadline = time.monotonic() + SUBMIT_TIMEOUT
+    heard = time.monotonic()
+    st: dict | None = None
+    try:
+        st = _request(f"{base}/reviewed", body=body, timeout=SUBMIT_TIMEOUT, auth=True, errors=_SUBMIT_ERRORS,
+                      ask_again=False)
+    except LocalReaderError as e:
+        # An answer that got lost: never asked again, the state below says whether this send runs
+        if e.code != "unreachable" and not (e.code == "bad_answer" and "HTTP" not in str(e)):
+            raise
+    while True:
+        if st is not None:
+            heard = time.monotonic()
+            state, sent = st.get("state"), _count(st.get("submitted_count"))
+            if st.get("send_id") != send_id:
+                raise _unknown("the reader has no record of this send")
+            if state == "completed" and sent is not None:
+                return st
+            if state == "failed" and st.get("error_code") == "upload_failed":
+                raise LocalReaderError("upload_failed", "the local reader could not send the corrections: "
+                                                        f"{st.get('error') or 'upload failed'}")
+            if state != "running":
+                raise _unknown(str(st.get("error") or f"the reader answered {state!r}"))
+        now = time.monotonic()
+        if now >= deadline or now - heard >= SUBMIT_LOST:
+            raise _unknown("the reader gave no result")
+        time.sleep(poll_interval)
+        try:
+            st = _request(base, body=None, timeout=FEEDBACK_TIMEOUT, auth=True, errors=_FEEDBACK_ERRORS)
+        except LocalReaderError as e:
+            log.warning("local reader: the state of the send could not be read: %s", e)
+            st = None
+
+
+def _unknown(why: str) -> LocalReaderError:
+    return LocalReaderError("unknown", f"it is not known whether the corrections arrived: {why}")

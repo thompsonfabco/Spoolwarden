@@ -3,6 +3,7 @@ does, not as offline (RTA-X0368). Real Hub page. Transport control: the states a
 "unknown_model" and the others to "offline" (the test Hub has no printer that is reachable without a model)."""
 from __future__ import annotations
 
+from spoolwarden.setup_console import summaries
 from test_hub_page_audit import hub_app  # noqa: F401
 from test_hub_presets_ui import T, hub  # noqa: F401
 from w3c01c_lib import drive
@@ -26,3 +27,24 @@ def test_the_header_counts_an_unknown_model_printer_as_connected(hub, tmp_path):
     assert out["configured"] >= 2, out
     assert T("printers_meta_connected", count=1) in out["meta"], out
     assert T("printers_meta_offline", count=out["configured"] - 1) in out["meta"], out
+
+
+OVERVIEW = """
+location.hash = "#overview";
+await pageUp();
+await until(() => $(".tiles") && S.printers.list.length, "the tiles");
+return { tiles: $(".tiles").textContent, nav: ($('a[href="#printers"] .nav__summary') || {}).textContent || "" };
+"""  # OVERVIEW: page script that reads the printers tile and the Printers entry of the menu
+UNKNOWN = r"""window.__patch["GET /setup/api/state"] = (j) => ({ ...j, printers: { ...j.printers, list: j.printers.list.map((p, i) => ({ ...p, state: i === 0 ? "unknown_model" : "offline" })) } });
+"""  # UNKNOWN: the state answer's first printer is reachable with no known model, the others offline
+
+
+def test_overview_counts_an_unknown_model_printer_as_connected(hub, tmp_path):
+    out = drive(hub, tmp_path, "x0368_overview", OVERVIEW, UNKNOWN)
+    assert T("overview_tile_printers_connected", count=1) in out["tiles"], out
+
+
+def test_the_menu_line_counts_an_unknown_model_printer_as_connected():
+    listed = [{"state": "unknown_model", "configured": True}, {"state": "connected", "configured": True},
+              {"state": "offline", "configured": True}]
+    assert summaries._printers({"printers": {"list": listed}}) == "2 connected · 1 offline"

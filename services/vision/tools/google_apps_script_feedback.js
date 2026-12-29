@@ -16,6 +16,10 @@
  *   - Verifies SHA-256 package digest and 20-bit Proof-of-Work over package_sha256:public_key_b64:nonce.
  *   - Enforces a public-key blocklist and daily upload count/byte caps in ScriptProperties.
  *   - Writes both the .zip and a .meta.json sidecar into the quarantine folder for offline verification.
+ *
+ * Answers: {"ok": true} means kept, {"ok": false} alone means that nothing was kept. An error once writing has begun
+ * adds "uncertain": true, because the package may be in the folder: the sender then shows the result as unknown. It keeps
+ * "ok": false, because readers up to v0.8.2 delete the corrections after any answer without it.
  */
 
 const QUARANTINE_FOLDER_ID = "REPLACE_WITH_PRIVATE_DRIVE_FOLDER_ID";
@@ -74,24 +78,32 @@ function getBlockedKeySet() {
 }
 
 function checkAndUpdateDailyQuota(incomingBytes) {
-  const props = PropertiesService.getScriptProperties();
-  const today = new Date().toISOString().slice(0, 10);
-  const storedDate = props.getProperty("QUOTA_DATE") || "";
-  let count = storedDate === today ? parseInt(props.getProperty("QUOTA_COUNT") || "0", 10) : 0;
-  let totalBytes = storedDate === today ? parseInt(props.getProperty("QUOTA_BYTES") || "0", 10) : 0;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    return { ok: false, error: "Daily quota check busy, please retry" };
+  }
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const today = new Date().toISOString().slice(0, 10);
+    const storedDate = props.getProperty("QUOTA_DATE") || "";
+    let count = storedDate === today ? parseInt(props.getProperty("QUOTA_COUNT") || "0", 10) : 0;
+    let totalBytes = storedDate === today ? parseInt(props.getProperty("QUOTA_BYTES") || "0", 10) : 0;
 
-  if (count + 1 > MAX_DAILY_COUNT) {
-    return { ok: false, error: "Daily submission count cap reached" };
+    if (count + 1 > MAX_DAILY_COUNT) {
+      return { ok: false, error: "Daily submission count cap reached" };
+    }
+    if (totalBytes + incomingBytes > MAX_DAILY_BYTES) {
+      return { ok: false, error: "Daily submission byte cap reached" };
+    }
+    props.setProperties({
+      QUOTA_DATE: today,
+      QUOTA_COUNT: String(count + 1),
+      QUOTA_BYTES: String(totalBytes + incomingBytes),
+    });
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
   }
-  if (totalBytes + incomingBytes > MAX_DAILY_BYTES) {
-    return { ok: false, error: "Daily submission byte cap reached" };
-  }
-  props.setProperties({
-    QUOTA_DATE: today,
-    QUOTA_COUNT: String(count + 1),
-    QUOTA_BYTES: String(totalBytes + incomingBytes),
-  });
-  return { ok: true };
 }
 
 function validateZipShape(blob) {
@@ -115,6 +127,7 @@ function validateZipShape(blob) {
 }
 
 function doPost(e) {
+  let writing = false;
   try {
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResp({ ok: false, error: "Missing POST body" });
@@ -166,6 +179,7 @@ function doPost(e) {
 
     const folderId = QUARANTINE_FOLDER_ID.replace(/.*\/folders\//, "").split(/[?#/]/)[0];
     const folder = DriveApp.getFolderById(folderId);
+    writing = true;
     const file = folder.createFile(blob);
 
     const meta = {
@@ -191,7 +205,7 @@ function doPost(e) {
       package_sha256: pkgSha256,
     });
   } catch (err) {
-    return jsonResp({ ok: false, error: String(err) });
+    return jsonResp(writing ? { ok: false, uncertain: true, error: String(err) } : { ok: false, error: String(err) });
   }
 }
 

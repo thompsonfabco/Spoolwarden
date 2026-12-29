@@ -1,6 +1,8 @@
 """Phone pairing: self-signed cert, pairing tokens/codes, device registry."""
 from __future__ import annotations
 
+import contextvars
+import copy
 import datetime as dt
 import errno
 import hashlib
@@ -41,13 +43,36 @@ MAX_ATTEMPTS = 5
 LAST_SEEN_STALE = 60
 SPENT_KEEP = max(3600, TOKEN_TTL)   # how long a spent code is remembered, to tell "used up" from "never issued"
 CODE_TRIES = 50   # draws made to find a pairing code no live or recently spent pairing has
+IDLE_LOOK = 24 * 60 * 60   # seconds between two counted looks at one device (security.device_idle_days)
+_IDLE_KEYS = ("idle_days", "idle_seen", "idle_at")   # what expire_idle keeps in a device's record
 _lock = threading.Lock()
+
+
+_TX: contextvars.ContextVar = contextvars.ContextVar("pairing_tx", default=None)  # the database transaction _locked() holds
 
 
 @contextmanager
 def _locked():
-    """Serialize pairing state between threads and with the CLI (`pair`/`unpair`) in another process."""
+    """Serialize pairing state between threads and with the CLI (`pair`/`unpair`) in another process. In ENTERPRISE_PG
+    one write transaction that holds a table lock on devices.paired_device (the Hub's role has no advisory locks);
+    the reads and writes made inside it join it. A refusal raised in it after a write (a wrong code counted, a claim
+    retired) keeps that write, as the files do; any other error rolls everything back."""
     with _lock:
+        if _db():
+            from . import moved_store
+            kept: BaseException | None = None
+            with moved_store.write() as tx:
+                tx.cur.execute("LOCK TABLE devices.paired_device IN SHARE ROW EXCLUSIVE MODE")
+                token = _TX.set(tx)
+                try:
+                    yield
+                except _KEEP_WRITES as exc:
+                    kept = exc          # committed below, then raised
+                finally:
+                    _TX.reset(token)
+            if kept is not None:
+                raise kept
+            return
         if fcntl is None:
             yield
             return
@@ -59,6 +84,26 @@ def _locked():
                 yield
             finally:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _lockless() -> bool:
+    """ENTERPRISE_PG, in a process that reads these tables without the lock. Not the web unit: it has no right on them,
+    and `_locked()` tells it Unreachable. Not inside an open write: `_locked()` joins it and sees what it changed."""
+    from . import moved_store
+    return _db() and moved_store._process(None) != "web" and moved_store.event_tx() is None
+
+
+@contextmanager
+def _looking():
+    """For a caller that only reads. ENTERPRISE_PG: no table lock, so it waits for no writer, and its reads share one
+    read transaction. The files and the web unit: `_locked()`, as for a writer."""
+    if _lockless():
+        from . import moved_store
+        with moved_store.shared():
+            yield
+        return
+    with _locked():
+        yield
 
 
 class PairingError(Exception):
@@ -78,12 +123,23 @@ class CodeSpent(PairingError):
     """The code was valid a short while ago: expired, redeemed, or dropped at the attempt limit."""
 
 
+_KEEP_WRITES: tuple[type[BaseException], ...] = (PairingError,)  # errors under _locked() whose earlier writes stay
+
+
+def keep_writes_on(error: type[BaseException]) -> None:
+    """Let `error`, raised under _locked() in ENTERPRISE_PG, keep the writes made before it (station_requests)."""
+    global _KEEP_WRITES
+    if error not in _KEEP_WRITES:
+        _KEEP_WRITES = (*_KEEP_WRITES, error)
+
+
 @dataclass
 class Pairing:
     token: str
     code: str
     expires: float
     qr: str
+    device_id: str = ""  # issued device id for durable station-claim tracking
 
 
 def fingerprint(cert_pem: bytes) -> str:
@@ -350,9 +406,14 @@ def short_hostname() -> str:
 
 def hub_id() -> str:
     """Stable random identifier for this Hub, persisted in state as XML (never an owner name or hostname)."""
+    from . import datastore_mode, moved_store
     from .profiles import statexml
+    if moved_store.in_database("C12"):
+        return _db_hub_id()
+    f = config.paths().state / "pairing_hub_id.xml"
+    datastore_mode.guard_store("C12", f, backend="file")
     with _locked():
-        f = config.paths().state / "pairing_hub_id.xml"
+        datastore_mode.guard_store("C12", f, backend="file")
         names = (f,)
         _refuse_links(names)
         data = statexml.read(f, tag="hub", mode=0o600, state_owned=True)
@@ -360,6 +421,7 @@ def hub_id() -> str:
         if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"]:
             return data["id"]
         hid = uuid.uuid4().hex
+        datastore_mode.guard_store("C12", f, backend="file")
         config.paths().state.mkdir(parents=True, exist_ok=True)
         statexml.write(f, {"id": hid}, 0o600, tag="hub", state_owned=True)
         return hid
@@ -407,12 +469,55 @@ def _old_json(obj: list) -> bytes:
     return json.dumps(obj, indent=2).encode("utf-8")
 
 
+_STORE_CODES = {                    # GL guard code per pairing/station state list file
+    "devices.json": "C13",
+    "pending.json": "C14",
+    "spent.json": "C14",
+    "pc-sync-bindings.json": "C16",
+    "station-requests.json": "C15",
+}
+
+
+def _guard_list(name: str) -> Path:
+    """Guard a state list file by its XML store path before any read, write, or directory creation."""
+    from . import datastore_mode
+    from .profiles import statexml
+    f = config.paths().state / name
+    if _list_in_db(name):
+        return f
+    datastore_mode.guard_store(_STORE_CODES[name], statexml.xml_path(f), backend="file")
+    return f
+
+
+def _list_in_db(name: str) -> bool:
+    """True when the state list `name` lives in PostgreSQL (the guard is made there)."""
+    from . import moved_store
+    code = _STORE_CODES.get(name)
+    if code is None:
+        raise ValueError(f"unknown pairing store {name!r}")
+    return moved_store.in_database(code)
+
+
+def _db() -> bool:
+    """True when the pairing stores live in PostgreSQL (ENTERPRISE_PG, no demo)."""
+    from . import moved_store
+    return moved_store.in_database("C13")
+
+
+def _guard_lists(*names: str) -> None:
+    """Guard one or more state list stores before acquiring _locked() or creating state directories."""
+    for name in names:
+        _guard_list(name)
+
+
 def _read(name: str) -> list:
     """A state list file (`devices.json`, `pending.json`, `spent.json`, `station-requests.json`), given by its JSON name:
     its XML form when there is one, else the JSON form (moved to XML on the way); a JSON that an older release
     changed after this code wrote it wins once."""
     from .profiles import statexml
-    f = config.paths().state / name
+    if _list_in_db(name):
+        return _db_read(name)
+    f = _guard_list(name)
     # never through a link: root (modules apply) reads these too, in a folder the service user owns
     names = (f, statexml.xml_path(f), f.with_name(f.name + ".sha256"))
     _refuse_links(names)
@@ -440,9 +545,179 @@ def _write(name: str, obj: list) -> None:
     shape as v0.6.2, a hash beside it): `update --rollback` keeps the pairings and the open codes. An older
     release's change to the JSON wins once on the next read."""
     from .profiles import statexml
-    state = config.paths().state
-    state.mkdir(parents=True, exist_ok=True)
-    statexml.write_list(state / name, obj, 0o600, state_owned=True, old_format=_old_json)
+    if _list_in_db(name):
+        _db_write(name, obj)
+        return
+    f = _guard_list(name)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    statexml.write_list(f, obj, 0o600, state_owned=True, old_format=_old_json)
+
+
+# ---- ENTERPRISE_PG: the same lists in the devices schema (migration 0057), one transaction under _locked()
+
+_DEVICE_COLUMNS = {"id": "device_id", "name": "name", "hash": "token_hash", "scope": "scope", "role": "role"}  # record key: column
+_DEVICE_TIMES = {"paired": "paired_at", "last_seen": "last_seen_at", "expires": "expires_at",
+                 "claimed": "claimed_at"}  # record time (epoch seconds): timestamptz column
+_REQUEST_SECRETS = ("secret", "token")  # station request fields sealed in ops.sealed_secret (store C15)
+_SEALED_BY = "hub"  # `updated_by` of the sealed station request secrets when no person or device acts
+
+
+def _at(t) -> dt.datetime | None:
+    """Epoch seconds as a timestamptz value."""
+    return None if t is None else dt.datetime.fromtimestamp(float(t), dt.timezone.utc)
+
+
+def _epoch(v) -> float | None:
+    """A timestamptz value as epoch seconds, as the files hold times."""
+    return None if v is None else v.timestamp()
+
+
+def _tables():
+    """The Records of each state list in the database."""
+    from . import moved_store
+    forms = moved_store.forms()
+    return {
+        "devices.json": forms.Records("devices.paired_device", ("device_id",), json_columns=("body",)),
+        "pending.json": forms.Records("devices.pairing_invite", ("code_hmac",)),
+        "spent.json": forms.Records("devices.pairing_spent_code", ("code_hmac", "spent_at")),
+        _PC_SYNC_BINDINGS: forms.Records("devices.pc_sync_binding", ("session_hash",)),
+        "station-requests.json": forms.Records("devices.station_request", ("row_id",), json_columns=("body",)),
+    }
+
+
+@contextmanager
+def _db_tx(write: bool):
+    """The transaction of _locked() when one is open, else one of its own (a read outside the lock: the CLI)."""
+    from . import moved_store
+    held = _TX.get()
+    if held is not None:
+        yield held
+        return
+    with (moved_store.write() if write else moved_store.read()) as tx:
+        yield tx
+
+
+def _device_row(d: dict) -> dict:
+    row = {col: d.get(k) for k, col in _DEVICE_COLUMNS.items()}
+    row.update({col: _at(d.get(k)) for k, col in _DEVICE_TIMES.items()})
+    row["body"] = {k: v for k, v in d.items() if k not in _DEVICE_COLUMNS and k not in _DEVICE_TIMES}
+    return row
+
+
+def _device_of(row: dict) -> dict:
+    d = {"id": row["device_id"], "name": row["name"], "hash": row["token_hash"]}
+    for k, col in _DEVICE_TIMES.items():
+        if row[col] is not None or k != "expires":      # the files hold None for these, but never an absent expiry
+            d[k] = _epoch(row[col])
+    for k in ("scope", "role"):
+        if row[k] is not None:
+            d[k] = row[k]
+    d.update(row["body"] or {})
+    return d
+
+
+def _db_read(name: str) -> list:
+    """The state list `name` from its table, in the shape the file holds (a pending code as its `digest`)."""
+    table = _tables()[name]
+    with _db_tx(False) as tx:
+        if name == "devices.json":
+            return [_device_of(r) for r in table.rows(tx, order=("expires_at", "device_id"))]
+        if name == "pending.json":
+            return [{"digest": r["code_hmac"], "device": r["device_id"], "expires": _epoch(r["expires_at"]),
+                     "attempts": r["attempts"]} for r in table.rows(tx, order=("expires_at", "code_hmac"))]
+        if name == "spent.json":
+            return [{"hash": r["code_hmac"], "at": _epoch(r["spent_at"])} for r in table.rows(tx)]
+        if name == _PC_SYNC_BINDINGS:
+            return [{"session": r["session_hash"], "device": r["device_id"], "at": _epoch(r["verified_at"])}
+                    for r in table.rows(tx, order=("verified_at", "session_hash"))]
+        from . import moved_store
+        sealed = moved_store.forms().Sealed("C15")
+        out = []
+        for r in table.rows(tx):
+            item = dict(r["body"])
+            for field in _REQUEST_SECRETS:
+                value = sealed.get(tx, f"{r['row_id']}:{field}")
+                if value is not None:
+                    item[field] = value
+            out.append(item)
+        return out
+
+
+def _sync(tx, table, rows: list[dict]) -> None:
+    """Make `table` hold exactly `rows`: drop the rows not given, write the new and the changed ones."""
+    old = {tuple(r[c] for c in table.key): r for r in table.rows(tx)}
+    new = {tuple(r[c] for c in table.key): r for r in rows}
+    for key in old.keys() - new.keys():
+        table.delete(tx, dict(zip(table.key, key)))
+    for key, row in new.items():
+        if key not in old or any(old[key].get(c) != v for c, v in row.items()):
+            table.put(tx, row)
+
+
+def _db_write(name: str, obj: list) -> None:
+    """Store the state list `name` as `obj`, in the open transaction of _locked()."""
+    table = _tables()[name]
+    with _db_tx(True) as tx:
+        if name == "devices.json":
+            _sync(tx, table, [_device_row(d) for d in obj])
+        elif name == "pending.json":
+            def digest(code: str) -> str:      # only a code in clear needs the key; read entries hold their digest
+                return _digester()(code)
+            _sync(tx, table, [{"code_hmac": _pending_digest(p, digest), "device_id": p["device"],
+                               "expires_at": _at(p["expires"]), "attempts": p["attempts"]} for p in obj])
+        elif name == "spent.json":
+            _sync(tx, table, [{"code_hmac": e["hash"], "spent_at": _at(e["at"])} for e in obj])
+        elif name == _PC_SYNC_BINDINGS:
+            _sync(tx, table, [{"session_hash": r["session"], "device_id": r.get("device"), "verified_at": _at(r["at"])}
+                              for r in obj])
+        else:
+            # a handful of rows: written whole, their secrets sealed again under the new row numbers
+            from . import moved_store
+            sealed = moved_store.forms().Sealed("C15")
+            kept = _sealed_requests(tx, table, sealed)
+            for key in sealed.keys(tx):
+                sealed.delete(tx, key)
+            table.delete(tx, {})
+            for r in obj:
+                body = {k: v for k, v in r.items() if k not in _REQUEST_SECRETS}
+                row_id = table.add(tx, {"id": r["id"], "request_id": r["request_id"], "state": r["state"],
+                                        "expires_at": _at(r.get("expires", 0)), "body": body}, returning="row_id")
+                for field in _REQUEST_SECRETS:
+                    if r.get(field) is not None:
+                        old = kept.get((r["id"], r["request_id"], field))
+                        # an unchanged secret keeps who sealed it; only a changed one names this change's actor
+                        by = old[1] if old is not None and old[0] == str(r[field]) else \
+                            event_sink.actor_ref(default=_SEALED_BY)
+                        sealed.put(tx, f"{row_id}:{field}", str(r[field]), actor=by)
+
+
+def _sealed_requests(tx, table, sealed) -> dict:
+    """The station requests' sealed secrets as stored: (id, request id, field) -> (value, updated_by)."""
+    out = {}
+    for row in table.rows(tx):
+        for field in _REQUEST_SECRETS:
+            key = f"{row['row_id']}:{field}"
+            stored = sealed.records.get(tx, key)
+            if stored is not None:
+                out[(row["id"], row["request_id"], field)] = (sealed.get(tx, key), stored["updated_by"])
+    return out
+
+
+def _db_hub_id() -> str:
+    """C12 in devices.hub: made once, by the first caller; a second caller that loses the race reads the winner's."""
+    from . import moved_store
+    table = moved_store.forms().Records("devices.hub", ("singleton",))
+    if _lockless():    # the web unit and an open write go straight to the write below
+        with moved_store.read() as tx:
+            row = table.get(tx, True)
+        if row is not None:
+            return row["hub_id"]
+    with moved_store.write() as tx:
+        row = table.get(tx, True)
+        if row is None:
+            table.add_new(tx, {"singleton": True, "hub_id": uuid.uuid4().hex})
+            row = table.get(tx, True)
+    return row["hub_id"]
 
 
 def _hash(token: str) -> str:
@@ -450,20 +725,56 @@ def _hash(token: str) -> str:
 
 
 def _spent_read(now: float) -> list:
-    """spent.json without entries past SPENT_KEEP. It holds the hash of a code, never the code."""
+    """spent.json without entries past SPENT_KEEP. It holds the digest of a code, never the code."""
     return [e for e in _read("spent.json") if e["at"] > now - SPENT_KEEP]
 
 
-def _spent_add(spent: list, codes: list, at: float) -> list:
-    return spent + [{"hash": _hash(c), "at": at} for c in codes]
+def _spent_add(spent: list, digests: list, at: float) -> list:
+    """`spent` with the code digests `digests` (see _digester) added as spent at `at`."""
+    return spent + [{"hash": d, "at": at} for d in digests]
 
 
-def _fresh_code(live: list, spent_hashes: set) -> str:
-    """A six-digit code that no live pairing holds and no recent one spent; after CODE_TRIES draws the last one stands
-    (a pairing is never refused for the code's sake)."""
+def _digester():
+    """The digest of a pairing code as the store keeps it: its SHA-256 in the files; in ENTERPRISE_PG the HMAC
+    (master key) of that SHA-256 (devices.pairing_invite and pairing_spent_code hold no code in clear)."""
+    if not _list_in_db("pending.json"):
+        return _hash
+    from .enterprise import secrets_store
+    keyed = secrets_store.keyed_digester(b"spoolwarden pairing code\n")
+
+    def digest(code: str) -> str:
+        return keyed(_hash(code).encode("ascii"))
+    return digest
+
+
+def _pending_digest(p: dict, digest) -> str:
+    """The digest of a pending entry's code: the files keep the code, the database only its digest."""
+    return p["digest"] if "digest" in p else digest(p["code"])
+
+
+def _stored_digest(p: dict) -> str:
+    """`_pending_digest` that needs the master key only for a code in clear."""
+    return _pending_digest(p, lambda code: _digester()(code))
+
+
+def _pending_entry(code: str, digest) -> dict:
+    """The stored part of a new pending code: the code itself in the files, its digest in the database."""
+    return {"code": code} if digest is _hash else {"digest": digest(code)}
+
+
+def _same_at(a, b) -> bool:
+    """Two stored times are the same; the database keeps microseconds, so a time read back may differ below that."""
+    if a == b:
+        return True
+    return isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) < 1e-6
+
+
+def _fresh_code(taken: set, digest) -> str:
+    """A six-digit code whose digest no live pairing holds and no recent one spent; after CODE_TRIES draws the last one
+    stands (a pairing is never refused for the code's sake)."""
     for _ in range(CODE_TRIES):
         code = f"{secrets.randbelow(1_000_000):06d}"
-        if code not in live and _hash(code) not in spent_hashes:
+        if digest(code) not in taken:
             break
     return code
 
@@ -483,10 +794,74 @@ def _load_devices() -> list:
     return kept
 
 
+def _devices_seen() -> list:
+    """The devices for a caller that writes nothing, inside `_looking()`. ENTERPRISE_PG: an expired unclaimed token is
+    left out and the next writer purges it."""
+    if not _db():
+        return _load_devices()
+    now = time.time()
+    records = config.once("devices.json", lambda: _read("devices.json"))    # a Checks request lists them twice
+    return [d for d in records if d.get("claimed") is not None or d.get("expires", 0) > now]
+
+
+_NAMES: contextvars.ContextVar = contextvars.ContextVar("pairing_names", default=None)  # {device id: name} of a request
+
+
+@contextmanager
+def one_request():
+    """Around a request that only reads (GET, HEAD): `authorize` may answer without the lock there, and the name it saw
+    serves `device_name` too."""
+    token = _NAMES.set({})
+    try:
+        yield
+    finally:
+        _NAMES.reset(token)
+
+
+def device_name(device_id: str) -> str | None:
+    """The name of claimed device `device_id` (None: no such device)."""
+    seen = _NAMES.get()
+    if seen is not None and device_id in seen:
+        return seen[device_id]
+    return next((d.get("name") for d in devices() if d.get("id") == device_id), None)
+
+
+def _saw(d: dict) -> None:
+    seen = _NAMES.get()
+    if seen is not None:
+        seen[d["id"]] = d.get("name")
+
+
+def _client_change(d: dict, parsed_client) -> tuple | None:
+    """The (kind, version) the record of `d` must take from this caller, else None."""
+    if parsed_client is None:
+        return None
+    ckind, cver = parsed_client
+    if device_type(d) == "station":
+        ckind = "station"
+    return None if (d.get("kind"), d.get("version")) == (ckind, cver) else (ckind, cver)
+
+
+def _unchanged_answer(h: str, parsed_client) -> tuple | None:
+    """ENTERPRISE_PG, no lock: the answer of `authorize` for a known device with nothing to write; None for every other
+    token, and `authorize` takes the lock and reads again. An unknown one goes there too: what it gets while the database
+    takes no writes is a refusal, not "no such device"."""
+    now = time.time()
+    d = next((d for d in _devices_seen() if hmac.compare_digest(d["hash"], h)), None)
+    if (d is None or d.get("claimed") is None or d["last_seen"] is None or now - d["last_seen"] > LAST_SEEN_STALE
+            or _client_change(d, parsed_client) is not None):
+        return None
+    _saw(d)
+    result = (d["id"], _authorization_scope(d))
+    log.debug("pairing token verified: device_id=%s kind=%s", result[0], result[1] or "phone")
+    return result
+
+
 def issue(device_hint: str = "", role: str | None = None, scope: str | None = None) -> Pairing:
     """A new pairing for a device named `device_hint`. `scope` ("station") limits its token to that scope's routes; it is
     given here, never read from the name. `role` marks what the device is for routes that serve only
     one kind of device ("web": the web unit's pairing, made by `modules apply` as root; see role_of)."""
+    _guard_lists("devices.json", "pending.json", "spent.json")
     cert = config.paths().etc / "cert.pem"
     try:
         cert_pem = cert.read_bytes()
@@ -499,9 +874,11 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
     with _locked():
         now = time.time()
         token = _new_token()
+        digest = _digester()
         pending = _read("pending.json")
         spent = _spent_read(now)
-        code = _fresh_code([p["code"] for p in pending if p["expires"] > now], {e["hash"] for e in spent})
+        code = _fresh_code({_pending_digest(p, digest) for p in pending if p["expires"] > now} | {e["hash"] for e in spent},
+                           digest)
         expires = now + TOKEN_TTL
         device_id = uuid.uuid4().hex[:12]
 
@@ -520,10 +897,10 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
         })
         _write("devices.json", devs)
 
-        spent = _spent_add(spent, [p["code"] for p in pending if p["expires"] <= now], now)
+        spent = _spent_add(spent, [_pending_digest(p, digest) for p in pending if p["expires"] <= now], now)
         pending = [p for p in pending if p["expires"] > now]
         _write("spent.json", spent)
-        pending.append({"code": code, "device": device_id, "expires": expires, "attempts": 0})
+        pending.append({**_pending_entry(code, digest), "device": device_id, "expires": expires, "attempts": 0})
         _write("pending.json", pending)
 
     log.debug("pairing issued: device_id=%s kind=%s", device_id, scope or role or "phone")
@@ -532,55 +909,117 @@ def issue(device_hint: str = "", role: str | None = None, scope: str | None = No
         {"h": f"{short_hostname()}.local", "p": port, "t": token, "fp": fp, "ip": local_ips()},
         doseq=True,
     )
-    return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}")
+    return Pairing(token=token, code=code, expires=expires, qr=f"fkit://pair?{query}", device_id=device_id)
 
 
-def redeem_code(code: str) -> str:
+def redeem_code(code: str | Pairing) -> str:
+    """Redeem a submitted code or the Hub's own just-issued station pairing."""
+    issued = code if isinstance(code, Pairing) else None
+    if issued is not None:
+        code = issued.code
+    _guard_lists("pending.json", "spent.json", "devices.json")
     with _locked():
         now = time.time()
+        digest = _digester()
         allp = _read("pending.json")
-        expired_codes = [p["code"] for p in allp if p["expires"] <= now]
+        raw_spent = _read("spent.json")
+        expired_codes = [_pending_digest(p, digest) for p in allp if p["expires"] <= now]
         if expired_codes:
             log.debug("pairing code expired: count=%d", len(expired_codes))
         pending = [p for p in allp if p["expires"] > now]
-        spent = _spent_add(_spent_read(now), expired_codes, now)
+        spent = _spent_add([e for e in raw_spent if e["at"] > now - SPENT_KEEP], expired_codes, now)
+        _guard_lists("pending.json", "spent.json", "devices.json")
         well_formed = isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code)
         match = None
         if well_formed:
-            match = next((p for p in pending if hmac.compare_digest(p["code"], code)), None)
+            given = digest(code)
+            match = next((p for p in pending if hmac.compare_digest(_pending_digest(p, digest), given)), None)
+        if issued is not None and (match is None or match["device"] != issued.device_id):
+            # The Hub already issued this code. A competing decision may have retired it
+            # or it may now belong to somebody else. Neither case is a public guess.
+            raise CodeSpent("station pairing code no longer active")
         if match is None:
             # A wrong guess counts against every live code; at the limit a code is dropped.
             for p in pending:
                 p["attempts"] += 1
-            dropped = [p["code"] for p in pending if p["attempts"] >= MAX_ATTEMPTS]
+            dropped = [_pending_digest(p, digest) for p in pending if p["attempts"] >= MAX_ATTEMPTS]
             if dropped:
                 log.debug("pairing code lockout: count=%d", len(dropped))
             spent = _spent_add(spent, dropped, now)
             _write("pending.json", [p for p in pending if p["attempts"] < MAX_ATTEMPTS])
             _write("spent.json", spent)
-            if well_formed and any(hmac.compare_digest(e["hash"], _hash(code)) for e in spent):
+            if well_formed and any(hmac.compare_digest(e["hash"], given) for e in spent):
                 log.debug("pairing code rejected: reason=spent")
                 raise CodeSpent("pairing code expired or already used")
             log.debug("pairing code rejected: reason=invalid")
             raise PairingError("invalid, expired or locked pairing code")
-        pending.remove(match)
-        _write("pending.json", pending)
-        _write("spent.json", _spent_add(spent, [match["code"]], now))
         devs = _load_devices()
-        token = _new_token()
-        for d in devs:
-            if d["id"] == match["device"]:
-                d["hash"] = _hash(token)
-                d["paired"] = d["claimed"] = d["last_seen"] = now
-                _write("devices.json", devs)
-                kind = device_type(d) or d.get("role") or "phone"
-                log.debug("pairing code verified: device_id=%s kind=%s", d["id"], kind)
-                emit_args = ("device.paired", {"type": "device", "id": d["id"], "name": d.get("name", "")}, {"kind": kind})
-                break
-        else:
+        target = next((d for d in devs if d["id"] == match["device"]), None)
+        if target is None:
             log.debug("pairing code rejected: device_id=%s reason=device_missing", match["device"])
             raise PairingError("device for this code no longer exists")
-    event_sink.emit(*emit_args)
+        match_copy = copy.deepcopy(match)
+        orig_target = {k: target.get(k) for k in ("hash", "paired", "claimed", "last_seen")}
+        code_hash = _pending_digest(match, digest)
+        pending.remove(match)
+        _write("pending.json", pending)
+        _write("spent.json", _spent_add(spent, [code_hash], now))
+        token = _new_token()
+        token_hash = _hash(token)
+        target["hash"] = token_hash
+        target["paired"] = target["claimed"] = target["last_seen"] = now
+        _write("devices.json", devs)
+        kind = device_type(target) or target.get("role") or "phone"
+        log.debug("pairing code verified: device_id=%s kind=%s", target["id"], kind)
+        emit_args = ("device.paired", {"type": "device", "id": target["id"], "name": target.get("name", "")}, {"kind": kind})
+        if _db():
+            # in the transaction of _locked() (T05-4): an event that cannot be inserted undoes the redeem with it
+            event_sink.emit(*emit_args)
+            return token
+    try:
+        event_sink.emit(*emit_args)
+    except Exception as exc:
+        from . import datastore_mode
+        if isinstance(exc, datastore_mode.DatastoreRefused):
+            try:
+                with _locked():
+                    _guard_lists("pending.json", "spent.json", "devices.json")
+                    cur_devs = _read("devices.json")
+                    cur_target = next((d for d in cur_devs if d.get("id") == match_copy["device"]), None)
+                    # A concurrent revocation or token change wins. Its code must stay spent.
+                    if cur_target is None or not hmac.compare_digest(str(cur_target.get("hash", "")), token_hash):
+                        raise
+                    cur_pending = _read("pending.json")
+                    if not any(
+                        isinstance(p, dict)
+                        and p.get("device") == match_copy["device"]
+                        and hmac.compare_digest(_pending_digest(p, digest), code_hash)
+                        for p in cur_pending
+                    ):
+                        cur_pending.append(match_copy)
+                        _write("pending.json", cur_pending)
+
+                    cur_spent = _read("spent.json")
+                    removed_spent = False
+                    kept_spent = []
+                    for entry in cur_spent:
+                        if (
+                            not removed_spent
+                            and isinstance(entry, dict)
+                            and hmac.compare_digest(str(entry.get("hash", "")), code_hash)
+                            and _same_at(entry.get("at"), now)
+                        ):
+                            removed_spent = True
+                            continue
+                        kept_spent.append(entry)
+                    if removed_spent:
+                        _write("spent.json", kept_spent)
+
+                    cur_target.update(orig_target)
+                    _write("devices.json", cur_devs)
+            except datastore_mode.DatastoreRefused:
+                pass
+        raise
     return token
 
 
@@ -608,34 +1047,44 @@ def authorize(token: str, client: str | None = None) -> tuple[str, str | None] |
     parsed_client = parse_client_header(client)
     emit_args = None
     result = None
+    _guard_lists("devices.json")
+    # only for a request that reads (`one_request`): every other caller takes the lock, which also proves a write role.
+    # Not for a session's or a service account's token: it is no device's, and the extra read buys nothing
+    if _NAMES.get() is not None and not token.startswith(("fks_", "fka_", "fk_")) and _lockless():
+        known = _unchanged_answer(h, parsed_client)
+        if known is not None:
+            return known
     with _locked():
         devs = _load_devices()
         for d in devs:
             if hmac.compare_digest(d["hash"], h):
                 now = time.time()
                 dirty = False
-                if parsed_client is not None:
-                    ckind, cver = parsed_client
-                    if device_type(d) == "station":
-                        ckind = "station"
-                    if (d.get("kind"), d.get("version")) != (ckind, cver):
-                        d["kind"], d["version"] = ckind, cver
-                        dirty = True
+                change = _client_change(d, parsed_client)
+                if change is not None:
+                    d["kind"], d["version"] = change
+                    dirty = True
                 if d.get("claimed") is None:
+                    _guard_lists("pending.json", "spent.json", "devices.json")
                     d["claimed"] = d["paired"] = d["last_seen"] = now
                     allp = _read("pending.json")
                     pend = [p for p in allp if p["device"] != d["id"]]
                     _write("pending.json", pend)   # the QR claim uses the code up
-                    _write("spent.json", _spent_add(_spent_read(now), [p["code"] for p in allp if p["device"] == d["id"]], now))
+                    _write("spent.json", _spent_add(_spent_read(now), [_stored_digest(p) for p in allp
+                                                                       if p["device"] == d["id"]], now))
                     _write("devices.json", devs)
                     kind = device_type(d) or d.get("role") or "phone"
                     emit_args = ("device.paired", {"type": "device", "id": d["id"], "name": d.get("name", "")},
                                  {"kind": kind})
+                    if _db():       # in the transaction of _locked(): the claim and its event commit together
+                        event_sink.emit(*emit_args)
+                        emit_args = None
                 elif d["last_seen"] is None or now - d["last_seen"] > LAST_SEEN_STALE:
                     d["last_seen"] = now
                     _write("devices.json", devs)
                 elif dirty:
                     _write("devices.json", devs)
+                _saw(d)
                 result = (d["id"], _authorization_scope(d))
                 log.debug("pairing token verified: device_id=%s kind=%s", result[0], result[1] or "phone")
                 break
@@ -670,6 +1119,7 @@ def remember_pc_sync_binding(session_id: str, device_id: str) -> None:
         return
     digest = _hash(session_id)
     now = time.time()
+    _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
     with _locked():
         if not any(d["id"] == device_id and d.get("claimed") is not None for d in _load_devices()):
             return
@@ -693,17 +1143,29 @@ def pc_sync_binding(session_id: str, legacy_owner: str | None) -> tuple[str, str
     if not session_id:
         return None
     digest = _hash(session_id)
-    with _locked():
+    _guard_lists(_PC_SYNC_BINDINGS, "devices.json")
+    with _looking():
         binding = next((row for row in _pc_sync_bindings(time.time()) if row["session"] == digest), None)
         if not binding or not binding.get("device"):
             return None
-        for device in _load_devices():
+        for device in _devices_seen():
             if device["id"] != binding["device"] or device.get("claimed") is None:
                 continue
             scope = _authorization_scope(device)
             if scope == PC_SYNC_SCOPE or (scope is None and device["id"] == legacy_owner):
-                return device["id"], scope
-    return None
+                break
+        else:
+            return None
+    now = time.time()
+    if device["last_seen"] is None or now - device["last_seen"] > LAST_SEEN_STALE:
+        with _locked():         # read again: the list may have changed since the read above
+            devs = _load_devices()
+            seen = next((d for d in devs if d["id"] == device["id"] and d.get("claimed") is not None), None)
+            if seen is None:
+                return None
+            seen["last_seen"] = now         # a PC that works by session only is in use
+            _write("devices.json", devs)
+    return device["id"], scope
 
 
 def check(token: str) -> str | None:
@@ -711,23 +1173,86 @@ def check(token: str) -> str | None:
     return got[0] if got else None
 
 
-def revoke(device_id: str) -> bool:
-    to_emit = []
+def _removed_events(gone: list, **data) -> list[tuple]:
+    """The `device.removed` events for the claimed devices among `gone`, each with the values of `data`."""
+    return [("device.removed", {"type": "device", "id": d["id"], "name": d.get("name", "")},
+             {"kind": device_type(d) or d.get("role") or "phone", **data}) for d in gone if d.get("claimed") is not None]
+
+
+def revoke(device_id: str, *, cancel_pending: bool = False) -> bool:
+    _guard_lists("devices.json")
+    if cancel_pending:
+        _guard_lists("pending.json", "spent.json")
     with _locked():
         devs = _load_devices()
+        if cancel_pending:
+            # A competing station decision can win between issue and redeem. Retire its
+            # predecessor's code under the same lock, including on a cleanup retry.
+            pending = _read("pending.json")
+            codes = [_stored_digest(p) for p in pending if p["device"] == device_id]
+            if codes:
+                now = time.time()
+                spent = _spent_read(now)
+                _guard_lists("devices.json", "pending.json", "spent.json")
+                _write("spent.json", _spent_add(spent, codes, now))
+                _write("pending.json", [p for p in pending if p["device"] != device_id])
         gone = [d for d in devs if d["id"] == device_id]
         kept = [d for d in devs if d["id"] != device_id]
         if len(kept) == len(devs):
             return False
         _write("devices.json", kept)
-        for d in gone:
-            if d.get("claimed") is not None:
-                kind = device_type(d) or d.get("role") or "phone"
-                to_emit.append(("device.removed", {"type": "device", "id": d["id"], "name": d.get("name", "")},
-                                {"kind": kind}))
+        to_emit = _removed_events(gone)
     for args in to_emit:
         event_sink.emit(*args)
     return True
+
+
+def expire_idle(limit: int) -> None:
+    """One look at the paired devices for `security.device_idle_days` (`limit` days; 0 is off, which drops the counts).
+    Days are counted, never worked out from times: a device gets one look in IDLE_LOOK, which adds a day when its
+    `last_seen` is the one of the look before and starts again when it is not. So a Hub that was off, a clock that jumped
+    or an old backup adds one day at most. A device at the limit is removed. The Hub's own pairings are not counted."""
+    from .web import slots
+    own = (slots.INTAKE_DEVICE, slots.CLI_DEVICE)
+    to_emit = []
+    _guard_lists("devices.json")
+    with _locked():
+        now = time.time()
+        kept, dirty = [], False
+        for d in _load_devices():
+            kept.append(d)
+            if not limit:
+                for key in _IDLE_KEYS:
+                    if key in d:
+                        del d[key]
+                        dirty = True
+                continue
+            if d.get("claimed") is None or d.get("role") == WEB_ROLE or d.get("name") in own:
+                continue
+            seen, at = d.get("last_seen") or 0, d.get("idle_at")
+            # a second of room: the database keeps `last_seen` to the microsecond only
+            used = at is None or abs(seen - (d.get("idle_seen") or 0)) >= 1
+            # seen later than now: the clock went back, and `authorize` leaves `last_seen` until the clock passes it
+            ahead = seen - now > LAST_SEEN_STALE
+            if at is None or now < at:
+                d.update(idle_days=d.get("idle_days", 0), idle_seen=d.get("idle_seen", seen), idle_at=now)
+                dirty = True
+            elif now - at >= IDLE_LOOK:
+                if used:
+                    d.update(idle_days=0, idle_seen=seen)
+                elif not ahead:
+                    d["idle_days"] = d.get("idle_days", 0) + 1
+                d["idle_at"] = now
+                dirty = True
+                used = False
+            if not used and not ahead and d.get("idle_days", 0) >= limit:
+                kept.pop()
+                to_emit += _removed_events([d], reason="idle", days=d["idle_days"])
+                dirty = True
+        if dirty:
+            _write("devices.json", kept)
+    for args in to_emit:
+        event_sink.emit(*args)
 
 
 PC_SYNC_SCOPE = "pc-sync"  # Server-issued device scope for the PC sync API.
@@ -742,8 +1267,9 @@ HA_CONTROL_ROLE = "ha-control"  # opt-in Home Assistant integration pairing with
 
 def role_of(device_id: str) -> str | None:
     """The `role` of a paired device's record (None: none set, or no such device)."""
-    with _locked():
-        for d in _load_devices():
+    _guard_lists("devices.json")
+    with _looking():
+        for d in _devices_seen():
             if d.get("id") == device_id:
                 r = d.get("role")
                 return r if isinstance(r, str) else None
@@ -753,6 +1279,7 @@ def role_of(device_id: str) -> str | None:
 def set_role_by_name(name: str, role: str) -> int:
     """Give `role` to every device named `name` that has none (the upgrade of pairings made before roles
     existed). Returns how many changed."""
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         n = 0
@@ -775,13 +1302,31 @@ def device_type(d: dict) -> str | None:
     return None
 
 
+def paired_in(tx, device_id: str) -> dict | None:
+    """ENTERPRISE_PG: the claimed pairing of `device_id` as the open write transaction `tx` reads it, {id, name,
+    scope, role}, or None once it was removed. The row is held (FOR SHARE) until `tx` ends, so an unpairing waits for
+    the change made in `tx`: the check of a device's right made inside the transaction that uses it (T05-3)."""
+    tx.cur.execute("SELECT name, scope, role FROM devices.paired_device"
+                   " WHERE device_id = %s AND claimed_at IS NOT NULL FOR SHARE", (str(device_id),))
+    row = tx.cur.fetchone()
+    return None if row is None else {"id": str(device_id), "name": row[0], "scope": row[1], "role": row[2]}
+
+
+def web_unit_in(tx, device_id: str) -> bool:
+    """ENTERPRISE_PG: True when `device_id` is still the web unit's pairing, read in `tx` (`paired_in`)."""
+    from .web.slots import INTAKE_DEVICE
+    d = paired_in(tx, device_id)
+    return d is not None and _authorization_scope(d) == WEB_ROLE and d["name"] != INTAKE_DEVICE
+
+
 def devices(*, include_capabilities: bool = False) -> list[dict]:
-    with _locked():
+    _guard_lists("devices.json")
+    with _looking():
         rows = [
             {**{k: d[k] for k in ("id", "name", "paired", "last_seen")}, "type": device_type(d),
              **({"kind": d["kind"]} if d.get("kind") else {}),
              **({"version": d["version"]} if d.get("version") else {})}
-            for d in _load_devices()
+            for d in _devices_seen()
             if d.get("claimed") is not None
         ]
     if include_capabilities:
@@ -814,6 +1359,7 @@ def record_station_hello(device_id: str, fp, port, version, plain=None) -> bool:
         return False
     if not re.fullmatch(r"[0-9a-f]{64}", fp) or not 1 <= port <= 65535 or len(version) > 40 or not version.isprintable():
         return False
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -834,6 +1380,7 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
         return False
     if not 1 <= port <= 65535 or len(version) > 40 or not version.isprintable():
         return False
+    _guard_lists("devices.json")
     with _locked():
         devs = _load_devices()
         for d in devs:
@@ -848,8 +1395,9 @@ def _record_plain(device_id: str, port, version: str, reason: str) -> bool:
 
 def station_plain_reason() -> str | None:
     """Why the Weigh Station that said hello last has no certificate (`plain` of its hello), else None."""
-    with _locked():
-        found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("plain_reason")]
+    _guard_lists("devices.json")
+    with _looking():
+        found = [d for d in _devices_seen() if d.get("claimed") is not None and device_type(d) == "station" and d.get("plain_reason")]
     return max(found, key=lambda x: x.get("hello_at") or 0)["plain_reason"] if found else None
 
 
@@ -857,8 +1405,9 @@ def station_info() -> dict | None:
     """`{"fp", "port", "version", "hello_at"}` for the Weigh Station pairing that said hello with a certificate, else
     None (no station paired, or only an older one that sends no fingerprint: plain HTTP). Raises AmbiguousStation when
     two pairings have one: the Hub has a single station address (unpair the one that is gone)."""
-    with _locked():
-        found = [d for d in _load_devices() if d.get("claimed") is not None and device_type(d) == "station" and d.get("fp")]
+    _guard_lists("devices.json")
+    with _looking():
+        found = [d for d in _devices_seen() if d.get("claimed") is not None and device_type(d) == "station" and d.get("fp")]
     if not found:
         return None
     if len(found) > 1:

@@ -189,7 +189,7 @@ def test_after_the_old_release_is_uninstalled_with_its_data_the_copy_goes_too(tm
     assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
     assert capsys.readouterr().out == ""
     assert not (local / "spoolwarden-sync").exists() and not (local / "filament-kit-sync").exists()
-    assert schtasks == [["schtasks", "/delete", "/tn", "Spoolwarden sync", "/f"]]
+    assert schtasks == [[cli.studio.system_tool("schtasks"), "/delete", "/tn", "Spoolwarden sync", "/f"]]
     runs = []
     monkeypatch.setattr(cli, "_dispatch", lambda args, dirs, *a: runs.append(dirs) or 0)
     assert cli.main(["--localappdata", str(local), "status"]) == 0   # nothing left to protect: it runs, unpaired
@@ -206,7 +206,7 @@ def test_after_the_old_release_is_uninstalled_without_its_data_both_folders_stay
     local = _rolled_back_then_old_uninstalled(tmp_path, monkeypatch, purged=False)
     assert cli.main(["--localappdata", str(local), "run", "--quiet"]) == 0
     assert (local / "spoolwarden-sync" / "token.bin").exists() and (local / "filament-kit-sync" / "token.bin").exists()
-    assert schtasks == [["schtasks", "/delete", "/tn", "Spoolwarden sync", "/f"]]
+    assert schtasks == [[cli.studio.system_tool("schtasks"), "/delete", "/tn", "Spoolwarden sync", "/f"]]
 
 
 def test_a_rolled_back_build_does_not_remove_its_task_while_the_old_release_is_there(tmp_path, monkeypatch,

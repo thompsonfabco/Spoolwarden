@@ -256,14 +256,16 @@ def test_after_going_back_0_7_7_still_parses_the_policy_of_a_hub_with_a_client(t
 def test_sync_switches_the_listener_off_only_when_no_printer_needs_it(monkeypatch):
     ran = []
     monkeypatch.setattr(apply, "execute", lambda actions: ran.append([(a.kind, a.arg) for a in actions]))
-    monkeypatch.setattr(takeover, "_port_holder", lambda: "free")
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("listener"))
     takeover.sync_clients(NATIVE, clients.EMPTY)
     assert ran[-1][0] == ("disable", takeover.UNIT)
     takeover.sync_clients({**NATIVE, "native_moonraker": SPEC}, clients.EMPTY)
-    assert ("disable", takeover.UNIT) not in ran[-1] and ("enable", takeover.UNIT) in ran[-1]
+    started, armed = ran[-2:]       # the closed start, then the arming on its own
+    assert ("disable", takeover.UNIT) not in started + armed and ("enable", takeover.UNIT) in started
+    assert [json.loads(arg[1])["armed"] for kind, arg in armed] == [True]
     takeover.sync_clients(NATIVE, _list(HA))
-    assert ("enable", takeover.UNIT) in ran[-1] and ("daemon_reload", "") in ran[-1]
-    monkeypatch.setattr(takeover, "_port_holder", lambda: "other")
+    assert ("enable", takeover.UNIT) in ran[-2] and ("daemon_reload", "") in ran[-2]
+    monkeypatch.setattr(takeover, "_look", lambda: takeover.PortLook("other", "foreign", "nginx, process 12"))
     count = len(ran)
     with pytest.raises(takeover.TakeoverError, match="Another program"):
         takeover.sync_clients(NATIVE, _list(HA))

@@ -6,6 +6,7 @@ a native adapter may call install() under the existing PC Sync single-instance l
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 from collections.abc import Callable, Mapping
 
 from . import store, zips
@@ -77,7 +79,12 @@ def _verified_lineage(files, target):
     return files.lineage
 
 
-def stage(dirs, target, files, row):
+def _completed(files, complete):
+    """The files as this PC writes them: with what its own adapter adds to the Hub's, after they were verified."""
+    return files if complete is None else {name: complete(data) for name, data in files.items()}
+
+
+def stage(dirs, target, files, row, complete=None):
     """Stage in a fresh local directory; never overwrite existing exports."""
     if not isinstance(target, str) or not _KEY.fullmatch(target) or row["target"] != target:
         raise ValueError("invalid export target")
@@ -87,11 +94,12 @@ def stage(dirs, target, files, row):
     trace = _verified_lineage(files, target)
     if trace and trace["manifest_sha256"] != row["manifest_sha256"]:
         raise ValueError("stage manifest changed")
+    files = _completed(files, complete)
     base = dirs.base / "exports"
-    base.mkdir(mode=0o700, exist_ok=True)
-    if base.is_symlink():
+    store.win_long_path(base).mkdir(mode=0o700, exist_ok=True)
+    if store.win_long_path(base).is_symlink():
         raise ValueError("linked export directory")
-    dest = Path(tempfile.mkdtemp(prefix=target + "-", dir=base))
+    dest = store.plain_path(tempfile.mkdtemp(prefix=target + "-", dir=store.win_long_path(base, tree=True)))
     for name, data in files.items():
         store._write_atomic(dest / name, data)
     store._write_atomic(dest / ".receipt.json", json.dumps({
@@ -106,6 +114,16 @@ class NativeFolderMissing(ValueError):
     """The slicer has not created its preset folder yet (never started on this PC)."""
 
 
+class SlicerOpen(ValueError):
+    """The slicer is running, so nothing is written; the message names it."""
+
+
+class ReceiptUnusable(ValueError):
+    """No preset can be installed or restored until what the text says is done; the text is meant for the user."""
+
+    rows: tuple = ()  # local_status: the rows it had read before the receipt stopped it
+
+
 @dataclass(frozen=True)
 class NativeAdapter:
     key: str
@@ -114,9 +132,12 @@ class NativeAdapter:
     destination: Callable[[], Path]  # trusted local discovery, never a server value
     running: Callable[[], bool]  # native process detection
     validate: Callable[[str, bytes], None]  # native format and compatibility check
+    name: str = "the slicer"  # what a refusal calls it while it is open
+    complete: Callable[[bytes], bytes] | None = None  # settings this PC adds to a downloaded preset
 
 
 def _read_native(path):
+    path = store.win_long_path(path)
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -142,50 +163,92 @@ def _valid_name(name, format):
     return bool(dot and suffix == format and zips._safe_name(stem + ".json"))
 
 
-def _receipt(adapter, state_dir):
+def _command(adapter):
+    return f"spoolwarden-sync recover --target {adapter.key} --reconcile"
+
+
+def _parse(raw, adapter):
+    """A receipt's content. ValueError: it is damaged. ReceiptUnusable: a newer PC Sync made it, so it stays."""
+    if len(raw) > 2 << 20:
+        raise ValueError("install receipt too large")
+    record = json.loads(raw)
+    if not isinstance(record, dict) or "version" not in record:
+        raise ValueError("invalid install receipt")
+    schema = record.get("schema_version")
+    if record["version"] != 1 or (type(schema) is int and schema > adapter.schema_version):
+        raise ReceiptUnusable(f"{adapter.name}'s install receipt was made by a newer PC Sync, update this one.")
+    if schema != adapter.schema_version or not isinstance(record.get("destination"), str):
+        raise ValueError("invalid install receipt")
+    record.setdefault("previous", {})
+    for field in ("owned", "previous"):
+        values = record.get(field)
+        if (not isinstance(values, dict) or len(values) > MAX_FILES
+                or any(not _valid_name(k, adapter.format) or not isinstance(v, str)
+                       or not _DIGEST.fullmatch(v) for k, v in values.items())):
+            raise ValueError("invalid install receipt")
+    released = record.get("released", [])
+    if not isinstance(released, list) or any(not _valid_name(name, adapter.format) for name in released):
+        raise ValueError("invalid install receipt")
+    pending = record.get("pending")
+    if pending is not None and (
+            not isinstance(pending, dict) or not _valid_name(pending.get("name"), adapter.format)
+            or not isinstance(pending.get("after"), str) or not _DIGEST.fullmatch(pending["after"])
+            or pending.get("before") != record["owned"].get(pending["name"])
+            or pending.get("operation", "install") not in ("install", "restore")):
+        raise ValueError("invalid pending receipt")
+    return record
+
+
+def _load(adapter, state_dir):
+    """Today's preset folder, the receipt and its path, and what is wrong with it: None, "damaged" (no content
+    then) or "folder" (it was written for another folder, which is never read or written)."""
     if (type(adapter) is not NativeAdapter or not isinstance(adapter.key, str)
             or not _KEY.fullmatch(adapter.key) or adapter.format not in ("json", "ini")
             or type(adapter.schema_version) is not int or not 1 <= adapter.schema_version <= 1000):
         raise ValueError("invalid native adapter")
-    dest = Path(adapter.destination())
-    if dest.is_absolute() and not dest.exists():
+    try:
+        dest = Path(adapter.destination())
+    except KeyError as exc:
+        raise ReceiptUnusable(f"{exc.args[0]} is not set, so {adapter.name}'s preset folder is unknown.") from None
+    except ValueError as exc:
+        raise ReceiptUnusable(str(exc)) from None
+    if dest.is_absolute() and not store.win_long_path(dest).exists():
         # RTA-X0237: name the folder so the user knows to start the slicer once.
         raise NativeFolderMissing(
             f"The slicer's preset folder {dest} does not exist yet. "
             "Start the slicer once so it creates the folder, then run this again.")
-    if not dest.is_absolute() or dest.resolve() != dest or not dest.is_dir():
+    if not dest.is_absolute() or store.resolved_plain(dest) != dest or not store.win_long_path(dest).is_dir():
         raise ValueError("native directory is not a trusted existing folder")
     state_dir = Path(state_dir).absolute()
-    if state_dir.resolve() != state_dir:
+    if store.resolved_plain(state_dir) != state_dir:
         raise ValueError("linked install state")
     ledger = state_dir / (adapter.key + ".json")
-    if ledger.is_symlink():
+    if store.win_long_path(ledger).is_symlink():
         raise ValueError("linked install receipt")
     record = {"version": 1, "destination": str(dest), "schema_version": adapter.schema_version,
               "owned": {}, "pending": None, "previous": {}}
-    if ledger.exists():
-        with ledger.open("rb") as f:
+    fault = None
+    if store.win_long_path(ledger).exists():
+        with store.win_long_path(ledger).open("rb") as f:
             raw = f.read((2 << 20) + 1)
-        if len(raw) > 2 << 20:
-            raise ValueError("install receipt too large")
-        record = json.loads(raw)
-        if (not isinstance(record, dict) or record.get("version") != 1
-                or record.get("destination") != str(dest) or record.get("schema_version") != adapter.schema_version):
-            raise ValueError("install receipt needs reconciliation")
-        record.setdefault("previous", {})
-        for field in ("owned", "previous"):
-            values = record.get(field)
-            if (not isinstance(values, dict) or len(values) > MAX_FILES
-                    or any(not _valid_name(k, adapter.format) or not isinstance(v, str)
-                           or not _DIGEST.fullmatch(v) for k, v in values.items())):
-                raise ValueError("invalid install receipt")
-        pending = record.get("pending")
-        if pending is not None and (
-                not isinstance(pending, dict) or not _valid_name(pending.get("name"), adapter.format)
-                or not isinstance(pending.get("after"), str) or not _DIGEST.fullmatch(pending["after"])
-                or pending.get("before") != record["owned"].get(pending["name"])
-                or pending.get("operation", "install") not in ("install", "restore")):
-            raise ValueError("invalid pending receipt")
+        try:
+            record = _parse(raw, adapter)
+        except ReceiptUnusable:
+            raise
+        except (ValueError, RecursionError):
+            record, fault = None, "damaged"
+        else:
+            if record["destination"] != str(dest):
+                fault = "folder"
+    return dest, state_dir, ledger, record, fault
+
+
+def _receipt(adapter, state_dir):
+    """The usable receipt; ReceiptUnusable when it is damaged or was written for another folder."""
+    dest, state_dir, ledger, record, fault = _load(adapter, state_dir)
+    if fault:
+        what = "is damaged" if fault == "damaged" else "was written for another preset folder"
+        raise ReceiptUnusable(f"{adapter.name}'s install receipt {what}. To go on, run: {_command(adapter)}")
     return dest, state_dir, ledger, record
 
 
@@ -199,8 +262,8 @@ def _save(ledger, record):
 def _backup(state_dir, adapter, data):
     digest = _digest(data)
     folder = state_dir / (adapter.key + "-backups")
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if folder.resolve() != folder:
+    store.win_long_path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if store.resolved_plain(folder) != store.plain_path(folder):
         raise ValueError("linked native backup directory")
     path = folder / digest
     current = _current(path)
@@ -222,6 +285,8 @@ def _complete(record, pending):
     if pending.get("lineage"):
         lineage[name] = {**pending["lineage"], "state": pending.get("state", "installed")}
     record["owned"][name] = after
+    if name in record.get("released", []):
+        record["released"] = [other for other in record["released"] if other != name]
     if before is not None:
         record["previous"][name] = before
     record["pending"] = None
@@ -238,38 +303,109 @@ def _finish_update(adapter, ledger, record, pending):
     folder = ledger.parent / (adapter.key + "-backups")
     path = folder / retired
     try:
-        if folder.resolve() == folder and _current(path) == retired:
-            path.unlink()
+        if store.resolved_plain(folder) == store.plain_path(folder) and _current(path) == retired:
+            store.win_long_path(path).unlink()
     except (OSError, ValueError):
         logging.getLogger(__name__).warning("Could not retire an old preset backup")
 
 
-def reconcile(adapter, state_dir, *, apply=False):
-    """Resolve a pending receipt only when the live bytes prove the outcome.
+def _set_aside(ledger):
+    """Rename the receipt so that the next install starts an empty one; no earlier file is replaced."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    aside, number = ledger.with_name(f"{ledger.name}.old-{stamp}"), 1
+    while os.path.lexists(store.win_long_path(aside)):
+        number += 1
+        aside = ledger.with_name(f"{ledger.name}.old-{stamp}-{number}")
+    os.replace(store.win_long_path(ledger), store.win_long_path(aside))
+    if os.name != "nt":  # Windows cannot open a folder to sync it
+        with contextlib.suppress(OSError):
+            fd = os.open(ledger.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    return aside
 
-    Neither replay a write nor overwrite an ambiguous local file. A third
-    digest or an unexpectedly missing file requires human reconciliation.
+
+def reconcile(adapter, state_dir, *, apply=False, say=lambda text: None):
+    """Name what stops the installs and, with `apply`, end that state. Returns one word; `say` gets one sentence.
+
+    Never replay a write and never write, delete or take over a preset. A pending entry is closed as done or not
+    done only when the live bytes prove it; otherwise the file stays as it is and is no longer waited for.
     """
-    dest, _, ledger, record = _receipt(adapter, state_dir)
+    dest, _, ledger, record, fault = _load(adapter, state_dir)
+
+    def change():
+        if adapter.running():
+            raise SlicerOpen(f"close {adapter.name} before reconciling")
+
+    again = "run this again with --apply"
+    if fault == "folder":
+        old = record["destination"]
+        kept = False
+        for name, digest in record["owned"].items():
+            with contextlib.suppress(ValueError):
+                kept = kept or _current(dest / name) == digest
+        if kept:
+            if apply:
+                change()
+                record["destination"] = str(dest)
+                _save(ledger, record)
+                say(f"The receipt now belongs to {dest} instead of {old}; run --reconcile once more.")
+            else:
+                say(f"The presets are now in {dest} instead of {old}; {again} to move the receipt there.")
+            return "folder_moved"
+        reason = f"No installed preset stands unchanged in {dest}, and the receipt is for {old}"
+    elif fault == "damaged":
+        reason = f"The install receipt {ledger} is damaged"
+    if fault:
+        if apply:
+            change()
+            say(f"{reason}; it was set aside as {_set_aside(ledger).name}.")
+        else:
+            say(f"{reason}; {again} to set it aside and start an empty one.")
+        return "damaged" if fault == "damaged" else "new_folder"
+
     pending = record.get("pending")
     if pending is None:
+        say("No installation is open.")
         return "clean"
-    actual = _current(dest / pending["name"])
+    path = dest / pending["name"]
+    try:
+        actual = _current(path)
+    except ValueError:
+        actual = ""  # a link, a second name or too large: neither a digest nor a missing file
     if actual == pending["after"]:
         outcome = "completed"
     elif actual == pending.get("before"):
         outcome = "not_applied"
     else:
-        return "conflict"
+        outcome = "conflict"
     if apply:
-        if adapter.running():
-            raise ValueError("close the slicer before reconciling")
+        change()
         if outcome == "completed":
             pending["state"] = "recovered"
             _finish_update(adapter, ledger, record, pending)
         else:
+            if outcome == "conflict" and actual is not None:
+                # a write was cut off: the file stays the user's while it is there; once deleted it is written again
+                record["released"] = sorted({*record.get("released", []), pending["name"]})
             record["pending"] = None
             _save(ledger, record)
+    if outcome == "completed":
+        say(f"{path} was written and is now recorded." if apply
+            else f"{path} was written; {again} to record it.")
+    elif outcome == "not_applied":
+        say(f"{path} was not written and the entry is closed." if apply
+            else f"{path} was not written; {again} to close the entry.")
+    elif actual is None:
+        say(f"{path} was deleted and stays deleted." if apply
+            else f"{path} was deleted meanwhile; {again} to keep it deleted and let the other presets install.")
+    elif apply:
+        say(f"{path} was left as it is; if it is incomplete, delete it and install again.")
+    else:
+        say(f"{path} is neither the old nor the new version; {again} to leave it as it is and let the other "
+            "presets install.")
     return outcome
 
 
@@ -277,12 +413,13 @@ def local_status(adapter, dirs):
     """Read this PC's receipts offline and verify the bytes still at the reported locations."""
     rows = []
     stages = dirs.base / "exports"
-    if stages.is_dir() and stages.resolve() == stages.absolute():
-        for folder in sorted(stages.glob(adapter.key + "-*")):
+    if store.win_long_path(stages).is_dir() and store.resolved_plain(stages) == stages.absolute():
+        for found in sorted(store.win_long_path(stages, tree=True).glob(adapter.key + "-*")):
+            folder = stages / found.name
             receipt = folder / ".receipt.json"
-            if not receipt.is_file() or receipt.resolve() != receipt.absolute():
+            if not store.win_long_path(receipt).is_file() or store.resolved_plain(receipt) != receipt.absolute():
                 continue
-            with receipt.open("rb") as fh:
+            with store.win_long_path(receipt).open("rb") as fh:
                 raw = fh.read((2 << 20) + 1)
             if len(raw) > 2 << 20:
                 raise ValueError("stage receipt too large")
@@ -295,11 +432,18 @@ def local_status(adapter, dirs):
                 state = "staged" if _current(folder / name) == digest else "stage_changed"
                 rows.append((name, state, (doc.get("lineage") or {}).get("build_id")))
     state_dir = dirs.base / "native-installs"
-    if (state_dir / (adapter.key + ".json")).exists():
-        dest, _, _, record = _receipt(adapter, state_dir)
+    if store.win_long_path(state_dir / (adapter.key + ".json")).exists():
+        try:
+            dest, _, _, record = _receipt(adapter, state_dir)
+        except ReceiptUnusable as exc:
+            exc.rows = tuple(rows)
+            raise
         for name, digest in record["owned"].items():
             trace = record.get("lineage", {}).get(name) or {}
-            current = _current(dest / name)
+            try:
+                current = _current(dest / name)
+            except ValueError:
+                current = ""  # a link, a second name or too large
             state = trace.get("state", "installed") if current == digest else ("deleted_locally" if current is None else "local_edit")
             rows.append((name, state, trace.get("build_id")))
         pending = record.get("pending")
@@ -308,11 +452,17 @@ def local_status(adapter, dirs):
     return rows
 
 
+def _refuse_pending(adapter, record):
+    pending = record.get("pending")
+    if pending is not None:
+        raise ReceiptUnusable(f"The installation of {pending['name']} was interrupted. To go on, run: "
+                              f"{_command(adapter)}")
+
+
 def restore_previous(adapter, state_dir, name, *, apply=False):
     """Restore a previously managed version only if the current file is unedited."""
     dest, state_dir, ledger, record = _receipt(adapter, state_dir)
-    if record.get("pending") is not None or not _valid_name(name, adapter.format):
-        raise ValueError("install receipt needs reconciliation")
+    _refuse_pending(adapter, record)
     before = record["owned"].get(name)
     previous = record["previous"].get(name)
     if before is None or previous is None:
@@ -320,7 +470,7 @@ def restore_previous(adapter, state_dir, name, *, apply=False):
     if _current(dest / name) != before:
         return "conflict"
     backup = state_dir / (adapter.key + "-backups") / previous
-    if backup.parent.resolve() != backup.parent:
+    if store.resolved_plain(backup.parent) != store.plain_path(backup.parent):
         raise ValueError("linked native backup directory")
     data = _read_native(backup)
     if data is None or _digest(data) != previous:
@@ -329,7 +479,7 @@ def restore_previous(adapter, state_dir, name, *, apply=False):
     if not apply:
         return "restore"
     if adapter.running():
-        raise ValueError("close the slicer before restoring")
+        raise SlicerOpen(f"close {adapter.name} before restoring")
     current = _read_native(dest / name)
     if current is None or _digest(current) != before:
         return "conflict"
@@ -354,11 +504,14 @@ def install(adapter, files, state_dir, *, apply=False):
     trace = _verified_lineage(files, adapter.key)
     dest, state_dir, ledger, record = _receipt(adapter, state_dir)
     _files(files, adapter.format)
-    if record.get("pending") is not None:
-        raise ValueError("install receipt needs reconciliation")
+    _refuse_pending(adapter, record)
+    files = _completed(files, adapter.complete)
     owned = record["owned"]
+    for name in record.get("released", []):    # a cut-off write whose file is gone now: written as a new preset
+        if not os.path.lexists(store.win_long_path(dest / name)):
+            owned.pop(name, None)
     existing = {}
-    for path in dest.iterdir():
+    for path in store.win_long_path(dest, tree=True).iterdir():
         existing.setdefault(path.name.casefold(), []).append(path.name)
     plan = {}
     for name, data in sorted(files.items()):
@@ -367,7 +520,11 @@ def install(adapter, files, state_dir, *, apply=False):
         if names and names != [name]:
             plan[name] = "conflict"
             continue
-        current = _current(dest / name)
+        try:
+            current = _current(dest / name)
+        except ValueError:  # a link, a second name or too large: the user's, left alone
+            plan[name] = "conflict"
+            continue
         if current is None:
             plan[name] = "create" if name not in owned else "deleted_locally"
         elif current != owned.get(name):
@@ -379,16 +536,18 @@ def install(adapter, files, state_dir, *, apply=False):
     if not apply:
         return plan
     if adapter.running():
-        raise ValueError("close the slicer before installing")
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if state_dir.is_symlink():
+        raise SlicerOpen(f"close {adapter.name} before installing")
+    store.win_long_path(state_dir).mkdir(mode=0o700, parents=True, exist_ok=True)
+    if store.win_long_path(state_dir).is_symlink():
         raise ValueError("linked install state")
     for name, action in plan.items():
         if action not in ("create", "update"):
             continue
         path = dest / name
         expected = owned.get(name)
-        if adapter.running() or _current(path) != expected:
+        if adapter.running():
+            raise SlicerOpen(f"close {adapter.name} before installing")
+        if _current(path) != expected:
             raise ValueError("native preset changed during installation")
         if action == "update":
             data = _read_native(path)
@@ -401,13 +560,25 @@ def install(adapter, files, state_dir, *, apply=False):
                    "lineage": trace}
         record["pending"] = pending
         _save(ledger, record)
-        if action == "create":
-            # Exclusive creation prevents replacing an untracked local preset.
-            with path.open("xb") as f:
-                f.write(files[name])
-                f.flush()
-                os.fsync(f.fileno())
-        else:
-            store._write_atomic(path, files[name])
+        created = False  # this call opened the new file, so it may remove it
+        try:
+            if action == "create":
+                # Exclusive creation prevents replacing an untracked local preset.
+                with store.win_long_path(path).open("xb") as f:
+                    created = True
+                    f.write(files[name])
+                    f.flush()
+                    os.fsync(f.fileno())
+            else:
+                store._write_atomic(path, files[name])
+        except OSError:
+            # Close the entry when the preset is again what it was before; else it stays for --reconcile.
+            with contextlib.suppress(OSError, ValueError):
+                if created:
+                    store.win_long_path(path).unlink()
+                if _current(path) == expected:
+                    record["pending"] = None
+                    _save(ledger, record)
+            raise
         _finish_update(adapter, ledger, record, pending)
     return plan

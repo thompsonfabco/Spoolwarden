@@ -6,15 +6,21 @@ currency, vendors. The screens sit at the hashes of INTERFACES-wave1-builder2.md
     GET  inventory/restore-preview       the import report of the pending backup upload (restore with import), or null
     GET  inventory/klipper               the Klipper printers and the ones still on another address (each is asked)
     POST inventory/printer-edits {code, on}      the D7 switch `inventory_printer_edits` (the helper saves the setting)
+    POST inventory/reader-only {code, on}        the switch `inventory_reader_only`, saved the same way
     POST inventory/probe {code, url}     the certificate of the other inventory (helper op inventory_source_probe checks, this server reads), nothing stored
     POST inventory/upload  (the file as the body; X-Setup-Code)   the file to import, written to the state folder, then
                                          pinned by the helper (inventory_file_upload)
     GET  inventory/fields/{entity}       the field definitions of spool, filament or vendor
-    POST inventory/fields/{entity}/{key} {code, name, order, ...}   add, rename or reorder one; never delete or retype
+    POST inventory/fields/{entity}/{key} {code, name, order, ...}   with field_type: add one, never change a stored one
+                                         (409 `field_exists`); without: change only the parts sent. Never delete or retype
     GET  inventory/currency, POST inventory/currency {code, currency}
     GET  inventory/vendors               the vendors with how many filaments each has, and the filaments
     POST inventory/vendors/{id} {code, ...} edit, POST inventory/filaments/{id}/delete, POST inventory/vendors/{id}/delete
                                          {code} (409 `in_use` with `used_by` while a record still refers to it)
+    POST inventory/not-sent/seen {code}  D457: mark the changes kept before a restore, never sent, as seen; {marked: n}.
+                                         The Checks row `hub.inventory-not-sent` offers it (status.not_sent_rows)
+    POST inventory/klipper-jobs/go-on {code}  waiting Klipper printers record what Moonraker still holds; {printers: n}
+    POST inventory/klipper-jobs/seen {code}   the counted Klipper jobs leave the Checks rows; {jobs: n}
 The page's own client sends only GET and POST, so these are POSTs here; the Hub API's twins use PUT, PATCH and DELETE.
 The root jobs (import, "Remove old Spoolman data", the Klipper switch) are started through `POST job` (jobs.py).
 """
@@ -28,8 +34,9 @@ import anyio
 
 from .. import config, demo, inventory_migration, redact, safe_fs
 from ..backup import restore_flow
+from ..inventory import admin
 from . import inventory_state as state
-from .texts import say  # noqa: F401 - the page's own sentences, as the other tabs
+from .texts import say
 
 MAX_UPLOAD = inventory_migration.MAX_IMPORT_FILE_BYTES    # largest file the page takes
 UPLOAD_DIR = "inventory-upload"     # folder in the state folder where the upload waits for the helper (as restore-upload)
@@ -61,26 +68,34 @@ def _client():
 
 
 def routes(page) -> list[tuple]:
+    from ..inventory.admin import REFUSED
     from ..setup_page import Refused
     from ..spoolman import SpoolmanError
+    from .spools_tab import inventory_refusal
 
     def run(fn, *a):
-        """Run a call to the inventory service; its refusals become the page's."""
+        """Run a call to the inventory service; its refusals become the page's. Only a refused change is called one."""
         try:
             return fn(*a)
         except SpoolmanError as e:
-            body = {}
-            if e.status == 409:
-                try:
-                    body = json.loads(str(e).split(": ", 1)[1])
-                except (IndexError, ValueError):
-                    body = {}
-                raise Refused(409, "a record still uses it", code="in_use", used_by=body.get("used_by")) from None
+            if e.status == 409 and e.change:
+                used = e.body.get("used_by") if isinstance(e.body, dict) else None
+                used = used if isinstance(used, int) and not isinstance(used, bool) else None
+                raise Refused(409, "a record still uses it", code="in_use", used_by=used) from None
             if e.status == 404:
                 raise Refused(404, "no such record", code="not_found") from None
-            if e.status == 400:
-                raise Refused(400, str(e).split(": ", 1)[-1], code="bad_field") from None
-            raise Refused(502, "the inventory is not reachable") from None
+            if e.status in REFUSED and e.change:
+                raise Refused(400, e.said or say("hub_inventory_change_refused"), code="bad_field") from None
+            refused = inventory_refusal(e)      # a database mode refusal keeps its reason and action
+            if refused is not None:
+                raise refused from None
+            if e.timed_out or e.status == 504:
+                text = say("hub_inventory_no_answer")
+            elif e.status in (None, 502):
+                text = say("hub_inventory_unreachable")
+            else:
+                text = e.said or say("hub_inventory_change_failed" if e.change else "hub_inventory_read_failed")
+            raise Refused(502, text) from None
 
     def entity(request) -> str:
         e = request.path_params["entity"]
@@ -123,6 +138,14 @@ def routes(page) -> list[tuple]:
         await page._helper({"op": "general", "code": body.get("code", ""), "key": "inventory_printer_edits",
                             "value": body["on"]})
         page.audit(request, "spool edits from printer pages " + ("on" if body["on"] else "off"))
+        return {"ok": True, "on": body["on"]}
+
+    async def reader_only(request, body):
+        if not isinstance(body.get("on"), bool):
+            raise Refused(400, "on must be true or false", field="on")
+        await page._helper({"op": "general", "code": body.get("code", ""), "key": "inventory_reader_only",
+                            "value": body["on"]})
+        page.audit(request, "tag readers only look up " + ("on" if body["on"] else "off"))
         return {"ok": True, "on": body["on"]}
 
     async def probe(request, body):
@@ -209,20 +232,15 @@ def routes(page) -> list[tuple]:
 
     async def fields_write(request, body):
         e, key = entity(request), request.path_params["key"]
-        allowed = ("name", "order", "field_type", "unit", "default_value", "choices", "multi_choice")
-        send = {k: body[k] for k in allowed if k in body}
-        if not isinstance(send.get("name"), str) or not send["name"].strip():
-            raise Refused(400, "name is required", code="bad_field", field="name")
 
         def write():
-            c = _client()
-            if "field_type" not in send and key not in [f.get("key") for f in c.get(f"field/{e}") or []]:
-                raise Refused(400, "choose the type of a new field", code="bad_field", field="field_type")
-            c.post(f"field/{e}/{key}", send)
-            return c.get(f"field/{e}")
+            try:
+                return admin.set_field(_client(), e, key, body)     # the Hub API's rules
+            except admin.Refused as x:
+                raise Refused(x.status, str(x), code=x.code, **({"field": x.field} if x.field else {})) from None
         out = await anyio.to_thread.run_sync(run, write)
         page.audit(request, f"{e} field {key} saved")
-        return {"fields": out}
+        return {"fields": out} if isinstance(out, list) else {"fields": None, "saved": out}
 
     async def currency_read(request, body):
         def read():
@@ -272,10 +290,40 @@ def routes(page) -> list[tuple]:
             return {"ok": True}
         return handler
 
+    async def not_sent_seen(request, body):
+        def mark() -> int:
+            from ..inventory import outbox
+            count = outbox.not_sent_count()     # a database that does not answer raises: the guard's 503, never 0
+            if count:
+                outbox.mark_seen()
+            return count
+        count = await anyio.to_thread.run_sync(mark)
+        page.overview_cache.clear()     # the Checks row goes at once
+        if count:
+            page.audit(request, f"{count} inventory changes not sent after a restore marked as seen")
+        return {"marked": count}
+
+    async def klipper_jobs_go_on(request, body):
+        from ..bridge.klipper import usage as klipper_usage
+        count = await anyio.to_thread.run_sync(klipper_usage.go_on)
+        page.overview_cache.clear()     # the Checks row is made anew
+        if count:
+            page.audit(request, f"Klipper jobs of {count} printers: recording goes on past a gap in Moonraker's history")
+        return {"printers": count}
+
+    async def klipper_jobs_seen(request, body):
+        from ..bridge.klipper import usage as klipper_usage
+        count = await anyio.to_thread.run_sync(klipper_usage.seen)
+        page.overview_cache.clear()     # the Checks rows are made anew
+        if count:
+            page.audit(request, f"{count} Klipper jobs not in the usage history marked as seen")
+        return {"jobs": count}
+
     return [("/inventory/state", page.guard(read_state), "GET"),
             ("/inventory/restore-preview", page.guard(restore_preview), "GET"),
             ("/inventory/klipper", page.guard(klipper), "GET"),
             ("/inventory/printer-edits", page.guard(printer_edits, write="helper"), "POST"),
+            ("/inventory/reader-only", page.guard(reader_only, write="helper"), "POST"),
             ("/inventory/probe", page.guard(probe, write="helper"), "POST"),
             ("/inventory/upload", page.guard(upload, write=True, raw=True), "POST"),
             ("/inventory/fields/{entity}", page.guard(fields_read), "GET"),
@@ -285,4 +333,7 @@ def routes(page) -> list[tuple]:
             ("/inventory/vendors", page.guard(vendors_read), "GET"),
             ("/inventory/vendors/{id:int}", page.guard(vendor_edit, write=True), "POST"),
             ("/inventory/filaments/{id:int}/delete", page.guard(deleter("filament"), write=True), "POST"),
-            ("/inventory/vendors/{id:int}/delete", page.guard(deleter("vendor"), write=True), "POST")]
+            ("/inventory/vendors/{id:int}/delete", page.guard(deleter("vendor"), write=True), "POST"),
+            ("/inventory/not-sent/seen", page.guard(not_sent_seen, write=True), "POST"),
+            ("/inventory/klipper-jobs/go-on", page.guard(klipper_jobs_go_on, write=True), "POST"),
+            ("/inventory/klipper-jobs/seen", page.guard(klipper_jobs_seen, write=True), "POST")]

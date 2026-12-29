@@ -1,30 +1,26 @@
 package com.thompsonfabco.spoolwarden.ui.components
 
-import androidx.compose.foundation.background
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -36,17 +32,16 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab as MaterialTab
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldLayout
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,12 +51,19 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.thompsonfabco.spoolwarden.R
 import com.thompsonfabco.spoolwarden.nav.Tab
@@ -416,14 +418,30 @@ private fun Modifier.hairlineToward(layout: NavigationSuiteType, colour: Color, 
         }
     }
 
+/** [text] with a soft hyphen wherever [points] (space-separated words, `-` at each break) lets a word of it break. */
+internal fun hyphenated(text: String, points: String): String {
+    val breaks = points.split(' ').associate { it.replace("-", "") to it.replace('-', '\u00AD') }
+    return text.split(' ').joinToString(" ") { breaks[it] ?: it }
+}
+
 /** The largest font scale a bar or rail label grows to: past it the word would split mid-word in a slot of one fifth of the width. */
 internal const val NAV_LABEL_FONT_SCALE_MAX = 1.3f
 
-/** A bar or rail label on one line: it stops growing at [NAV_LABEL_FONT_SCALE_MAX] and ends in an ellipsis if it still does not fit. */
+/**
+ * A bar or rail label: it stops growing at [NAV_LABEL_FONT_SCALE_MAX]. A word too wide for its place breaks over two
+ * lines where the catalogue's `nav_hyphenation` says, as the web app's bar does.
+ */
 @Composable
 private fun NavLabel(text: String, style: TextStyle, weight: FontWeight?) {
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(NAV_LABEL_FONT_SCALE_MAX))) {
-        Text(text, style = style, fontWeight = weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val points = stringResource(R.string.nav_hyphenation)
+        var broken by remember(text, density.fontScale) { mutableStateOf(false) } // set once one line was not enough
+        Text(
+            if (broken) hyphenated(text, points) else text, fontWeight = weight, textAlign = TextAlign.Center,
+            style = if (broken) style.copy(hyphens = Hyphens.Auto) else style, // without it a soft hyphen is no break point
+            maxLines = if (broken) 2 else 1, overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (!broken && (it.hasVisualOverflow || it.isLineEllipsized(0))) broken = true },
+        )
     }
 }

@@ -34,6 +34,7 @@ import com.thompsonfabco.spoolwarden.ui.pair.LabelLookup
 import com.thompsonfabco.spoolwarden.ui.pair.LabelScan
 import com.thompsonfabco.spoolwarden.ui.pair.QrScanner
 import com.thompsonfabco.spoolwarden.ui.pair.inventoryLabelRef
+import com.thompsonfabco.spoolwarden.ui.pair.labelFacts
 import com.thompsonfabco.spoolwarden.ui.pair.labelSpoolNumber
 import com.thompsonfabco.spoolwarden.ui.pair.lookupLabelSpool
 import com.thompsonfabco.spoolwarden.ui.search.SearchScreen
@@ -87,9 +88,9 @@ private fun NavGraphBuilder.spoolsScanRoute(env: NavGraphEnv) {
                     val found = lookupLabelSpool {
                         if (ref != null) {
                             val record = env.currentApi().lookupInventoryLabel(ref)
-                            verified = listOfNotNull(record.id.content, record.name, record.material, record.location).joinToString(" · ")
+                            verified = labelFacts(record)
                         } else {
-                            env.currentApi().spoolById(requireNotNull(id))
+                            env.currentApi().spoolByLabelNumber(requireNotNull(id))
                         }
                     }
                     when (found) {

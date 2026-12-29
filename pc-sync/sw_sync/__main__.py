@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from sw_sync import __version__, client, installer, statexml, store, studio, sync, sync_io, timer  # absolute: PyInstaller runs this file as a script
+from sw_sync import __version__, client, installer, orca_opc, statexml, store, studio, sync, sync_io, timer, zips  # absolute: PyInstaller runs this file as a script
 
 BUSY_PAIR = "A sync run is in progress; try again in a minute. Nothing was changed."
 APP = "spoolwarden-sync"  # the program's name (its command and exe)
@@ -41,15 +41,58 @@ def _locked_file(e: PermissionError) -> str:
     name = e.filename2 or e.filename
     if not name:
         return "a preset file"
-    p = Path(str(name))
+    p = store.plain_path(str(name))
     if p.name.startswith(".") and p.name.endswith(installer.TMP_SUFFIX):
         p = p.with_name(p.name[1:-len(installer.TMP_SUFFIX)])
     return str(p)
 
 
+def _also(e: Exception) -> str:
+    """The words for a second failure of the same run (sync.Run._raise_unread), or nothing."""
+    also = getattr(e, "also", "")
+    return f"; also, {also}" if also else ""
+
+
+def _unread_words(e: PermissionError) -> str:
+    """The words for a preset file that could not be read."""
+    return (f"could not open {_locked_file(e)}: another program has it open or it is read-only. "
+            f"Close that program; the next run tries again")
+
+
+def _beside(e: Exception) -> str:
+    """The words for Bambu Studio's failure, when Orca Slicer's ends the run (sync.Run._send_orca), or nothing."""
+    unread = getattr(e, "beside", None)
+    if unread is None:
+        return ""
+    words = _unread_words(unread) if isinstance(unread, PermissionError) else f"{type(unread).__name__}: {unread}"
+    return f"; also, {words}"
+
+
+def _sign_in_words(dirs: store.AppDirs, e: client.ApiError) -> str | None:
+    """The words for a missing user sign-in, or None for any other answer. An expired session is cleared."""
+    if e.status != 401 or e.code not in ("pc_login_required", "session_expired"):
+        return None
+    if e.code == "pc_login_required":
+        return f"this Hub requires a user sign-in; run '{APP} login'"
+    store.clear_user_session(dirs)
+    return f"your session has expired; run '{APP} login'"
+
+
 def _out(msg: str = "", end: str = "\n") -> None:
     if sys.stdout is not None:  # the windowed task exe has no console
-        print(msg, end=end, flush=True)
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        text = store.plain_text(msg).encode(encoding, "replace").decode(encoding)  # what it cannot show becomes "?"
+        print(text, end=end, flush=True)
+
+
+def _utf8_redirected() -> None:
+    """A pipe or a file gets UTF-8: the system's code page would turn names in other scripts into "?". A console keeps its
+    own encoding, and PYTHONIOENCODING still decides when it is set."""
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream, real in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__)):
+        if stream is not None and stream is real and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
 
 
 def _ask(prompt: str) -> str:
@@ -126,6 +169,11 @@ def _pairing_refused(e: Exception) -> bool:
     return isinstance(e, client.CertChanged) or (isinstance(e, client.ApiError) and e.status < 500)
 
 
+def _device_id(value: object) -> str | None:
+    """A device id from the Hub, cleaned before it is kept or shown; None stays None."""
+    return None if value is None else client.hub_text(value)
+
+
 def _probe_pair(c: client.Client, info: dict) -> dict:
     if (info.get("enterprise") or {}).get("login_required"):
         return c.pairing_state()
@@ -153,7 +201,7 @@ def _settle_pair(dirs: store.AppDirs, cfg: dict, token: str, echo) -> tuple[dict
         store.restore_pair_aside(dirs)
         _warn(dirs, echo, f"the new pairing was refused ({e}): the earlier pairing is back in place")
         return store.load_config(dirs), store.load_token(dirs)
-    cfg["device"] = st.get("you")
+    cfg["device"] = _device_id(st.get("you"))
     store.save_config(dirs, cfg)
     store.clear_user_session(dirs)  # The new pairing may point to a different Hub.
     store.drop_pair_aside(dirs)
@@ -172,7 +220,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
         old = store.load_config(dirs)
     except ValueError:
         pass
-    had_old = store.pair_waiting(dirs) or (bool(old.get("host")) and dirs.token.exists())
+    had_old = store.pair_waiting(dirs) or (bool(old.get("host")) and store.win_long_path(dirs.token).exists())
     for key in ("variant", "user_id", "orca_user_id", "orca_install", "secondaries", "role", "slicer_paths"):  # survive re-pairing
         if key in old and key not in cfg:
             cfg[key] = old[key]
@@ -204,7 +252,7 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
             store.drop_pair_aside(dirs)
             _out(f"Saved, but not confirmed yet: {e}. It is tried again within 10 minutes.")
         return 1
-    cfg["device"] = st.get("you")
+    cfg["device"] = _device_id(st.get("you"))
     store.save_config(dirs, cfg)
     store.clear_user_session(dirs)  # The new pairing may point to a different Hub.
     store.drop_pair_aside(dirs)
@@ -216,10 +264,10 @@ def _finish_pair(dirs: store.AppDirs, cfg: dict, token: str, appdata: Path | Non
          "('spoolwarden-sync status' shows a wait).")
     if st.get("login_required"):
         _out(f"This Hub requires a separate user sign-in. Run '{APP} login'.")
-    owner = st.get("owner")
+    owner = _device_id(st.get("owner"))
     if cfg.get("role") == "secondary":
         _out("Role:            secondary (pull-only; will not upload or request rebuilds).")
-    elif owner and owner != st.get("you"):
+    elif owner and owner != cfg["device"]:
         _out("Another pairing owns the sync for this Hub (another PC, or this PC's earlier pairing). On the Hub: "
              f"sudo spoolwarden unpair {owner}")
     if appdata is not None or layout is not None:   # information only: the pairing is done whatever this finds
@@ -343,15 +391,11 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                 return _fail(dirs, echo, e.message, "no_studio", cfg, token, role=role)
             except client.ApiError as e:
                 if e.status == 401:
-                    if e.code == "pc_login_required":
-                        return _fail(dirs, echo, f"this Hub requires a user sign-in; run '{APP} login'", "refused", role=role)
+                    if words := _sign_in_words(dirs, e):
+                        return _fail(dirs, echo, f"{words}{_beside(e)}", "refused", role=role)
                     if e.code == "pc_repair_required":
-                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'", "refused", role=role)
-                    if e.code == "session_expired":
-                        store.clear_user_session(dirs)
-                        return _fail(dirs, echo, f"your session has expired; run '{APP} login'",
-                                     "refused", role=role)
-                    return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'",
+                        return _fail(dirs, echo, f"the Hub cannot verify this PC; run '{APP} pair'{_beside(e)}", "refused", role=role)
+                    return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'{_beside(e)}",
                                  "refused", role=role)
                 if e.is_db_unavailable:
                     return _fail(dirs, echo, e.message or client.ENT_DB_UNAVAILABLE_MSG, "unavailable", role=role)
@@ -363,27 +407,90 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                     echo(f"warning: {e}")
                 return 0
             except client.CertChanged as e:
-                return _fail(dirs, echo, str(e), "certificate", role=role)
+                return _fail(dirs, echo, f"{e}{_beside(e)}", "certificate", role=role)
             except PermissionError as e:  # RTA-X0156: a preset file is locked (open in another program) or read-only
-                where = _locked_file(e)
-                return _fail(dirs, echo, f"could not open {where}: another program has it open or it is read-only. "
-                             "Close that program; the next run tries again", "crash", cfg, token, role=role)
+                return _fail(dirs, echo, f"{_unread_words(e)}{_also(e)}", "crash", cfg, token, role=role)
             except Exception as e:  # noqa: BLE001 - the scheduled task logs it and retries next run
-                return _fail(dirs, echo, f"{type(e).__name__}: {e}", "crash", cfg, token, role=role)
+                why = client.hub_text(store.plain_text(e))  # one clean line, whatever the error holds
+                return _fail(dirs, echo, f"{type(e).__name__}: {why}{_also(e)}", "crash", cfg, token, role=role)
     except store.AlreadyRunning:
         if echo:
             echo("Another sync run is in progress.")
         return 0
-    return _exit_code(dirs, outcome)
+    return _exit_code(dirs, outcome, role)
 
 
-def _exit_code(dirs: store.AppDirs, outcome: str) -> int:
+def _exit_code(dirs: store.AppDirs, outcome: str, role: str = "auto") -> int:
     """0 for an outcome that heals itself (`refused` includes a stale build); 1 when someone has to act:
-    another sync PC (`other_pc`), or a build with no presets for this PC (RTA-X0158)."""
+    another sync PC (`other_pc`), a build with no presets for this PC (RTA-X0158), or an install report the Hub
+    refuses (a secondary sends none)."""
     if outcome not in sync.OUTCOMES or outcome == "other_pc":
         return 1
-    last = sync_io.load_state(dirs).get("last") or {}
+    st = sync_io.load_state(dirs)
+    if role != "secondary" and sync_io.held_reports(st):
+        return 1
+    last = st.get("last") or {}
     return 1 if outcome == "refused" and last.get("code") == "empty_build" else 0
+
+
+def cmd_retry_report(dirs: store.AppDirs, appdata: Path | None,
+                     layout: studio.LinuxLayout | studio.MacLayout | None = None, quiet: bool = False) -> int:
+    """Send the refused install reports now: make them due and run one sync, which sends them first."""
+    echo = (lambda _msg: None) if quiet else _out
+    dirs.ensure()
+    try:
+        with store.single_instance(dirs):
+            st = sync_io.load_state(dirs)
+            rows = sync_io.held_reports(st)
+            if not rows:
+                echo("No refused install report is waiting.")
+                return 0
+            sync_io.set_held_reports(st, [{k: v for k, v in row.items() if k != "tried"} for row in rows])
+            sync_io.save_state(dirs, st)
+    except store.AlreadyRunning:
+        echo("Another sync run is in progress; try again in a moment.")
+        return 1
+    cmd_run(dirs, appdata, quiet, layout)
+    st = sync_io.load_state(dirs)
+    left = sync_io.held_reports(st)
+    stay = "Uploads stay paused." if sync_io.paused_trees(st) else "Uploads go on."
+    if not left:
+        echo("No refused install report is waiting any more; uploads go on.")
+        return 0
+    if not any("tried" in row for row in left):
+        echo(f"The install report was not sent this time; the next run sends it. {stay}")
+    elif all(row.get("old_hub") for row in left):
+        echo(f"The Hub is older than this Slicer Sync and takes the install report after its update. {stay}")
+    else:
+        echo(f"The Hub refused the install report again ({left[-1].get('error')}). {stay}")
+    return 1
+
+
+def cmd_dismiss_report(dirs: store.AppDirs, yes: bool = False, *, shown: list[dict] | None = None) -> int:
+    """Give up the refused install reports, so that uploads go on. `shown`: the ones the user was asked about."""
+    dirs.ensure()
+    rows = sync_io.held_reports(sync_io.load_state(dirs)) if shown is None else shown
+    if not rows:
+        _out("No refused install report is waiting.")
+        return 0
+    if not yes:
+        _out(f"Now {sync.paused_words(rows)}.")
+        if _ask("Dismiss? The Slicer presets stay installed, the Hub keeps no record of that install, and uploads go on. "
+                "[y/N]").lower() not in ("y", "yes"):
+            paused = any(not row.get("old_hub") for row in rows)
+            _out("Not dismissed. " + ("Uploads stay paused." if paused else "Uploads go on."))
+            return 1
+    try:
+        with store.single_instance(dirs):
+            st = sync_io.load_state(dirs)
+            sync_io.dismiss_reports(st, rows)
+            sync_io.save_state(dirs, st)
+    except store.AlreadyRunning:
+        _out("Another sync run is in progress; try again in a moment.")
+        return 1
+    store.log(dirs, f"the refused install report of build {', '.join(row['stamp'] for row in rows)} was dismissed")
+    _out("Install report dismissed. The next run uploads again.")
+    return 0
 
 
 def cmd_watch(dirs: store.AppDirs, appdata: Path | None,
@@ -425,7 +532,7 @@ def _differ_line(variant: str, names, key: str | None = None) -> None:
     names = [n for n in names or [] if isinstance(n, str)]
     if names:
         more = f", and {len(names) - 20} more" if len(names) > 20 else ""
-        how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name <preset>)" if key
+        how = (f"; to take the build's copies: {APP} apply-updates --folder {key} --all (or --name=\"<preset>\")" if key
                else "; to take the generated ones: sudo spoolwarden presets accept-updates")
         _out(f"Kept, differ:    {variant}: {len(names)} ({', '.join(names[:20])}{more}){how}")
 
@@ -472,6 +579,7 @@ def _fail(dirs: store.AppDirs, echo, msg: str, kind: str, cfg: dict | None = Non
           role: str = "auto") -> int:
     """Log it, keep it for `status`, and when the Hub can be told, tell it the class: never `msg`, which can hold a
     path with the Bambu Studio user folder. `cfg`/`token` are left out for a failure that means it can't be told."""
+    msg = store.plain_text(msg)
     store.log(dirs, f"error: {msg}")
     if echo:
         echo(f"error: {msg}")
@@ -490,11 +598,25 @@ def _task_registered() -> bool | None:
     if sys.platform != "win32":
         return None
     try:
-        r = subprocess.run(["schtasks", "/query", "/tn", TASK_NAME], capture_output=True,
+        r = subprocess.run([studio.system_tool("schtasks"), "/query", "/tn", TASK_NAME], capture_output=True,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         return None
     return r.returncode == 0
+
+
+def _orca_bambu(o) -> str:
+    """Status: where Orca Slicer's Bambu presets come from and how many there are, or why none are sent."""
+    try:
+        pack = zips.bambu_pack(o)
+        if pack is not None:
+            return f"{len(pack[0])} from {o.system_opc.name} {store.plain_text(pack[2])}"
+        count = sum(rel.casefold().endswith(".json") for rel, _ in zips.preset_files(o.system_bbl))
+    except (orca_opc.OpcError, OSError) as e:
+        return f"not sent: {o.system_opc.name if o.system_opc else 'BBL'} cannot be read: {store.plain_text(e)}"
+    if not count:
+        return "none (Orca Slicer has no Bambu Lab presets on this PC)"
+    return f"{count} from the folder {o.system_bbl}"
 
 
 def cmd_status(dirs: store.AppDirs, appdata: Path | None,
@@ -523,7 +645,7 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
              f"{'' if paired else ' - not paired'}")
         _out(f"Fingerprint:     {_grouped(str(cfg.get('fp', '')))}")
         if cfg.get("device"):
-            _out(f"Device id:       {cfg['device']}")
+            _out(f"Device id:       {client.hub_text(cfg['device'])}")
         if cfg.get("role") and cfg["role"] != "auto":
             desc = "secondary (pull-only)" if cfg["role"] == "secondary" else cfg["role"]
             _out(f"Role:            {desc}")
@@ -583,9 +705,12 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
         _out(f"Orca folder:     {o.user_filament}")
         _out(f"Orca install:    {o.install or 'not found'}"
              + ("" if o.library_opc else " (no OrcaFilamentLibrary.opc: its presets are not uploaded)"))
+        _out(f"Bambu presets:   {_orca_bambu(o)}")
         note = (st.get("orca") or {}).get("note")
         if note:
             _out(f"Orca Slicer:     {note}")
+    for name in st.get("left_out") or []:
+        _out(f"Not uploaded:    {name} (the Hub does not accept this name; the file stays on this PC)")
     failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
     if failed:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(failed.get("at") or 0)))
@@ -596,15 +721,34 @@ def cmd_status(dirs: store.AppDirs, appdata: Path | None,
     for kind, rec in (st.get("rejected") or {}).items():
         if isinstance(rec, dict):
             _out(f"Upload refused:  the Hub refused the {kind} upload: {rec.get('error')}. It is tried again later.")
+    if cfg.get("role") != "secondary" and sync_io.held_reports(st):
+        label = "Uploads paused:  " if sync_io.paused_trees(st) else "Install report:  "
+        _out(f"{label}{sync.paused_words(sync_io.held_reports(st))}")
+    for tree, rec in (installer.read_record(dirs) or {"edits": {}})["edits"].items():
+        doubt = rec.get("unproven") or {}
+        if doubt:
+            _out(f"Not sure:        {len(doubt)} presets in {sync.ORCA if tree == 'orca' else sync.BAMBU} may hold your changes or "
+                 f"older generated values; they stay as they are until you accept their updates on the Hub: {', '.join(sorted(doubt))}")
+        names = sorted({n for n, keys in rec["edited"].items() if set(keys) - set((doubt.get(n) or {}).get("keys", []))}
+                       | set(rec["deleted"]))
+        if not names:
+            continue
+        _out(f"Your changes:    the installed build lacks {len(names)} of your changes in "
+             f"{sync.ORCA if tree == 'orca' else sync.BAMBU}; they stay as you have them: {', '.join(names)}")
     partial = st.get("partial") if isinstance(st.get("partial"), dict) else None
     if partial:
         _out(f"Install stopped: build {partial.get('stamp')} was not fully installed; the next run finishes it.")
     last = st.get("last") or {}
     if last:
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(last.get("at") or 0)))
-        # RTA-X0158 / X0215: a refusal or another sync PC is not a success.
-        label = "Last run:       " if last.get("outcome") in ("refused", "other_pc") else "Last succeeded: "
-        _out(f"{label} {last.get('outcome')} at {when}: {last.get('detail', '')}")
+        outcome = last.get("outcome")
+        if outcome == "studio_running":
+            app = (w.get("app") if isinstance(w, dict) else None) or "the slicer"
+            _out(f"Last run:        Installation deferred at {when}. {last.get('detail', '')}")
+            _out(f"                 Close {app} to resume sync on the next run.")
+        else:
+            label = "Last run:       " if outcome in ("refused", "other_pc") else "Last succeeded: "
+            _out(f"{label} {outcome} at {when}: {last.get('detail', '')}")
     elif not failed:
         _out("Last run:        none yet")
     if _task_registered() is False:
@@ -655,7 +799,7 @@ def cmd_unpair(dirs: store.AppDirs, yes: bool = False) -> int:
                 cfg = store.load_config(dirs)
             except ValueError:
                 cfg = {}
-            dirs.token.unlink(missing_ok=True)
+            store.win_long_path(dirs.token).unlink(missing_ok=True)
             store.clear_user_session(dirs)
             slicer_paths = cfg.get("slicer_paths")
             if slicer_paths:
@@ -668,7 +812,7 @@ def cmd_unpair(dirs: store.AppDirs, yes: bool = False) -> int:
     except store.AlreadyRunning:
         _out("A sync run is in progress; try again in a minute.")
         return 1
-    dev = cfg.get("device")
+    dev = _device_id(cfg.get("device"))  # an older config may hold it as sent
     _out("This PC is unpaired: its token is deleted.")
     _out(f"On Spoolwarden, also run 'sudo spoolwarden unpair {dev or '<id>'}' so another PC can become the sync PC.")
     return 0
@@ -860,7 +1004,8 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
 
 def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=False, status=False) -> int:
     """List negotiated export targets, or stage one for explicit native import."""
-    from sw_sync.export_install import NativeFolderMissing, install, local_status, negotiate, stage
+    from sw_sync.export_install import (NativeFolderMissing, ReceiptUnusable, SlicerOpen, install, local_status,
+                                        negotiate, stage)
     from sw_sync.sync_slicers import native_adapters
 
     dirs.ensure()
@@ -871,9 +1016,15 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
     try:
         with store.single_instance(dirs):
             if status:
-                rows = local_status(adapter, dirs)
+                try:
+                    rows, stopped = local_status(adapter, dirs), None
+                except ReceiptUnusable as exc:
+                    rows, stopped = exc.rows, exc
                 for name, state, build in rows:
-                    _out(f"{state}: {name} (build {build or 'unknown'})")
+                    _out(f"{state}: {name} (build {client.hub_text(build or 'unknown')})")
+                if stopped:
+                    _out(str(stopped))
+                    return 1
                 if not rows:
                     _out("No local receipts for this target.")
                 return 0
@@ -898,17 +1049,36 @@ def cmd_exports(dirs: store.AppDirs, target: str | None, *, native=False, apply=
             files = cl.export(stamp, target, format=row["format"], schema_version=row["schema_version"],
                               manifest_sha256=row["manifest_sha256"])
             if native:
-                plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
+                try:
+                    plan = install(adapter, files, dirs.base / "native-installs", apply=apply)
+                except OSError as exc:
+                    _out(f"Could not prepare slicer export: the preset could not be written: {store.plain_text(exc)}")
+                    return 1
                 for name, action in plan.items():
                     _out(f"{action}: {name}")
                 return int(any(action in ("conflict", "deleted_locally") for action in plan.values()))
-            destination = stage(dirs, target, files, row)
+            destination = stage(dirs, target, files, row, adapter.complete if adapter else None)
             _out(f"Validated export staged at {destination}. No live slicer presets were changed.")
             return 0
     except NativeFolderMissing as exc:
         _out(str(exc))
         return 1
-    except (OSError, ValueError, client.Offline, client.CertChanged, client.ApiError, store.AlreadyRunning):
+    except ReceiptUnusable as exc:
+        _out(f"Could not prepare slicer export: {exc}")
+        return 1
+    except SlicerOpen as exc:
+        _out(f"Could not prepare slicer export: {exc}.")
+        return 1
+    except client.ApiError as exc:
+        words = _sign_in_words(dirs, exc)
+        if exc.status == 409 and exc.code == "other_pc":
+            words = sync.other_pc_words(exc.message)
+        _out(words or "Could not prepare slicer export. Check pairing, Hub availability and the export format.")
+        return 1
+    except store.AlreadyRunning:
+        _out("Another sync run is in progress; try again in a moment.")
+        return 1
+    except (OSError, ValueError, client.Offline, client.CertChanged):
         _out("Could not prepare slicer export. Check pairing, Hub availability and the export format.")
         return 1
 
@@ -926,12 +1096,13 @@ def cmd_recover(dirs, target, name, *, apply=False):
         dirs.ensure()
         with store.single_instance(dirs):
             state = dirs.base / "native-installs"
+            note = []  # reconcile's sentence about its word
             if name is None:
-                outcome = reconcile(adapter, state, apply=apply)
+                outcome = reconcile(adapter, state, apply=apply, say=note.append)
             else:
                 outcome = restore_previous(adapter, state, name, apply=apply)
-            _out(outcome)
-            return int(outcome == "conflict")
+            _out(": ".join([outcome, *note]))
+            return int(outcome == "conflict" and not (apply and name is None))
     except ValueError as exc:
         _out(f"Could not recover preset: {exc}")
     except (OSError, store.AlreadyRunning):
@@ -994,6 +1165,12 @@ def cmd_submit_enroll(
     return 0
 
 
+def _hub_words(rec) -> str:
+    """The Hub's words for a queued item's last refusal, ready to follow its status line."""
+    words = client.hub_text(str(rec.last_error or "").partition(": ")[2])  # an older journal may hold it as sent
+    return f" - {words}" if words else ""
+
+
 def cmd_submit(
     dirs: store.AppDirs,
     *,
@@ -1015,26 +1192,50 @@ def cmd_submit(
         if queue_offline:
             rec = submit_queue.enqueue(sdirs, sc, path, project_id=project, pool_id=pool, printer_id=printer)
             rec = submit_queue.process_item(sdirs, sc, rec.queue_id)
-            _out(f"{rec.queue_id}: {rec.status}")
+            _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
             return 0 if rec.status in ("submitted", "pending", "uploaded") else 1
-        fin = sc.upload_file(path, project=project)
-        artifact_id = str(fin.get("artifact_id") or "")
-        ctx = sc.create_admission_context(artifact_id, project_id=project, pool_id=pool, printer_id=printer)
-        res = sc.submit_job(
-            artifact_id=artifact_id,
-            admission_context_id=str(ctx.get("admission_context_id") or ctx.get("context_id") or ""),
-            admission_epoch=str(ctx.get("admission_epoch") or ctx.get("epoch") or ""),
-            idempotency_key=str(ctx.get("idempotency_key") or ""),
-            project_id=project,
-            pool_id=pool,
-            printer_id=printer,
-        )
-        _out(f"Submitted job {res.get('job_id', '')} ({res.get('outcome', 'ok')}).")
+        sha256, _size = submit_store.sha256_file(path)
+        with submit_store.content_lock(sdirs, sc.account_key(), sha256, project):
+            fin = sc.upload_file(path, sha256=sha256, project=project)
+            artifact_id = str(fin.get("artifact_id") or "")
+            ctx = sc.create_admission_context(artifact_id, project_id=project, pool_id=pool, printer_id=printer)
+            res = sc.submit_job(
+                artifact_id=artifact_id,
+                admission_context_id=str(ctx.get("admission_context_id") or ctx.get("context_id") or ""),
+                admission_epoch=str(ctx.get("admission_epoch") or ctx.get("epoch") or ""),
+                idempotency_key=str(ctx.get("idempotency_key") or ""),
+                project_id=project,
+                pool_id=pool,
+                printer_id=printer,
+            )
+        _out(f"Submitted job {client.hub_text(res.get('job_id', ''))} ({client.hub_text(res.get('outcome', 'ok'))}).")
         return 0
     except (FileNotFoundError, submit_store.QuotaExceeded, submit_queue.ConfirmationRequired, client.ApiError,
-            client.Offline, client.CertChanged) as exc:
+            client.Offline, client.CertChanged, submit_store.QueueTrouble, submit_store.AlreadySending) as exc:
         _out(f"Submit failed: {exc}")
         return 1
+
+
+def _remove_queued(sdirs, queue_id: str, *, yes: bool) -> int:
+    """`submit-queue remove`: needs no Hub, and never touches the file the item was made from."""
+    from sw_sync import submit_queue, submit_store
+
+    rec = submit_store.get_record(sdirs, queue_id)
+    if rec is None:
+        _out("There is no such item in the queue; 'submit-queue list' shows their ids.")
+        return 1
+    if rec.status != "submitted":
+        question = f"Remove {rec.filename} from the queue? An order the Hub already has stays there. [y/N]"
+        if not (yes or _ask(question).lower() in ("y", "yes")):
+            _out("Nothing was removed.")
+            return 1
+        rec = submit_queue.remove(sdirs, queue_id)
+    if rec.status == "submitted":
+        _out(f"{rec.filename} was already sent, so it was not removed; cancel the job on the Hub.")
+        return 1
+    _out(f"Removed {rec.filename} from the queue. Your file was not touched. To send it after all, run "
+         "'spoolwarden-sync submit FILE'.")
+    return 0
 
 
 def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
@@ -1045,10 +1246,13 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     if args.queue_cmd == "list":
         records = submit_store.list_records(sdirs)
         for rec in records:
-            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}")
+            _out(f"{rec.queue_id}  {rec.status}  {rec.filename}  {rec.destination}{_hub_words(rec)}")
         if not records:
             _out("Submit queue is empty.")
         return 0
+
+    if args.queue_cmd == "remove":
+        return _remove_queued(sdirs, args.queue_id, yes=args.yes)
 
     _, sc = _build_submit_client(dirs)
     if sc is None:
@@ -1057,7 +1261,7 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
     if args.queue_cmd == "retry":
         results = submit_queue.retry_all(sdirs, sc)
         for rec in results:
-            _out(f"{rec.queue_id}: {rec.status}")
+            _out(f"{rec.queue_id}: {rec.status}{_hub_words(rec)}")
         return 0
     if args.queue_cmd == "reconcile":
         try:
@@ -1079,17 +1283,45 @@ def cmd_submit_queue(dirs: store.AppDirs, args) -> int:
         _out(f"Created new order {rec.queue_id} ({rec.status}).")
         return 0
     if args.queue_cmd == "watch":
-        submit_queue.watch_folder(
-            sdirs,
-            sc,
-            Path(args.folder),
-            project_id=args.project or "",
-            destination=args.destination or "hub",
-            poll_interval=args.interval,
-            max_ticks=1 if args.once else None,
-        )
+        try:
+            submit_queue.watch_folder(
+                sdirs,
+                sc,
+                Path(args.folder),
+                project_id=args.project or "",
+                destination=args.destination or "hub",
+                poll_interval=submit_queue.ONCE_ROUND_SECONDS if args.once else args.interval,
+                max_ticks=2 if args.once else None,  # a file is queued at the second look, when it has settled
+                say=_out,
+            )
+        except submit_queue.WatchNotStarted as exc:
+            _out(str(exc))
+            return 1
+        except KeyboardInterrupt:  # how a watch is ended
+            _out("Watch stopped.")
+            return 0
+        except (client.ApiError, client.CertChanged) as exc:  # stops every file
+            _out(f"Watch stopped: {exc}")
+            return 1
         return 0
     return 1
+
+
+def _plainly(command: str, run) -> int:
+    """Run a submit command so that it ends in a line, never a traceback or a class name."""
+    from sw_sync import submit_store
+
+    try:
+        return run()
+    except KeyboardInterrupt:
+        _out("Stopped.")
+        return 130
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the owner gets one line
+        said = (OSError, ValueError, client.ApiError, client.Offline, client.CertChanged, submit_store.AlreadySending,
+                submit_store.QuotaExceeded)
+        why = client.hub_text(store.plain_text(exc)) if isinstance(exc, said) else "something unexpected went wrong"
+        _out(f"{command} failed: {why}")
+        return 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1097,7 +1329,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"{APP} {__version__}")
     p.add_argument("--appdata", help=argparse.SUPPRESS)
     p.add_argument("--localappdata", help=argparse.SUPPRESS)
-    cmds = ("pair,login,run,watch,status,unpair,config,apply-updates,exports,recover,"
+    cmds = ("pair,login,run,watch,status,retry-report,dismiss-report,unpair,config,apply-updates,exports,recover,"
             "submit-enroll,submit,submit-queue" + (",install-timer,uninstall-timer" if _linux() else ""))
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --slicer-sync')")
@@ -1114,6 +1346,9 @@ def _parser() -> argparse.ArgumentParser:
     w.add_argument("--once", action="store_true", help="exit after the first sync triggered by a slicer closing")
     w.add_argument("--secondary", action="store_true", help="run in secondary (pull-only) mode")
     w.add_argument("--quiet", action="store_true", help="print nothing (the log still gets every line)")
+    sub.add_parser("retry-report", help="send an install report that the Hub refused again, now")
+    dr = sub.add_parser("dismiss-report", help="give up a refused install report, so that uploads go on")
+    dr.add_argument("-y", "--yes", action="store_true", help="dismiss without asking")
     sub.add_parser("status", help="show the Hub, the Bambu Studio folders (the one uploaded and the others it "
                                   "installs into) and Orca Slicer's, a wait for a slicer to close, the last run "
                                   "and the installed build")
@@ -1161,12 +1396,15 @@ def _parser() -> argparse.ArgumentParser:
     sq_new = sq_sub.add_parser("new-order", help="explicitly supersede a held item and create a new order")
     sq_new.add_argument("queue_id", help="queue_id of the held item")
     sq_new.add_argument("-y", "--yes", action="store_true", help="confirm creating a new order without prompting")
+    sq_rm = sq_sub.add_parser("remove", help="take an item that was not sent out of the queue; your file stays")
+    sq_rm.add_argument("queue_id", help="queue_id from 'submit-queue list'")
+    sq_rm.add_argument("-y", "--yes", action="store_true", help="remove without asking")
     sq_w = sq_sub.add_parser("watch", help="watch an explicit export folder for completed artifacts")
     sq_w.add_argument("folder", help="folder to watch")
     sq_w.add_argument("--project", default="", help="production project identifier")
     sq_w.add_argument("--destination", default="hub", help="target pool/printer or 'hub'")
     sq_w.add_argument("--interval", type=float, default=0.5, help="poll interval in seconds")
-    sq_w.add_argument("--once", action="store_true", help="run one poll cycle and exit")
+    sq_w.add_argument("--once", action="store_true", help="queue the files that are in the folder now, then exit")
     if _linux():
         sub.add_parser("install-timer", help="run the sync every 10 minutes (a systemd user timer; no root)")
         sub.add_parser("uninstall-timer", help="stop and remove the systemd user timer")
@@ -1184,7 +1422,7 @@ def _old_program(exe_dir: Path | None) -> Path | None:
     if exe_dir is None:
         return None
     old = exe_dir / f"{OLD_APP}.exe" if sys.platform == "win32" else exe_dir.parent / OLD_APP / OLD_APP
-    return old if old.is_file() else None
+    return old if store.win_long_path(old).is_file() else None
 
 
 def _retire_old_program() -> None:
@@ -1212,7 +1450,7 @@ def _retire_locked(exe_dir: Path, data_parent: Path) -> None:
             link.unlink()
             link.symlink_to(_self_exe())
         shutil.rmtree(gone, ignore_errors=True)
-    (data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
+    store.win_long_path(data_parent / store.DATA_NAME / store.ROLLED_BACK).unlink(missing_ok=True)
 
 
 @contextlib.contextmanager
@@ -1236,7 +1474,8 @@ def _drop_schedule() -> None:
     release it had been rolled back to. Installing this release again puts it back."""
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], capture_output=True, timeout=60,
+            subprocess.run([studio.system_tool("schtasks"), "/delete", "/tn", TASK_NAME, "/f"],
+                           capture_output=True, timeout=60,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     elif _linux():
         sc, where, units = _timer_places()
@@ -1262,18 +1501,18 @@ def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bo
     mark = data_parent / store.DATA_NAME / store.ROLLED_BACK
     old = _old_program(exe_dir)
     if old is not None:
-        if mark.parent.is_dir():                # no copy, nothing for a later uninstall to leave behind
+        if store.win_long_path(mark.parent).is_dir():                # no copy, nothing for a later uninstall to leave behind
             with contextlib.suppress(OSError):
-                mark.touch()
+                store.win_long_path(mark).touch()
         if _old_program(exe_dir) is None:       # install-timer retired the old program meanwhile: not rolled back
-            mark.unlink(missing_ok=True)
+            store.win_long_path(mark).unlink(missing_ok=True)
         if not quiet:
             _out(f"An older Slicer Sync ({old}) is installed and is the one in use; this one does nothing.")
         return True
-    if not mark.exists():
+    if not store.win_long_path(mark).exists():
         return False
-    if not (data_parent / store.OLD_DATA_NAME).exists():
-        shutil.rmtree(data_parent / store.DATA_NAME, ignore_errors=True)
+    if not store.win_long_path(data_parent / store.OLD_DATA_NAME).exists():
+        shutil.rmtree(store.win_long_path(data_parent / store.DATA_NAME, tree=True), ignore_errors=True)
     _drop_schedule()
     if not quiet:
         _out("This Slicer Sync was replaced by an older release that has since been uninstalled; it does nothing, "
@@ -1282,6 +1521,7 @@ def _stands_aside_locked(exe_dir: Path, data_parent: Path, *, quiet: bool) -> bo
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_redirected()
     args = _parser().parse_args(argv)
     layout = None
     if _linux() and not args.appdata and not args.localappdata:
@@ -1320,6 +1560,10 @@ def _dispatch(args: argparse.Namespace, dirs: store.AppDirs, appdata: Path | Non
                          secondary=args.secondary, quiet=args.quiet)
     if args.cmd == "status":
         return cmd_status(dirs, appdata, layout)
+    if args.cmd == "retry-report":
+        return cmd_retry_report(dirs, appdata, layout)
+    if args.cmd == "dismiss-report":
+        return cmd_dismiss_report(dirs, yes=args.yes)
     if args.cmd == "recover":
         return cmd_recover(dirs, args.target, args.restore, apply=args.apply)
     if args.cmd == "exports":
@@ -1327,13 +1571,15 @@ def _dispatch(args: argparse.Namespace, dirs: store.AppDirs, appdata: Path | Non
     if args.cmd == "apply-updates":
         return cmd_apply_updates(dirs, args.folder, None if args.all else args.name, args.dry_run)
     if args.cmd == "submit-enroll":
-        return cmd_submit_enroll(dirs, address=args.address, ca_cert=args.ca_cert, fp=args.fp,
-                                 tls_mode=args.tls_mode, token_stdin=args.token_stdin)
+        return _plainly(args.cmd, lambda: cmd_submit_enroll(
+            dirs, address=args.address, ca_cert=args.ca_cert, fp=args.fp, tls_mode=args.tls_mode,
+            token_stdin=args.token_stdin))
     if args.cmd == "submit":
-        return cmd_submit(dirs, file_path=args.file, project=args.project, pool=args.pool,
-                          printer=args.printer, queue_offline=args.queue)
+        return _plainly(args.cmd, lambda: cmd_submit(
+            dirs, file_path=args.file, project=args.project, pool=args.pool, printer=args.printer,
+            queue_offline=args.queue))
     if args.cmd == "submit-queue":
-        return cmd_submit_queue(dirs, args)
+        return _plainly(args.cmd, lambda: cmd_submit_queue(dirs, args))
     if args.cmd == "config":
         from sw_sync import config_gui
         gui_argv = []

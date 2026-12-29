@@ -22,6 +22,8 @@ from pathlib import Path
 import tempfile
 import xml.etree.ElementTree as ET
 
+from . import moved_store, datastore_mode, inventory_access
+
 FILE_NAME = "inventory-api-clients.xml"    # the file's name in the Hub's settings folder
 ROLES = ("read", "read-write")             # what a client may do; the first is the default for a new entry (N3)
 READ, READ_WRITE = ROLES                   # the two roles by name
@@ -97,6 +99,7 @@ class ClientList:
 
 
 EMPTY = ClientList(None, ())    # no file, or a file with no entries
+UNREAD = ClientList(None, ())   # what `read` gives for a list it could not read: equal to EMPTY, told apart by identity
 
 
 def path() -> Path:
@@ -200,9 +203,7 @@ def dump(clients: ClientList) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def load(file: Path | None = None) -> ClientList:
-    """The list in the file; EMPTY when there is no file. Raises ClientsError for a broken file, OSError when it
-    cannot be read."""
+def _load_raw(file: Path | None = None) -> ClientList:
     file = path() if file is None else file
     try:
         with file.open("rb") as f:
@@ -212,20 +213,68 @@ def load(file: Path | None = None) -> ClientList:
     return parse(raw)
 
 
-UNREADABLE = "The client list could not be read"   # said by the console op and the apps' route when `load` fails
+def _records():
+    return moved_store.forms().Records("ops.api_client_list", ("singleton",), json_columns=("clients",),
+                                       version="revision")
 
 
-def read(file: Path | None = None) -> ClientList:
-    """The listener's reader: like `load`, but a file that cannot be read or is broken admits nobody. Never raises."""
-    try:
-        return load(file)
-    except (OSError, ClientsError):
+def _load_database(process: str | None = None) -> ClientList:
+    with moved_store.reading(process) as tx:
+        row = _records().get(tx, True)
+    if row is None:
         return EMPTY
+    return ClientList(row["bind"], _check([Client(c["address"], c["name"], c["role"]) for c in row["clients"]]))
+
+
+def load(file: Path | None = None, *, process: str | None = None) -> ClientList:
+    """The list in the file; EMPTY when there is no file. Raises ClientsError for a broken file, OSError when it
+    cannot be read."""
+    if moved_store.in_database("I06"):
+        return _load_database(process)
+    file = path() if file is None else file
+    datastore_mode.guard_store("I06", file, backend="file")
+    return _load_raw(file)
+
+
+UNREADABLE = "The client list could not be read"   # said by the console op and the apps' route when `load` fails
+BOOTSTRAP_READS = (
+    ("spoolwarden.apply.plan._api_clients", "pre-record install planning before datastore_record is written"),
+)   # bootstrap-only readers allowed when the mode record does not yet exist and the store is unsealed
+
+
+def read_for_install() -> ClientList:
+    """Only apply.plan._api_clients may plan a fresh installation before the first mode record exists."""
+    file = path()
+    try:
+        datastore_mode.record_path().lstat()
+    except FileNotFoundError:
+        if not datastore_mode.is_sealed(file):
+            try:
+                return _load_raw(file)
+            except (OSError, ClientsError):
+                return EMPTY
+    except OSError:
+        pass    # let the guard report an unreadable record
+    return read(file)
+
+
+def read(file: Path | None = None, *, process: str | None = None) -> ClientList:
+    """Unreadable client lists admit nobody (UNREAD). Mode and seal refusals propagate to the listener."""
+    try:
+        return load(file, process=process)
+    except (OSError, ClientsError):
+        return UNREAD
 
 
 def save(clients: ClientList, file: Path | None = None) -> None:
     """Write the file atomically, mode 0644 (run as root, so it is root-owned); an empty list removes it."""
+    if moved_store.in_database("I06"):
+        with moved_store.transaction("I06") as tx:
+            _records().put(tx, {"singleton": True, "bind": clients.bind, "clients": [
+                {"address": c.address, "name": c.name, "role": c.role} for c in clients.clients]})
+        return
     file = path() if file is None else file
+    datastore_mode.guard_store("I06", file, backend="file")
     if not clients.clients:
         try:
             file.unlink()
@@ -240,6 +289,7 @@ def save(clients: ClientList, file: Path | None = None) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
+        inventory_access.shield(Path(tmp))    # the inventory account may search this folder (D642)
         os.replace(tmp, file)
     except BaseException:
         try:
@@ -278,13 +328,18 @@ def set_role(clients: ClientList, address: str, role: str) -> ClientList:
 def change(op: str, address: str, *, name: str = "", role: str | None = None, file: Path | None = None,
            sync: bool = True) -> ClientList:
     """The one root entry point for the console's helper op and the CLI: `op` is add, remove or role. It writes the
-    file, then (with `sync`) brings the listener in line with it (`moonraker_takeover.sync_clients`). Raises ClientsError
+    file, then (with `sync`) brings the listener in line with it (`moonraker_takeover.follow_clients`). Raises ClientsError
     for a change that is not allowed (nothing written); `moonraker_takeover.TakeoverError` when the listener could not
     follow (the file is written; `sudo spoolwarden modules apply` finishes it). The page's helper passes sync=False: it
     may not write the listener's unit files, so it starts the apply job, which brings the listener in line as root."""
     from . import config, moonraker_takeover as takeover
 
-    before = load(file)
+    file = path() if file is None else file
+    if moved_store.in_database("I06"):
+        before = _load_database()
+    else:
+        datastore_mode.guard_store("I06", file, backend="file")
+        before = _load_raw(file)
     cfg = config.load()
     if op == "add":
         if role is not None:
@@ -298,5 +353,5 @@ def change(op: str, address: str, *, name: str = "", role: str | None = None, fi
         raise ClientsError("Unknown change: use add, remove or role.")
     save(after, file)
     if sync:
-        takeover.sync_clients(cfg, after)
+        takeover.follow_clients(file)
     return after

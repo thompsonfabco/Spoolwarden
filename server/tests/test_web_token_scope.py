@@ -14,7 +14,9 @@ from spoolwarden.api import middleware as api
 from spoolwarden.spoolman import Spoolman
 
 WEB = Path(api.__file__).resolve().parents[1] / "web"
-PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
+# Routes available before authentication.
+PUBLIC = {("GET", "/api/info"), ("GET", "/api/ready"),
+          ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
           ("POST", "/api/station/pair-request"),
           ("GET", "/api/station/pair-request/{request_id}"),
           ("POST", "/api/station/pair-request/{request_id}/reveal")}      # a station with no token yet
@@ -96,10 +98,12 @@ def _calls_in_web() -> set[str]:
 ADMIN_SIGN_IN_CALLS = {"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout"}
 # the connector's spool writes through the Hub: the web token reaches them only with the Enterprise module on
 ENTERPRISE_CALLS = {"/api/intake/add", "/api/spools/1/link"}
+HUB_SAVE_CALLS = {"/api/web/add", "/api/web/open"}  # the Hub adds and opens for it, on a Hub without a sign-in only
 
 
 def test_every_path_the_web_unit_writes_is_listed():
-    calls = _calls_in_web() - ADMIN_SIGN_IN_CALLS - ENTERPRISE_CALLS
+    assert {("POST", path) for path in HUB_SAVE_CALLS} == set(api.WEB_SAVE_ROUTES) and HUB_SAVE_CALLS <= _calls_in_web()
+    calls = _calls_in_web() - ADMIN_SIGN_IN_CALLS - ENTERPRISE_CALLS - HUB_SAVE_CALLS
     assert "/api/intake/orders" in calls and "/api/printers/1/map" in calls       # the scan does find them
     for path in calls:
         if path.endswith("/"):      # slots.printer_path's start: its routes are named below
@@ -122,9 +126,11 @@ def test_the_slot_paths_are_listed():
 
 def test_every_listed_route_is_one_the_web_unit_writes():
     """The other way: nothing stays listed once the web unit stops calling it."""
+    from spoolwarden import station_client
     from spoolwarden.web import slots
     calls = _calls_in_web() | {slots.printer_path("1"), slots.load_path("1", "1"), "/api/printers/1/slots/1/unload",
-                               "/api/printers/1/camera/1", "/api/events/1/undo", "/api/library/local/1"}
+                               "/api/printers/1/camera/1", "/api/events/1/undo", "/api/library/local/1",
+                               *(station_client.HUB_PATH + op for op in ("info", "pin", "pin_first"))}
     for method, template in api.WEB_ROUTES:
         if (method, template) in LISTED_BEFORE_THE_WEB_UNIT_CALLS_THEM:
             continue

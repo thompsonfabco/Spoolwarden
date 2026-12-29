@@ -14,6 +14,7 @@ import base64
 import copy
 import errno
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -24,7 +25,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlparse
 
-from .. import alert_delivery, config, demo, events
+from .. import alert_delivery, config, datastore_mode, demo, events, moved_store
+from .errors import UnknownSubscription
 
 log = logging.getLogger(__name__)
 
@@ -56,8 +58,21 @@ def endpoint_ok(endpoint) -> bool:
     return u.scheme == "https" and any(host == h or host.endswith("." + h) for h in PUSH_HOSTS)
 
 
+def _same_auth(stored: dict, given: dict) -> bool:
+    """True when both key sets carry one `auth` secret: only the subscribed browser has it."""
+    return hmac.compare_digest(stored["auth"].encode("utf-8", "surrogatepass"),
+                               given["auth"].encode("utf-8", "surrogatepass"))
+
+
 def state_dir() -> Path:
     return config.paths().web
+
+
+def _guard_vapid(path: Path) -> None:
+    if moved_store.in_database("O17"):     # the key is a sealed row: there is no file to guard
+        return
+    datastore_mode.guard_store("O17", path)
+    datastore_mode.guard_store("C35", path)
 
 
 class Store:
@@ -73,9 +88,14 @@ class Store:
         self._mem: dict | None = None    # the migrated list while push.xml could not be written
         self._bad = False                # push.xml exists and could not be read: a save keeps it aside
 
+    def _guard(self) -> None:
+        datastore_mode.guard_store("O16", self.path)
+        datastore_mode.guard_store("C34", self.path)
+
     def _read_xml(self) -> dict | None:
         """The subscriptions in push.xml; None when the file does not exist; ValueError when it cannot be used."""
         try:
+            self._guard()
             raw = events._read_bytes(self.path)
         except FileNotFoundError:
             return None
@@ -106,6 +126,7 @@ class Store:
 
     def _read_legacy(self) -> dict:
         try:
+            self._guard()
             d = json.loads(self.legacy.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
@@ -134,7 +155,7 @@ class Store:
             self._mem = None
             return subs
         if self._mem is not None:
-            return self._mem
+            return copy.deepcopy(self._mem)
         if self.legacy is None:
             return {}
         subs = self._read_legacy()          # the old file, read this once: from now on push.xml is the list
@@ -143,10 +164,11 @@ class Store:
                 self._save(subs)
             except (OSError, events.EventError) as e:
                 log.warning("push.xml could not be written (%s); the phones of push.json are kept in memory", e)
-                self._mem = subs
+                self._mem = copy.deepcopy(subs)
         return subs
 
     def _save(self, subs: dict) -> None:
+        self._guard()
         demo.stop()             # a phone's subscription is not kept in the demo (push.xml is the real Hub's)
         root = ET.Element("push", version="2")
         for ep, sub in subs.items():
@@ -159,15 +181,20 @@ class Store:
                 ET.SubElement(el, "delivery").text = json.dumps(sub["delivery"], separators=(",", ":"))
         data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
         f = self.path
+        self._guard()
         f.parent.mkdir(parents=True, exist_ok=True)
+        self._guard()
         with events._FileLock(f.with_name("push.lock"), needed=True):
+            self._guard()
             events._refuse_link(f)
             if self._bad:
+                self._guard()
                 os.replace(f, f.with_name(f.name + ".unreadable"))
                 self._bad = False
             for _ in range(20):
                 tmp = events._tmp_name(f)
                 try:
+                    self._guard()
                     fd = events._open(tmp, events._NEW, 0o600)
                     break
                 except FileExistsError:
@@ -179,6 +206,7 @@ class Store:
                     fh.write(data)
                     fh.flush()
                     os.fsync(fh.fileno())
+                self._guard()
                 events._replace(tmp, f)
                 events._sync_dir(f.parent)
             except BaseException:
@@ -199,6 +227,8 @@ class Store:
             if info["endpoint"] not in d and len(d) >= MAX_SUBS:
                 raise ValueError(f"too many subscribed phones ({MAX_SUBS}); unsubscribe one first")
             old = d.get(info["endpoint"], {})
+            if old and not _same_auth(old["info"]["keys"], info["keys"]):
+                raise ValueError("Subscription is unavailable.")    # the endpoint alone does not take a phone over
             if old and old["info"]["keys"] != info["keys"]:
                 old = {}  # Rotated subscription keys get fresh preferences and no earlier journal.
             d[info["endpoint"]] = {**old, "info": {"endpoint": info["endpoint"], "keys": info["keys"]},
@@ -211,7 +241,7 @@ class Store:
             subs = self._load()
             sub = subs.get(info["endpoint"])
             if not sub or sub["info"]["keys"] != info["keys"]:
-                raise ValueError("Subscription is unavailable.")
+                raise UnknownSubscription("Subscription is unavailable.")
             state = sub.setdefault("delivery", {})
             if updates:
                 alert_delivery.change(state, updates, time.time())
@@ -286,6 +316,139 @@ class Store:
                 d.pop(ep, None)
             self._save(d)
 
+    def unsubscribe(self, info: dict) -> None:
+        """A phone taking itself off: nothing happens unless its `auth` is the stored one."""
+        with self.lock:
+            d = self._load()
+            sub = d.get(info["endpoint"])
+            if sub and _same_auth(sub["info"]["keys"], info["keys"]):
+                del d[info["endpoint"]]
+                self._save(d)
+
+
+HUB_PATHS = {  # the Hub's routes that keep the subscriptions in ENTERPRISE_PG (api/routes_push.py), written out
+    "add": "/api/push/web/add", "preferences": "/api/push/web/preferences", "remove": "/api/push/web/remove",
+    "subs": "/api/push/web/subs", "recipients": "/api/push/web/recipients", "confirmed": "/api/push/web/confirmed",
+    "digest": "/api/push/web/digest",
+}
+
+
+UNIT = object()  # `person=` of a call this unit makes for itself (its sender), not for a person on the page
+
+
+class HubStore:
+    """ENTERPRISE_PG: the subscriptions are the Hub's (delivery.push_subscription, endpoint and keys sealed under O16,
+    opened in the Hub only). Every call asks the Hub through this unit's pairing; nothing is kept here, not even in
+    memory. With the Hub away a call fails with the catalogue's `common_hub_no_answer` and nothing is changed.
+
+    `person`: the signed-in person's own session token (None on a page without sign-in), sent as `session` as the
+    approver check sends it; the Hub verifies it and reaches only that person's subscriptions. UNIT: this unit's
+    sender, which serves every phone."""
+
+    def __init__(self, kit):
+        self._kit = kit  # the unit's channel to the Hub (see slots), or a callable giving it
+
+    def _guard(self) -> None:
+        datastore_mode.guard_store("O16", backend="postgresql")
+
+    def _ask(self, op: str, body: dict) -> dict:
+        from .slots import SlotError
+        self._guard()
+        kit = self._kit() if callable(self._kit) else self._kit
+        try:
+            reply = kit.post(HUB_PATHS[op], body)
+        except SlotError as e:
+            if e.http is None and e.code == "unreachable":
+                from ..station.page import say
+                raise SlotError(say("common_hub_no_answer"), code="hub_unreachable", http=503) from None
+            raise
+        if not isinstance(reply, dict):
+            raise SlotError("the Hub sent an answer this unit does not understand", code="invalid_response", http=502)
+        return reply
+
+    @staticmethod
+    def _who(person, body: dict) -> dict:
+        return body if person is UNIT else {**body, "session": person if isinstance(person, str) and person else None}
+
+    def subs(self, *, person=UNIT) -> dict:
+        subs = self._ask("subs", self._who(person, {})).get("subs")
+        return subs if isinstance(subs, dict) else {}
+
+    def add(self, info: dict, *, person=None) -> None:
+        self._ask("add", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]},
+                                            "lang": language_ok(info.get("lang"))}))
+
+    def preferences(self, info: dict, updates: dict, *, person=None) -> dict:
+        return self._ask("preferences", self._who(person, {
+            "subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}, "updates": updates}))
+
+    def recipients(self, event: dict, *, notify=True, targets=None):
+        reply = self._ask("recipients", {"event": event, "notify": bool(notify), "targets": targets})
+        receipts = {ep: (r[0], r[1]) for ep, r in (reply.get("receipts") or {}).items()}
+        return reply.get("selected") or {}, receipts
+
+    def confirmed(self, ep, keys, receipt):
+        ref, observed = receipt
+        self._ask("confirmed", {"endpoint": ep, "keys": keys, "receipt": [ref, observed]})
+
+    def delivered_digest(self, endpoint: str, keys: dict, count: int) -> None:
+        self._ask("digest", {"endpoint": endpoint, "keys": keys, "count": count})
+
+    def language_of(self, endpoint: str) -> str | None:
+        return (self.subs().get(endpoint) or {}).get("lang") or None
+
+    def remove(self, *endpoints: str, person=UNIT) -> None:
+        self._ask("remove", self._who(person, {"endpoints": list(endpoints)}))
+
+    def unsubscribe(self, info: dict, *, person=None) -> None:
+        from .slots import SlotError
+        try:
+            self._ask("remove", self._who(person, {"subscription": {"endpoint": info["endpoint"], "keys": info["keys"]}}))
+        except SlotError as e:
+            if e.http != 400:
+                raise
+            # a Hub not yet updated takes only addresses: the `auth` is checked here instead
+            sub = self.subs(person=person).get(info["endpoint"])
+            if sub and _same_auth(sub["info"]["keys"], info["keys"]):
+                self.remove(info["endpoint"], person=person)
+
+
+class Subscriptions:
+    """What the web app uses: `push.xml` (`Store`) in HOME and LEGACY_SPLIT, the Hub (`HubStore`) in ENTERPRISE_PG,
+    chosen again on every call (the mode can change while the unit runs)."""
+
+    def __init__(self, files: Store, kit):
+        self.files = files  # today's file store, kept whole in HOME and LEGACY_SPLIT
+        self.hub = HubStore(kit)  # the Hub's store in ENTERPRISE_PG
+
+    def which(self):
+        from .. import moved_store
+        return self.hub if moved_store.in_database("O16") else self.files
+
+    def __getattr__(self, name):
+        return getattr(self.which(), name)
+
+    # The page's calls for a person: the Hub gets who it is; push.xml has no owners, so the files ignore it.
+    def subs(self, *, person=UNIT) -> dict:
+        store = self.which()
+        return store.subs(person=person) if store is self.hub else store.subs()
+
+    def add(self, info: dict, *, person=None) -> None:
+        store = self.which()
+        return store.add(info, person=person) if store is self.hub else store.add(info)
+
+    def preferences(self, info: dict, updates: dict, *, person=None) -> dict:
+        store = self.which()
+        return store.preferences(info, updates, person=person) if store is self.hub else store.preferences(info, updates)
+
+    def remove(self, *endpoints: str, person=UNIT) -> None:
+        store = self.which()
+        return store.remove(*endpoints, person=person) if store is self.hub else store.remove(*endpoints)
+
+    def unsubscribe(self, info: dict, *, person=None) -> None:
+        store = self.which()
+        return store.unsubscribe(info, person=person) if store is self.hub else store.unsubscribe(info)
+
 
 LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")
 
@@ -306,24 +469,70 @@ def check_subscription(sub) -> dict:
     return {"endpoint": sub["endpoint"], "keys": {"p256dh": keys["p256dh"], "auth": keys["auth"]}}
 
 
+def _public_key(key) -> str:
+    """The applicationServerKey of a private key, base64url."""
+    from cryptography.hazmat.primitives import serialization
+    pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return base64.urlsafe_b64encode(pub).rstrip(b"=").decode()
+
+
+def _database_vapid() -> tuple[str, str]:
+    """`vapid()` from the database: the private key stays in memory, as base64url DER. The Hub's processes make it on
+    first use; the web unit only reads it (it has no write role)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from ..enterprise import secrets_store
+    from ..enterprise.store.repos import intake_state_c
+    web = secrets_store._loaded_web_key() is not None     # only the web unit is given the web key
+    with moved_store.reading("web" if web else None) as tx:
+        pem = intake_state_c.secret(tx, "O17")
+    if pem is None:
+        if web:
+            raise OSError("the Hub has not made the push signing key yet")
+        demo.stop()             # no key is made in the demo
+        with moved_store.transaction("vapid") as tx:
+            pem = intake_state_c.secret(tx, "O17")
+            if pem is None:
+                pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption()).decode("ascii")
+                intake_state_c.set_secret(tx, "O17", pem)
+    key = serialization.load_pem_private_key(pem.encode("ascii"), None)
+    der = key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return base64.urlsafe_b64encode(der).rstrip(b"=").decode(), _public_key(key)
+
+
 def vapid() -> tuple[str, str]:
-    """(private key PEM path, applicationServerKey as base64url); generated on first use."""
+    """(what the sender signs with, applicationServerKey as base64url); generated on first use. The first is the
+    private key's PEM path, or with the database the key itself."""
+    if moved_store.in_database("O17"):
+        return _database_vapid()
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     path = state_dir() / "vapid.pem"
+    _guard_vapid(path)
     if not path.exists():
         demo.stop()             # no key is made in the demo
+        _guard_vapid(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         key = ec.generate_private_key(ec.SECP256R1())
         tmp = path.with_name("vapid.pem.tmp")
+        _guard_vapid(path)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                      serialization.NoEncryption()))
-        os.replace(tmp, path)
-    key = serialization.load_pem_private_key(path.read_bytes(), None)
-    pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    return str(path), base64.urlsafe_b64encode(pub).rstrip(b"=").decode()
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+            _guard_vapid(path)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+    _guard_vapid(path)
+    return str(path), _public_key(serialization.load_pem_private_key(path.read_bytes(), None))
 
 
 def topic_of(tag: str) -> str:
@@ -377,6 +586,8 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
                     got = texts(lang)
                     if got:
                         t, b = got
+                except datastore_mode.DatastoreRefused:
+                    raise
                 except Exception as e:  # noqa: BLE001 - the Hub's own words are sent instead
                     log.warning("alert texts in %s: %s", lang, type(e).__name__)
             payloads[lang] = json.dumps({"title": t, "body": b, "tag": tag, "url": url,
@@ -393,13 +604,19 @@ def send_all(store: Store, title: str, body: str, tag: str, *, sender, url: str 
         payload = payload_for(sub.get("lang") if texts else None)
         try:
             use = None if host in NO_TOPIC else topic
+            store._guard()
+            _guard_vapid(state_dir() / "vapid.pem")
             code = sender(sub["info"], payload, topic=use, ttl=ttl)
             if use and _topic_refused(code):
+                store._guard()
+                _guard_vapid(state_dir() / "vapid.pem")
                 again = sender(sub["info"], payload, topic=None, ttl=ttl)
                 if 200 <= again < 300:
                     NO_TOPIC.add(host)
                     log.info("push service %s refused the Topic header: left out for it from now on", host)
                 code = again
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception as e:  # noqa: BLE001 - one dead service must not stop the rest
             log.warning("push to %s failed: %s", urlparse(ep).hostname, type(e).__name__)
             failed.append(f"cannot reach {urlparse(ep).hostname} ({type(e).__name__})")
@@ -467,9 +684,20 @@ class Feed(threading.Thread):
         notify = (key.split(":")[0] in REPLACED_BY_ENDING and bool(event.get("title"))) if ending else event.get("alert") is True
         if not ending and not notify:
             return
-        targets = self.pending.pop(event["id"], (None, None))[1]
-        recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
+        targets = self.pending.get(event["id"], (None, None))[1]
+        try:
+            recipients, receipts = self.store.recipients(event, notify=notify, targets=targets)
+        except datastore_mode.DatastoreRefused:
+            raise
+        except Exception as e:
+            status = getattr(e, "http", None)
+            if getattr(e, "code", None) == "unpaired" or (status is not None and 400 <= status < 500):
+                self.pending.pop(event["id"], None)    # the Hub refuses it: asking again changes nothing
+            else:
+                self.keep(event, targets)    # no answer or a 5xx: who to tell is not known yet, ask again
+            raise
         if not recipients:
+            self.pending.pop(event["id"], None)
             return
         outstanding = dict(recipients)
 
@@ -478,13 +706,22 @@ class Feed(threading.Thread):
             outstanding.pop(ep, None)
 
         title, body = event_text(event)
-        send_all(self.store, title, body, TAG_CONDITION + key if key else f"{TAG_EVENT}{event['id']}", sender=self.sender,
-                 url=event_url(self.url.rstrip("/"), event), replace=ending, recipients=recipients,
-                 confirmed=confirmed, texts=lambda lang: self.texts_in(event, lang))
-        if outstanding:
-            self.pending[event["id"]] = (event, outstanding)
-            while len(self.pending) > alert_delivery.MAX_KEYS:
-                self.pending.pop(next(iter(self.pending)))
+        try:
+            send_all(self.store, title, body, TAG_CONDITION + key if key else f"{TAG_EVENT}{event['id']}",
+                     sender=self.sender, url=event_url(self.url.rstrip("/"), event), replace=ending,
+                     recipients=recipients, confirmed=confirmed, texts=lambda lang: self.texts_in(event, lang))
+        finally:
+            # The cursor may already be past this event. Keep only targets without a saved receipt.
+            if outstanding:
+                self.keep(event, outstanding)
+            else:
+                self.pending.pop(event["id"], None)
+
+    def keep(self, event: dict, targets: dict | None) -> None:
+        """Hold `event` for another try, to `targets` (None: not asked yet, so whoever is subscribed then)."""
+        self.pending[event["id"]] = (event, targets)
+        while len(self.pending) > alert_delivery.MAX_KEYS:
+            self.pending.pop(next(iter(self.pending)))
 
     def texts_in(self, event: dict, lang: str) -> tuple[str, str] | None:
         """(title, body) of `event` in a phone's language: the same event asked of the Hub again with `lang` (the Hub
@@ -512,13 +749,20 @@ class Feed(threading.Thread):
                 continue
             try:
                 self.send(ev)
+            except datastore_mode.DatastoreRefused:
+                raise
             except Exception as e:  # noqa: BLE001 - one bad event must not stop the rest
                 log.warning("push of event %s: %s: %s", ev.get("id"), type(e).__name__, e)
             self.last = ev["id"]
         if not demo.is_on():
             for event, _ in retries:
                 if event["id"] in self.pending:
-                    self.send(event)
+                    try:
+                        self.send(event)
+                    except datastore_mode.DatastoreRefused:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - it stays in `pending`; the others still go
+                        log.warning("push of event %s: %s: %s", event["id"], type(e).__name__, e)
             self.flush_digests()
 
     def flush_digests(self) -> None:

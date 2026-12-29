@@ -53,7 +53,7 @@ def test_gated_route_still_needs_pairing():
 def test_printers_off_routes_module_off():
     c = app(MODES["server"] - {"printers"})
     for method, path in (("GET", "/api/printers"), ("POST", "/api/printers/S1/map"),
-                         ("POST", "/api/usage/x/undo"), ("GET", "/api/printers/S1/camera.mjpeg")):
+                         ("POST", "/api/usage/x/undo"), ("POST", "/api/usage/x/settle"), ("GET", "/api/printers/S1/camera.mjpeg")):
         r = c.request(method, path, headers=auth())
         assert (r.status_code, r.json()["error"], r.json()["module"]) == (409, "module_off", "printers"), path
     assert c.get("/api/locations", headers=auth()).status_code != 409  # other routes untouched

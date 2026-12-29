@@ -257,11 +257,11 @@ def test_effective_audit_keep_days_and_siem_retention_validation():
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 0}), events_keep_days=90)
     assert days == 365 and notice == "retention raised to 365 days by the Enterprise module"
 
-    # Smaller of events.keep_days and siem.retention_days when non-zero.
+    # siem.retention_days decides when non-zero, shorter or longer than events.keep_days (F104).
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 365}), events_keep_days=500)
     assert days == 365 and notice is None
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 600}), events_keep_days=400)
-    assert days == 400 and notice is None
+    assert days == 600 and notice is None
 
     # Cap at 3650.
     days, notice = policy.effective_audit_keep_days(_pol(siem={"retention_days": 5000}), events_keep_days=9999)
@@ -329,13 +329,13 @@ def test_admins_local_only_all_five_checks():
         )
 
 
-def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
+def test_break_glass_file_ignored_on_public_policy(monkeypatch):
     from spoolwarden.enterprise.store import break_glass
 
     monkeypatch.setattr(
         break_glass,
-        "overlay_toggles",
-        lambda tg: {**tg, "multiuser_login": False},
+        "read_state",  # use the actual gate with a lingering marker.
+        lambda: {"login": "off", "network": "open"},
     )
     fake_read = MagicMock()
     from spoolwarden.enterprise.store.repos import policy as policy_repo
@@ -346,7 +346,7 @@ def test_break_glass_overlay_applied_on_public_policy(monkeypatch):
         lambda r: PublicPolicyRow(3, frozenset({"multiuser_login", "local_accounts"}), True, True),
     )
     pub = policy.public_policy(read=fake_read)
-    assert "multiuser_login" not in pub.toggles_on
+    assert "multiuser_login" in pub.toggles_on
     assert "local_accounts" in pub.toggles_on
     assert pub.admins_local_only is True
     assert pub.active_admin_exists is True

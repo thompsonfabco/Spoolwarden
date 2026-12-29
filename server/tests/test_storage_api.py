@@ -346,10 +346,12 @@ def test_a_rename_of_more_than_20_spools_is_a_job_with_steps(hub, monkeypatch):
         real(path, body)
     sm.patch = slow
     out = post(hub, "settings/storage", current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))).json()
-    assert out == {"ok": True, "saved": False, "job": {"steps": 3}}
+    job_id = out["job"].pop("id")
+    assert storage_api.JOB_ID.fullmatch(job_id) and out == {"ok": True, "saved": False, "job": {"steps": 3}}
     assert storage.current().by_name("PLA rack 1") is None          # not saved until the spools are renamed
     state = hub.get("/setup/api/settings/storage/job").json()
-    assert state["state"] == "running" and list(state) == ["state", "step", "progress", "text", "error", "steps"]
+    assert state["state"] == "running" and list(state) == ["id", "state", "step", "progress", "text", "error", "steps"]
+    assert state["id"] == job_id
     busy = post(hub, "settings/storage", current_body(hub))
     assert busy.status_code == 409 and "still running" in busy.json()["error"]
     gate.set()
@@ -478,7 +480,8 @@ def test_a_resume_of_more_than_20_spools_is_a_job_and_a_save_during_it_is_refuse
         gate.wait(5)
         real(path, body)
     sm.patch = slow
-    assert post(hub, "settings/storage", current_body(hub)).json() == {"ok": True, "saved": False, "job": {"steps": 3}}
+    out = post(hub, "settings/storage", current_body(hub)).json()
+    assert out.pop("job")["steps"] == 3 and out == {"ok": True, "saved": False}
     busy = post(hub, "settings/storage", current_body(hub))
     assert busy.status_code == 409 and "still running" in busy.json()["error"]
     gate.set()
@@ -777,3 +780,129 @@ def test_container_name_clash_is_in_notices_and_locations_cli_note(fk_env, capsy
     assert locations_cli.cmd_list(lambda: FakeSm([])) == 0
     out, err = capsys.readouterr()
     assert "Note: Rack 01: Same name as a container in Rack." in err
+
+
+@pytest.mark.parametrize("binding", ["authority", "registered", "legacy", "none"])
+def test_restarted_storage_job_poll(saved, binding):
+    import subprocess
+    import sys
+
+    plan = {"renames": [["Rack 1", "Annex", False]], "spools": [[1, "Rack 1", "Annex"]]}
+    if binding in ("authority", "registered"):
+        plan["registered"] = {1: "2026-10-01T12:00:00Z"}
+    if binding == "authority":
+        plan["authority"] = "a" * 64
+    if binding != "none":
+        storage.set_rename_plan(plan)
+    original = storage._file().read_bytes()
+    epochs = config.paths().state / "inventory-epochs"
+    assert not epochs.exists()
+    child = """
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, "tests")
+from test_setup_page import AWAY, Helper, client, make
+from spoolwarden import inventory, storage_api
+app = make([], Helper())
+path = "/setup/api/settings/storage/job"
+assert storage_api._job is None
+with patch("spoolwarden.inventory_identity.dataset_id", side_effect=AssertionError), \\
+     patch("spoolwarden.setup_console.storage_tab.configured_client", side_effect=AssertionError), \\
+     patch.object(inventory, "pending_rename", wraps=inventory.pending_rename) as pending:
+    assert client(app, AWAY).get(path).status_code == 403
+    assert not pending.called
+    hub = client(app)
+    responses = [hub.get(path) for _ in range(2)]
+    assert all(r.status_code == 200 for r in responses)
+    assert responses[0].json() == responses[1].json()
+    assert pending.call_count == 2 and storage_api._job is None
+    print(json.dumps(responses[0].json()))
+"""
+    result = subprocess.run([sys.executable, "-c", child], cwd=Path(__file__).resolve().parents[1],
+                            check=True, text=True, stdout=subprocess.PIPE, timeout=30)
+    state = json.loads(result.stdout.splitlines()[-1])
+    print(binding, state)
+    assert not epochs.exists() and storage._file().read_bytes() == original
+    expected = None
+    if binding == "legacy":
+        expected = storage_api.UNFINISHED
+    elif binding != "none":
+        expected = (f"Error: {storage_api.say('storage_error_rename_unfinished')}\n"
+                    f"Fix: {storage_api.say('storage_fix_review_inventory')}")
+    assert state == {"state": "none" if binding == "none" else "failed", "step": None,
+                     "progress": None, "text": "", "error": expected}
+
+
+@pytest.mark.parametrize("state", ["running", "done", "failed"])
+def test_storage_poll_keeps_in_memory_job(hub, state, monkeypatch):
+    job = {"state": state, "step": None, "progress": 0.5, "text": "", "error": None}
+    if state == "failed":
+        job.update(error="refused", code="datastore_refused", reason="unavailable", action="Inspect the store.")
+    monkeypatch.setattr(storage_api, "_job", job)
+    monkeypatch.setattr(inventory, "pending_rename", lambda: pytest.fail("unexpected plan read"))
+    for _ in range(2):
+        response = hub.get("/setup/api/settings/storage/job")
+        assert response.status_code == 200 and response.json() == job
+
+
+def _job_end(hub):
+    for _ in range(100):
+        state = hub.get("/setup/api/settings/storage/job").json()
+        if state["state"] != "running":
+            return state
+        time.sleep(0.05)
+    raise AssertionError(state)
+
+
+def test_a_storage_job_has_the_id_of_its_save(hub, monkeypatch):
+    """The id the caller sent, or a new one for each save without one; after a restart nobody's."""
+    sm = FakeSm([{"id": i, "location": "Rack 1"} for i in range(1, 46)])
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.configured_client", lambda *a, **k: sm)
+    given, seen = "0123456789abcdef" * 2, []
+    for n, sent in enumerate([{"job_id": given}, {}, {}]):
+        body = current_body(hub, lambda rows, n=n: rows[1].update(name=f"Rack 1{'abc'[n]}"))
+        reply = post(hub, "settings/storage", {**body, **sent}).json()
+        state = _job_end(hub)
+        assert state["state"] == "done" and state["id"] == reply["job"]["id"], (reply, state)
+        seen.append(state["id"])
+    assert seen[0] == given and len(set(seen)) == 3 and all(storage_api.JOB_ID.fullmatch(x) for x in seen)
+    monkeypatch.setattr(storage_api, "_job", None)                    # the Hub restarted
+    assert "id" not in hub.get("/setup/api/settings/storage/job").json()
+
+
+@pytest.mark.parametrize("sent", ["", "a" * 31, "a" * 33, "a" * 32 + "\n", "A" * 32, "../" + "a" * 29, 5, ["a" * 32], {}, False])
+def test_a_job_id_in_another_form_is_refused_and_nothing_is_saved(hub, sent):
+    before = storage._file().read_bytes()
+    reply = post(hub, "settings/storage", {**current_body(hub, lambda rows: rows[2].update(limit=5)), "job_id": sent})
+    assert reply.status_code == 400 and reply.json()["error"] == storage_api.say("storage_error_job_id")
+    assert storage._file().read_bytes() == before
+
+
+def test_the_list_says_that_a_rename_is_not_finished(hub, monkeypatch):
+    """The list already has the new names; not while a save works on it, and not after the save that finishes it."""
+    sm = FakeSm(spools("Rack 1", "Rack 1"))
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.configured_client", lambda *a, **k: sm)
+    listed = lambda: hub.get("/setup/api/settings/storage").json()  # noqa: E731
+    assert "rename_unfinished" not in listed()
+    _failing_once(sm, monkeypatch, after=1)
+    post(hub, "settings/storage", current_body(hub, lambda rows: rows[1].update(name="PLA rack 1")))
+    assert listed()["rename_unfinished"] == "save" and listed()["locations"][1]["name"] == "PLA rack 1"
+    with storage_api._lock:
+        assert "rename_unfinished" not in listed()
+    assert post(hub, "settings/storage", current_body(hub)).json()["saved"] is True
+    assert "rename_unfinished" not in listed()
+
+
+def test_an_unfinished_rename_shows_the_services_reason(hub, monkeypatch):
+    from spoolwarden.inventory_client import InventoryError
+
+    def refuse(path, body):
+        raise InventoryError("refused", status=503, body={"message": "Inventory maintenance is in progress"})
+    sm = FakeSm(spools("Rack 1", "Rack 2"))
+    monkeypatch.setattr("spoolwarden.setup_console.storage_tab.configured_client", lambda *_, **__: sm)
+    sm.patch = refuse
+    body = current_body(hub, lambda rows: rows[1].update(name="PLA rack 1"))
+    r = post(hub, "settings/storage", body)                             # the rename is recorded, not finished
+    assert r.status_code == 502 and r.json()["error"] == "Inventory maintenance is in progress", r.text
+    r = post(hub, "settings/storage", body)
+    assert r.status_code == 502 and "Inventory maintenance is in progress" in r.json()["error"], r.text

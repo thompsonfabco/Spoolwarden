@@ -17,7 +17,7 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from .._vendor import segno
+from .. import qr
 
 log = logging.getLogger("spoolwarden.enterprise.mfa")
 
@@ -94,8 +94,19 @@ def verify_totp(
     return False, 0
 
 
-def provisioning_uri(secret_b32: str, username: str, issuer: str = "Spoolwarden") -> str:
+def _hub_issuer() -> str:
+    """`Spoolwarden (<the Hub's name>)`: the entries of two Hubs in one authenticator app must not look alike."""
+    try:
+        from .. import config
+        name = " ".join(str(config.load().get("server_name") or "").replace(":", " ").split())
+    except Exception:     # the name is a label only: a settings store that cannot be read does not stop an enrolment
+        name = ""
+    return f"Spoolwarden ({name})" if name else "Spoolwarden"
+
+
+def provisioning_uri(secret_b32: str, username: str, issuer: str | None = None) -> str:
     """Build an `otpauth://totp/...` provisioning URI for authenticator apps."""
+    issuer = _hub_issuer() if issuer is None else issuer
     secret = re.sub(r"\s+", "", str(secret_b32 or "")).upper().rstrip("=")
     label = f"{quote(issuer, safe='')}:{quote(username, safe='')}"
     issuer_q = quote(issuer, safe="")
@@ -103,8 +114,8 @@ def provisioning_uri(secret_b32: str, username: str, issuer: str = "Spoolwarden"
 
 
 def qr_svg(uri: str) -> str:
-    """Render `uri` as an inline SVG QR code using vendored `segno`."""
-    return segno.make(uri).svg_inline(scale=4)
+    """`uri` as an SVG QR code. The page loads it as an image file, so it must carry the SVG namespace."""
+    return qr.svg(uri) or ""
 
 
 def _normalize_recovery_code(code: str) -> str:

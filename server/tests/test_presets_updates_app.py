@@ -108,7 +108,7 @@ def test_the_phone_web_app_lists_accepts_and_restores(env, monkeypatch):  # noqa
     pairing.make_cert("fkhost", [], config.paths().etc)
     web_tok = pairing.redeem_code(pairing.issue(slots.INTAKE_DEVICE, role=web_access.WEB_ROLE).code)
 
-    def call(self, method, path, body=None):          # KitApi._call over the test client instead of the loopback
+    def call(self, method, path, body=None, headers=None, *, bearer=None):          # KitApi._call over the test client instead of the loopback
         r = kit.request(method, path, json=body, headers={"Authorization": f"Bearer {web_tok}"})
         if r.status_code >= 400:
             err = r.json()

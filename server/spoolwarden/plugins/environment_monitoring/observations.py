@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 import uuid
 
-from ... import config, demo, operational_state
+from ... import config, datastore_mode, demo, moved_store, operational_state
+from ...enterprise.store.repos import operations_b
 from ...iso_time import parse_utc, utc_now
 from .manual import SessionConflict
 from .metrics import METRIC
@@ -30,7 +32,32 @@ def _text(value, field):
 
 
 def _bindings():
-    return operational_state.read(_state(), {})
+    if moved_store.in_database("O10"):
+        with moved_store.read() as tx:
+            return operations_b.bindings(tx)
+    path = _state()
+    datastore_mode.guard_store("O10", path)
+    return operational_state.read(path, {})
+
+
+def _write_bindings(data, device, check=None, event=None):
+    """Save `data`, in which one version was just added to `device`. `check(tx)` (PostgreSQL) runs first inside the
+    write transaction and raises when the change may no longer be made. `event()` reports the change: in PostgreSQL
+    inside the same transaction (T05-4), in the files after the write."""
+    if moved_store.in_database("O10"):
+        operations_b.bounded(data)
+        with moved_store.write() as tx:
+            if check is not None:
+                check(tx)
+            operations_b.add_binding(tx, data[device][-1])
+            if event is not None:
+                event()
+        return
+    path = _state()
+    datastore_mode.guard_store("O10", path)
+    operational_state.write(path, data)
+    if event is not None:
+        event()
 
 
 def station_enrollment(device):
@@ -40,6 +67,46 @@ def station_enrollment(device):
     with _LOCK:
         rows = _bindings().get(device, [])
         return rows[-1]["epoch"] if rows else None
+
+
+_HELLO_LOCK = threading.Lock()  # Keep accepted pairing updates and sensor revisions in the same order.
+
+
+def record_hello(device, told):
+    """Finish an authenticated check-in before the next one can replace its proof."""
+    from ... import pairing
+
+    if not any(told.values()):
+        return True, station_enrollment(device)
+    with _HELLO_LOCK:
+        if not pairing.record_station_hello(device, told["fp"], told["port"], told["version"], told["plain"]):
+            return False, None
+        return True, _station_hello_enrollment(device, told["version"])
+
+
+def _station_hello_enrollment(device, version):
+    """Apply an authenticated station hello without rotating the sensor or its history."""
+    from ... import event_sink, modules
+
+    if not isinstance(version, str) or len(version) > 40 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version):
+        return station_enrollment(device)
+    if not device or demo.is_on() or "environment_monitoring" not in modules.enabled(config.load()):
+        return None
+    with event_sink.held(), _LOCK:
+        data = _bindings()
+        versions = data.get(device)
+        if not versions:
+            return None
+        prior = versions[-1]
+        if prior["firmware"] != version:
+            revision = len(versions) + 1
+            versions.append({**prior, "firmware": version, "revision": revision, "effective_at": utc_now().isoformat()})
+            actor = {"type": "device", "id": device}
+            _write_bindings(data, device, event=lambda: event_sink.emit("settings.changed", actor, {
+                "group": "environment_monitoring",
+                "changes": f"Station firmware {prior['firmware']} -> {version}, revision {revision}",
+            }, actor=actor))
+        return prior["epoch"]
 
 
 def bindings(scope):
@@ -83,6 +150,22 @@ def _calibration(body, now):
             "max_c": tmax, "min_rh": hmin, "max_rh": hmax, "calibrated_at": stamp.isoformat()}
 
 
+class NotAStation(ValueError):
+    """The device is not, or no longer, a paired station, read inside the write that would bind it."""
+
+
+def _still_a_station(device):
+    """The check of `enroll` and `transfer` made again inside their write (T05-3): the station is still paired, read
+    in that transaction and held until it ends, so a station unpaired after the caller's list was read gets no
+    binding. The key (device, revision) already refuses a second writer, whatever its scope."""
+    def check(tx):
+        from ... import pairing
+        d = pairing.paired_in(tx, device)
+        if d is None or pairing.device_type(d) != "station":
+            raise NotAStation("Choose a paired station")
+    return check
+
+
 def enroll(device, scope, body, paired_ids, *, now=None):
     """Provision a paired station's own local sensor. Forwarded radio sources need a separate qualified adapter."""
     if device not in paired_ids:
@@ -109,14 +192,46 @@ def enroll(device, scope, body, paired_ids, *, now=None):
             raise SessionConflict("Station already enrolled by another resource scope")
         if type(body.get("revision")) is not int or body["revision"] != len(versions):
             raise SessionConflict("Sensor enrollment changed")
+        if prior and firmware != prior["firmware"]:
+            raise SessionConflict("Station firmware changed. Reload the sensor settings.")
         new_epoch = not prior or body.get("reenroll") is True
         if prior and model != prior["model"] and not new_epoch:
             raise ValueError("A replacement sensor requires re-enrollment")
         row = {"device": device, "scope": scope, "model": model, "location": location, "firmware": firmware,
                "reference": ref, "battery": detector, "contact": switch, "calibration": calibration, "effective_at": now.isoformat(),
                "revision": len(versions) + 1, "epoch": str(uuid.uuid4()) if new_epoch else prior["epoch"]}
+        if not new_epoch:
+            # A date input round-trips only the day, not the original calibration time.
+            stamp = prior["calibration"]["calibrated_at"]
+            if body["calibrated_at"] == stamp[:10]:
+                calibration["calibrated_at"] = stamp
+            if all(prior.get(k) == v for k, v in row.items() if k not in ("revision", "effective_at")):
+                return prior
         versions.append(row)
-        operational_state.write(_state(), data)
+        _write_bindings(data, device, _still_a_station(device))
+        return row
+
+
+def transfer(device, epoch, revision, target, actor):
+    """Rotate the live workshop enrollment without reassigning historical evidence."""
+    from ... import event_sink
+
+    with event_sink.held(), _LOCK:
+        data = _bindings()
+        versions = data.get(device)
+        if not versions or versions[-1]["scope"] != "workshop":
+            raise SessionConflict("No current workshop enrollment")
+        prior = versions[-1]
+        if type(revision) is not int or revision != prior["revision"] or epoch != prior["epoch"]:
+            raise SessionConflict("Sensor enrollment changed")
+        row = {**prior, "scope": "user:" + target, "epoch": str(uuid.uuid4()),
+               "revision": revision + 1, "effective_at": utc_now().isoformat()}
+        versions.append(row)
+        _write_bindings(data, device, _still_a_station(device), event=lambda: event_sink.emit(
+            "settings.changed", {"type": "device", "id": device}, {
+                "group": "environment_monitoring",
+                "changes": f"Sensor transfer workshop -> {row['scope']}, revision {revision} -> {row['revision']}",
+            }, actor={"type": "user", "id": actor}))
         return row
 
 

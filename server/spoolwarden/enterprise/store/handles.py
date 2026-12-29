@@ -84,6 +84,12 @@ class ReadHandle:
                 raise translated from exc
             raise
 
+    @contextmanager
+    def plain(self) -> Iterator[Tx]:
+        """A read transaction with no context, for tables whose grant alone decides (access="direct")."""
+        with self._open_read_tx() as (_conn, cur):
+            yield Tx(cur, read_only=True, context_kind="none")
+
     def production_drain_clear(self) -> bool:
         """With no production schema there can be no production work. Otherwise require the owner verdict."""
         with self._open_read_tx(consistency="fresh") as (_conn, cur):
@@ -220,15 +226,52 @@ class ReadHandle:
 class WriteHandle:
     """Read-write database handle (always primary) with commit-time event queue flushing."""
 
-    def __init__(self, connector: _Connector, *, process: str) -> None:
+    def __init__(self, connector: _Connector, *, process: str, reader: ReadHandle | None = None) -> None:
         self._connector = connector
         self._process = process
+        self._reader = reader
         self._spool_source: Literal["root", "service"] = (
             "root" if process in ("helper", "owner") else "service"
         )
 
+    def _committed_chain(self, last_id: int) -> tuple[int, str] | None:
+        from .repos import events
+
+        if self._reader is None or self._process not in ("service", "helper"):
+            return None
+        context = self._reader.helper() if self._process == "helper" else self._reader.task("siem", consistency="fresh")
+        with context as read_tx:
+            head = events.chain_head(read_tx)
+        # A concurrent security event may already have advanced the chain past our last ID.
+        if head.last_id == last_id and 0 < head.chain_id <= last_id:
+            return head.chain_id, head.chain_hash.hex()
+        return None
+
+    def _publish_high_note(self, tx: Tx) -> None:
+        last_id = tx._high_note
+        if last_id is None:
+            return
+        tx._high_note = None
+        try:
+            from .repos import events
+
+            if tx._read_committed_chain is None:
+                events.write_db_high_note(last_id, read_chain=lambda: self._committed_chain(last_id))
+            else:
+                # The sink also needs this fresh row for the returned event, even when throttled.
+                try:
+                    anchor = tx._read_committed_chain(last_id)
+                except Exception:
+                    anchor = None
+                chain_id, digest = anchor or (None, None)
+                events.write_db_high_note(last_id, chain_id=chain_id, chain_hash_hex=digest)
+        except Exception:
+            # A best-effort note must never turn a durable commit into an apparent failure.
+            pass
+
     @contextmanager
     def _open_write_tx(self, *, context_kind: str) -> Iterator[tuple[Any, Tx]]:
+        tx: Tx | None = None
         try:
             with self._connector.connection() as conn:
                 with conn.cursor() as cur:
@@ -241,6 +284,11 @@ class WriteHandle:
                     try:
                         yield tx.cur, tx
                         tx._flush_events()
+                        # PostgreSQL accepts COMMIT in an aborted transaction as a rollback.
+                        if tx._high_note is not None:
+                            status = getattr(getattr(conn, "info", None), "transaction_status", None)
+                            if getattr(status, "name", None) != "INTRANS":
+                                tx._high_note = None
                         conn.commit()
                     except BaseException:
                         try:
@@ -250,9 +298,13 @@ class WriteHandle:
                         raise
         except Exception as exc:
             translated = translate_db_error(exc)
-            if translated is not None and translated is not exc:
-                raise translated from exc
+            error = exc if translated is None else translated
+            if tx is not None and tx.spooled:
+                error.external_effect = True    # read by retry.is_retryable
+            if error is not exc:
+                raise error from exc
             raise
+        self._publish_high_note(tx)
         if self._process == "service":
             # the store takes the service's writes again: events it spooled meanwhile go in now (design 10.3)
             try:
@@ -346,6 +398,12 @@ class WriteHandle:
             row = cur.fetchone()
             if not (row is not None and bool(row[0])):
                 raise PermissionDenied(f"task context denied: {task}")
+            yield tx
+
+    @contextmanager
+    def look(self, task: str) -> Iterator[Tx]:
+        """A read that needs the write role's grant: rolled back, never committed, so no commit can be lost."""
+        with ReadHandle(self._connector, process=self._process).task(task) as tx:
             yield tx
 
     @contextmanager

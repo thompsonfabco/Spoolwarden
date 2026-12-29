@@ -1,8 +1,11 @@
-"""Proving tests for Enterprise DB health checks (all 11 states), panel summary, status wiring,
+"""Proving tests for Enterprise DB health checks (all 12 states), panel summary, status wiring,
 effective §6.3 retention + SIEM lag guard, and scheduled maintenance (S11)."""
 from __future__ import annotations
 
 import hashlib
+import json
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,9 +66,9 @@ def _base_snapshot(**overrides: Any) -> dict[str, Any]:
     return snap
 
 
-# ---------------------------------------------------------------- all 11 Checks states (§10.4 & §8.3)
+# ---------------------------------------------------------------- all 12 Checks states (§10.4 & §8.3)
 
-def test_all_11_enterprise_db_check_states_match_contract_strings(
+def test_all_12_enterprise_db_check_states_match_contract_strings(
     env_paths: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -83,16 +86,22 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
     assert r_down == {
         "state": "fail",
         "text": "Enterprise database unreachable since 2026-11-29T14:00:00Z",
-        "fix": "Check the database service: sudo spoolwarden enterprise db status",
+        "fix": "Start the database: sudo spoolwarden enterprise db start",    # this machine's cluster
         "key": "hub.enterprise-db",
     }
+
+    # 2b. The same for a database on another machine, where a changed server CA looks like an outage
+    r_far = health._row_from_snapshot(_base_snapshot(
+        connected=False, unreachable_since="2026-11-29T14:00:00Z", mode="remote"))
+    assert r_far == {**r_down, "fix": "Check the database service: sudo spoolwarden enterprise db status. "
+                     "If the server's CA certificate was changed: sudo spoolwarden features apply"}
 
     # 3a. Schema too old
     r_old = health._row_from_snapshot(_base_snapshot(schema_version=3, schema_old=(3, 4)))
     assert r_old == {
         "state": "fail",
         "text": "Enterprise database schema (3) is older than this Hub requires (4)",
-        "fix": "Run migrations: sudo spoolwarden enterprise db migrate",
+        "fix": "Finish the database update: sudo spoolwarden update",
         "key": "hub.enterprise-db",
     }
 
@@ -106,11 +115,13 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
     }
 
     # 4. Role check failed
-    r_role = health._row_from_snapshot(_base_snapshot(role_failed="bypassrls"))
+    why = "role sw_service_w has forbidden privilege(s): BYPASSRLS"    # the refused check's own words
+    r_role = health._row_from_snapshot(_base_snapshot(role_failed="role_privileges", role_why=why))
     assert r_role == {
         "state": "fail",
-        "text": "Enterprise database role check failed (bypassrls)",
-        "fix": "Re-apply database roles and permissions: sudo spoolwarden modules apply",
+        "text": f"The Enterprise database answers, but a rights check refused: {why}",
+        "fix": "Ask the database administrator to take that right away (ALTER ROLE <role> NOSUPERUSER NOCREATEROLE "
+               "NOCREATEDB NOREPLICATION NOBYPASSRLS), then try again.",
         "key": "hub.enterprise-db",
     }
 
@@ -118,8 +129,8 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
     r_bg = health._row_from_snapshot(_base_snapshot(break_glass=True))
     assert r_bg == {
         "state": "warn",
-        "text": "Enterprise break-glass override is active (login enforcement paused)",
-        "fix": "Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear",
+        "text": "The legacy break-glass file is ignored. Sign-in is unchanged.",
+        "fix": "Remove the ignored file: sudo spoolwarden enterprise break-glass clear",
         "key": "hub.enterprise-db",
     }
 
@@ -140,6 +151,20 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
         "fix": "Ensure the database is running and run: sudo spoolwarden enterprise db maintain",
         "key": "hub.enterprise-db",
     }
+
+    # 12. Optional roles missing on a remote database: a note beside the row, which keeps its own state
+    missing = {"mode": "remote", "roles_missing": ["hub_inventory_r"]}
+    note = {
+        "state": "info",
+        "text": "Remote database roles missing: ask your database administrator to rerun the role script",
+        "fix": "Print the role script: sudo spoolwarden enterprise db dba-script",
+        "key": "hub.enterprise-db-roles",
+    }
+    assert health._row_from_snapshot(_base_snapshot(**missing))["notes"] == [note]
+    for other in ({"disk_percent": 99.0, "bloat_percent": 99.0}, {"connected": False, "unreachable_since": "x"}):
+        alone = health._row_from_snapshot(_base_snapshot(mode="remote", **other))       # the same machine layout as below
+        assert "notes" not in alone
+        assert health._row_from_snapshot(_base_snapshot(**other, **missing)) == {**alone, "notes": [note]}
 
     # 8. Last drill result (1 failure -> warn; >= 2 failures -> fail; ok text via _drill_text)
     drill_at = datetime(2026, 11, 28, 3, 0, 0, tzinfo=timezone.utc)
@@ -169,7 +194,7 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
     assert r_major == {
         "state": "warn",
         "text": "PostgreSQL 16 is below this system's default (18)",
-        "fix": "Upgrade the cluster before upgrading Ubuntu: sudo spoolwarden enterprise db upgrade",
+        "fix": "Install PostgreSQL 18: sudo apt install postgresql-18, then: sudo spoolwarden enterprise db upgrade",
         "key": "hub.enterprise-db",
     }
 
@@ -194,10 +219,12 @@ def test_all_11_enterprise_db_check_states_match_contract_strings(
 
 def test_status_row_maps_store_exceptions_and_marker_files(
     env_paths: dict[str, Path],
+    provision_audit_parent,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import spoolwarden.enterprise.store as store_mod
 
+    provision_audit_parent()
     # Unreachable store -> StoreUnavailable
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(StoreUnavailable("down")))
     r1 = health.status_row()
@@ -206,7 +233,8 @@ def test_status_row_maps_store_exceptions_and_marker_files(
     # RoleCheckError
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(RoleCheckError("superuser")))
     r2 = health.status_row()
-    assert r2["state"] == "fail" and r2["text"] == "Enterprise database role check failed (superuser)"
+    assert r2["state"] == "fail"
+    assert r2["text"] == "The Enterprise database answers, but a rights check refused: superuser"
 
     # RestorePendingError
     err = RestorePendingError("pending")
@@ -345,8 +373,8 @@ def test_status_enterprise_db_rows_wired_when_enterprise_on(
         "status_row",
         lambda: {
             "state": "warn",
-            "text": "Enterprise break-glass override is active (login enforcement paused)",
-            "fix": "Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear",
+            "text": "The legacy break-glass file is ignored. Sign-in is unchanged.",
+            "fix": "Remove the ignored file: sudo spoolwarden enterprise break-glass clear",
             "key": "hub.enterprise-db",
         },
     )
@@ -359,12 +387,12 @@ def test_status_enterprise_db_rows_wired_when_enterprise_on(
 
 # ---------------------------------------------------------------- effective §6.3 retention unit tests
 
-def test_effective_audit_keep_days_enforces_enterprise_floor_and_min() -> None:
+def test_effective_audit_keep_days_enforces_enterprise_floor_and_cap() -> None:
     # siem.retention_days == 0 -> events.keep_days (400)
     assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=0) == 400
-    # siem.retention_days > 0 -> min(events.keep_days, siem.retention_days)
+    # siem.retention_days > 0 decides, shorter or longer than events.keep_days (F104)
     assert health.effective_audit_keep_days(events_keep_days=600, siem_retention_days=500) == 500
-    assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=730) == 400
+    assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=730) == 730
     # Enterprise floor 365 raises values < 365
     assert health.effective_audit_keep_days(events_keep_days=90, siem_retention_days=0) == 365
     assert health.effective_audit_keep_days(events_keep_days=400, siem_retention_days=180) == 365
@@ -532,3 +560,42 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
     assert pruned_evs[0].values.get("partition") == "audit.event_y2023m01"
     assert pruned_evs[0].values.get("below_id") == "10"
     assert pruned_evs[0].values.get("removed") == "1"
+
+
+def test_the_setup_pages_database_card_names_missing_roles():
+    """The card's own code, run on what the overview route returns: a note with roles missing, none without."""
+    node = shutil.which("node")
+    if not node:
+        pytest.fail("this test needs Node")
+    js = (Path(health.__file__).parents[3] / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    card = js[js.index("function entDatabaseCard("):js.index("function buildMfaSection(")]
+    harness = """
+const h = (tag, props, ...kids) => ({ tag, ...props, kids: kids.flat() });
+const SW = { t: (k) => k, status: () => ({}) }, entFmtTime = String;
+%s
+const notes = (extra) => entDatabaseCard({ mode: "remote", connected: true, ...extra }).kids
+  .filter((k) => (k.class || "").includes("banner--info")).map((k) => k.kids[0].textContent);
+console.log(JSON.stringify([notes({ roles_missing: ["hub_inventory_r"] }), notes({ roles_missing: [] }), notes({})]));
+""" % card
+    done = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=60, check=True)
+    assert json.loads(done.stdout) == [["ent_db_check_roles_missing"], [], []]
+
+
+def test_a_note_never_lowers_the_state_of_the_database_row(env_paths, monkeypatch):
+    """A failed drill and refused audit events stay the shown state; the missing roles are a note beside them."""
+    drill = DrillResult(ok=False, at=datetime(2026, 11, 28, 3, 0, 0, tzinfo=timezone.utc), duration_s=4.2,
+                        failures_in_a_row=3, removed_by_never_wider={}, reason="restore failed")
+    bad = {"last_drill": drill, "spool_refused": 5}
+    alone = health._row_from_snapshot(_base_snapshot(**bad))
+    assert alone["state"] == "fail" and alone["text"].startswith("Enterprise restore drill failed (3 in a row")
+    row = health._row_from_snapshot(_base_snapshot(mode="remote", roles_missing=["hub_inventory_r"], **bad))
+    assert {k: v for k, v in row.items() if k != "notes"} == alone
+    assert [n["state"] for n in row["notes"]] == ["info"]
+    healthy = health._row_from_snapshot(_base_snapshot(mode="remote", roles_missing=["hub_inventory_r"]))
+    assert healthy["state"] == "ok" and [n["state"] for n in healthy["notes"]] == ["info"]
+
+    cfg = config.load()
+    cfg["modules"] = {**cfg.get("modules", {}), "enterprise": True}
+    monkeypatch.setattr(health, "status_row", lambda: row)
+    shown = [(r.state, r.key) for r in status.enterprise_db_rows(cfg)]
+    assert shown == [(status.FAIL, "hub.enterprise-db"), (status.INFO, "hub.enterprise-db-roles")]

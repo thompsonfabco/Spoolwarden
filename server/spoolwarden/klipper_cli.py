@@ -26,7 +26,7 @@ import socket
 import sys
 import urllib.parse
 
-from . import config, output, pairing, release, spools_cli, updates
+from . import config, moonraker_takeover, output, pairing, release, reused_usage, spools_cli, updates
 from .bridge import registry
 from .bridge.klipper import detect as kdetect
 from .bridge.klipper import hardware as kh
@@ -114,7 +114,10 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
     to run on the printer, one per line. `inventory_url` and `allow` (see pack_spoolman), when given, go into the install
     line; it never carries --yes or --parts: the pack still asks about each part and shows each edit. Raises ReleaseError
     (a development build, no signed release, a bad signature, the pack not listed, no network, a value that isn't a plain
-    address): then there is no command at all."""
+    address): then there is no command at all.
+
+    A running build from unstable has no release of its own: asked for its number, this takes the newest published
+    release, and the answer also holds `instead_of`, that number."""
     if inventory_url and not PACK_URL.fullmatch(inventory_url):       # the value may hold a password: never in the error
         raise ReleaseError("the Spoolman URL for the printer must be a plain http:// or https:// address, with no "
                            "user or password")
@@ -130,6 +133,9 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
         # it goes into a shell line, and a kept copy never reaches the fetcher's own check
         if not isinstance(repo, str) or not REPO_NAME.fullmatch(repo):
             raise ReleaseError(f"bad repo name {repo!r} (owner/name)")
+        instead = {}
+        if version == updates.current_version() and release.unpublished(version):
+            instead, version = {"instead_of": version}, updates.newest_published(cfg, fetcher=fetcher)
         table = _signed_table(version, cfg, fetcher)
     except (OSError, ValueError) as e:
         raise ReleaseError(str(e)) from None
@@ -137,13 +143,15 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
     if want is None:
         raise ReleaseError(f"the signed {release.SUMS} does not list {PACK}")
     url = pack_url(version, repo)
-    return {"version": version, "sha256": want, "url": url, "lines": [
+    return {"version": version, **instead, "sha256": want, "url": url, "lines": [
         f"curl -fsSLo {PACK} {url}",
         f'echo "{want}  {PACK}" | sha256sum -c - && tar xzf {PACK} && sh fk-printer-pack/fk-printer-pack.sh install{options}']}
 
 
 ADD_ON_INTRO = ("Installs the spool macros and Spoolwarden's Moonraker settings on a Klipper printer. Run these on the "
                 "printer:")        # the Hub page's sentence (strings.js cli_klipper_add_on_intro)
+ADD_ON_RELEASE = ("This Hub runs a build from unstable ({hub}), which has no add-on of its own: these commands install "
+                  "the one of the published release {release}.")    # strings.js cli_klipper_add_on_release
 
 
 def pack(cfg: dict | None = None, *, fetcher: release.Fetcher | None = None) -> int:
@@ -160,6 +168,8 @@ def pack(cfg: dict | None = None, *, fetcher: release.Fetcher | None = None) -> 
         return output.FAILED
     output.emit({"ok": True, **info})
     output.out(ADD_ON_INTRO)
+    if info.get("instead_of"):
+        output.out(ADD_ON_RELEASE.format(hub=info["instead_of"], release=info["version"]))
     output.out()
     output.out_lines(info["lines"])      # a command is never wrapped
     return 0
@@ -205,8 +215,11 @@ def _spoolman(client: Moonraker, kit_url: str | None, printer_host: str) -> dict
     the server's warning line. None when that is not known: Moonraker would not give its config, gave an odd one, or
     the kit's own config cannot be read."""
     try:
+        kit = config.load()
         if kit_url is None:
-            kit_url = config.load().get("spoolman_url")
+            kit_url = kit.get("spoolman_url")
+        # What Moonraker reaches, not the Hub's own write endpoint: with the built-in inventory those are two ports.
+        kit_url = moonraker_takeover.reporting_url(kit, kit_url)
         cfg = client.server_config()
     except (MoonrakerError, OSError, ValueError, TypeError, AttributeError):
         return None
@@ -324,6 +337,7 @@ CLI_USAGE_EMPTY_DEFAULT = "No filament used lately."
 CLI_USAGE_NO_SPOOL = "no spool"
 CLI_USAGE_UNDONE = "undone"
 CLI_USAGE_OBSERVED = "seen only"
+CLI_USAGE_NOT_COUNTED = "in no total"  # the note of an entry whose print may have been reported more than once
 CLI_USAGE_DAYS_BAD = "{value} is not a number of days."
 CLI_WATCH_STOP = "(Ctrl-C stops)"
 CLI_WATCH_NO_STATE = "No state yet."
@@ -468,6 +482,11 @@ def _when(at) -> str:
     return f"{m.group(1)} {m.group(2)}" if m else (str(at) if at else "")
 
 
+def _not_counted(e: dict) -> bool:
+    """The Hub says that the printer reported this entry's print more than once, or may have: it is in no total."""
+    return e.get("why") == "print_repeated" and e.get("error") not in (None, "deduction_uncertain")
+
+
 def cmd_printer_usage(api, printer: dict, days=None) -> int:
     """`printer usage <name> [--days n]`: the filament the printer used, newest first, with the spool it came off."""
     query = ""
@@ -492,9 +511,16 @@ def cmd_printer_usage(api, printer: dict, days=None) -> int:
         output.out(CLI_PRINTER_USAGE_EMPTY.format(days=f"{float(days):g}") if days is not None else CLI_USAGE_EMPTY_DEFAULT)
         return 0
 
+    def said(e: dict) -> str:
+        if e.get("error") != reused_usage.ERROR:
+            return e.get("error") or ""
+        from .station.page import say      # the Hub page's own sentence
+        return say("printer_usage_note_not_taken", reason=say("printer_usage_reason_number_reused"))
+
     def note(e: dict) -> str:
         return ", ".join(x for x in (CLI_USAGE_UNDONE if e.get("undone") else "",
-                                     CLI_USAGE_OBSERVED if e.get("observe") else "", e.get("error") or "") if x)
+                                     CLI_USAGE_OBSERVED if e.get("observe") else "", said(e),
+                                     CLI_USAGE_NOT_COUNTED if _not_counted(e) else "") if x)
 
     def spool_cell(e: dict) -> str:
         if e.get("spool"):
@@ -538,13 +564,16 @@ def _snapshot(r: dict) -> list[str]:
     for u in st.get("ams") or []:
         for s in u.get("slots") or []:
             spool = s.get("spool") or {}
-            what = spool.get("name") or s.get("type") or ("empty" if not s.get("present", True) else "unknown")
+            what = spool.get("name") or s.get("type") or ("empty" if s.get("present") is False else "unknown")
+            if s.get("sensor_empty"):
+                what += " (sensor reads empty)"
             if s.get("pending"):
                 what += f" (waiting: spool {s['pending'].get('spool_id')})"
             rows.append([s.get("label", ""), what,
                          spools_cli.grams(spool["remaining_weight"]) if spool.get("remaining_weight") is not None else ""])
     if rows:
         lines += [""] + output.table(["Slot", "Filament", "Left"], rows, long=1, right=(2,))
+    lines += [f"Note: {text}" for text in st.get("reused") or []]
     return lines
 
 

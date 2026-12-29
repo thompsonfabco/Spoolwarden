@@ -71,7 +71,7 @@ A compatible backend must use the same authoritative inventory service as the co
 
 The Hub worker owns both files; other processes must not write them. Telemetry snapshots retain up to 10,000 recent samples for 30 days by default. This is bounded low-rate history, not a high-frequency database. Humidity history is opt-in, sourced from the existing station and Bambu pollers, and kept in the demo state namespace when demo is active. New external ingestion routes must authenticate the device and authorize its metric/source pair before writing.
 
-Operational rules are validated from the optional operational_rules config list. A journal begins at the current stored event cursor, reads bounded batches without audit visibility, refuses gaps or rewound cursors, and persists pending intents. No action is executed automatically. The owning module can call execute_one only with current authorization, audit and dispatch callbacks. Claims are persisted before execution; uncertain claims are not retried. A full journal stops planning rather than silently dropping intents. Restore and reconciliation procedures must be completed before enabling automated privileged execution.
+Operational rules are validated from the optional operational_rules config list. A journal begins at the current stored event cursor, reads bounded batches without audit visibility, refuses gaps or rewound cursors, and persists pending intents. The Hub's 5-minute round plans intents and then dispatches them, oldest first and at most 100 in a round, through the owning module's executor with its current authorization and audit callbacks. An intent whose event is an hour old or older is denied. So is one whose rule was switched off, changed or removed, or whose capability is not configured. While a capability drains or its database does not answer, the intent stays pending. The core has one action of its own, `hub.send_alert` (`rule_alerts.py`), there with every module off; its effect is one `rule.alert` event, at most 10 an hour for a rule and 60 for all rules, counted from the stored events, and `rule.alert` cannot be a trigger. `print_management.recompute_schedule` runs at most once a round for a rule and scope. An alert whose settings or count cannot be read waits and the round goes on; one whose write gives no clear answer is marked uncertain. A failed action ends that round's dispatch. Claims are persisted before execution; uncertain claims are not retried. The newest 200 denied entries are kept; pending and claimed entries are never dropped, and events are planned one after another as far as the journal has room, the cursor saved as it goes; denied entries are dropped, oldest first, before a new one is refused. A database restore denies the pending entries, keeps the claimed and denied ones and starts planning at the restored event head.
 
 ## Printer and hardware provider integration
 
@@ -111,7 +111,7 @@ PC Sync exposes an exports command to list negotiated targets, and exports --tar
 
 ## Native installation recovery
 
-Native adapters can inspect or explicitly reconcile an interrupted receipt: the exact before hash means not applied, the exact after hash means completed, and any other content is a conflict. Reconciliation does not replay a write. Managed updates retain verified content-addressed previous versions in the local state folder; restore_previous previews or restores a previous managed version only if the current file still matches the managed digest and the slicer is closed. PC Sync keeps the previous version of each updated preset and retires superseded copies once no preset references them. Use `recover --target prusa --reconcile` to inspect an interrupted operation, or `recover --target prusa --restore NAME.ini` to preview restoring the previous version. Close PrusaSlicer and repeat with `--apply` to apply the result. These commands work offline and hold the PC Sync lock. A native adapter must hold the existing PC Sync lock and supply a locally trusted destination; process checks do not prevent an external editor from racing a file replacement.
+Native adapters can inspect or explicitly reconcile an interrupted receipt: the exact before hash means not applied, the exact after hash means completed, and any other content is a conflict. Reconciliation does not replay a write, and never writes or deletes a preset: applying a conflict closes the entry and leaves the file as it is. A receipt written for another preset folder moves to today's folder when at least one managed preset stands there unchanged; otherwise it, like a damaged receipt, is renamed to `<target>.json.old-<UTC time>`. A receipt from a newer version is refused and kept. The folder named in a receipt is never read or written. An install whose write fails removes the new file it could not finish and closes the entry when the preset is as before. Managed updates retain verified content-addressed previous versions in the local state folder; restore_previous previews or restores a previous managed version only if the current file still matches the managed digest and the slicer is closed. PC Sync keeps the previous version of each updated preset and retires superseded copies once no preset references them. Use `recover --target prusa --reconcile` to inspect an interrupted operation, or `recover --target prusa --restore NAME.ini` to preview restoring the previous version. Close PrusaSlicer and repeat with `--apply` to apply the result. These commands work offline and hold the PC Sync lock. A native adapter must hold the existing PC Sync lock and supply a locally trusted destination; process checks do not prevent an external editor from racing a file replacement.
 
 ## Authenticated low-rate station telemetry ingress
 
@@ -157,7 +157,7 @@ Existing version 1 snapshots open directly. A failed index publication leaves th
 
 ### Measuring a telemetry deployment
 
-Run `python tools/qualify-telemetry.py --directory /path/on/target/filesystem` as the Hub service user. The parent directory must exist and be writable. The tool uses a temporary history, appends 20,000 synthetic samples in batches of 16, reopens the store, and verifies every retained sequence number. Set `--samples` and `--batch-size` to reproduce the intended load. Output includes samples per second, p95 batch write time, the latest-sample read time, and the time to read retained history. These measurements cover the history store. Station authentication, network latency and ingestion rate limits apply separately.
+Run `/opt/filament-kit/venv/bin/python tools/qualify-telemetry.py --directory /path/on/target/filesystem` as the Hub service user. The parent directory must exist and be writable. On a Hub whose data is in PostgreSQL, or whose database record cannot be read, the tool refuses and writes nothing: the store would write to the database there, and the made-up samples would push out the stored readings. The tool uses a temporary history, appends 20,000 synthetic samples in batches of 16, reopens the store, and verifies every retained sequence number. Set `--samples` and `--batch-size` to reproduce the intended load. Output includes samples per second, p95 batch write time, the latest-sample read time, and the time to read retained history. These measurements cover the history store. Station authentication, network latency and ingestion rate limits apply separately.
 
 Pass `--min-samples-per-second RATE` and `--max-recovery-ms TIME` to check deployment-specific targets. The command prints its measurements and exits unsuccessfully if either target is missed. Recovery timing includes reopening the store and reading and checking the retained sequence with the operating system's caches still active.
 
@@ -168,6 +168,26 @@ The recovery test terminates a writer after new pages are written but before the
 The first built-in alert rule covers failed slicer preset exports. A Hub administrator can turn on **Preset export failed** under **Settings → Alerts**. The Hub service presents the existing failure event as one alert naming the affected slicer. It uses the event ID for delivery and shows only the export target. The rule starts switched off and applies to the Hub feed. It requires no printer credentials or inventory write access.
 
 Run `sudo spoolwarden alerts rules` on the Hub to inspect pending, claimed and denied actions. Add `--json` for the event cursor and structured queue entries. Each entry identifies the originating event, rule, action and status. The command reads the private journal and omits action arguments. A claimed entry may already have produced its side effect.
+
+A denied entry, and a claimed one that did not finish, carries a reason. `--json` holds the code, the page and the table hold its words:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `rule_changed` | The rule was changed, switched off or removed after the event. | Nothing. Later events follow the rule as it is now. |
+| `event_gone` | The event was changed or is no longer kept. | Nothing. Act by hand if it still matters. |
+| `too_old` | The event was an hour old or more when the action could be taken up. | Check why the Hub or the module was away, then act by hand if needed. |
+| `not_allowed` | The module that owns the action refused it. | Check the module's profile and settings. |
+| `owner_missing` | The rule's action or trigger is no longer there, for example because its module is switched off. Other rules go on. | Switch the module on again, or remove the rule. |
+| `restored` | The action was pending when a backup was restored. | Nothing. A restore never runs it. |
+| `failed` | The action was claimed, and it or its record did not finish. | Check the affected resource. It is not run again. |
+
+A claimed entry without a code means the Hub stopped in the middle: treat it like `failed`. Entries from an earlier version have no code.
+
+A claimed entry stays, and takes one of the 1000 places, until a person removes it. Check the affected resource first: the action may have run. Then use **Discard** in the queue on the setup page, or `sudo spoolwarden alerts rules discard EVENT RULE` (it asks; `--yes` answers). Denied entries can be discarded the same way; pending ones cannot. Discarding neither undoes nor repeats an action.
+
+The module that owns the action records the removal; when it cannot, the entry stays. The command refuses a claimed entry without a code while its event is less than an hour old, because the Hub may still be running it. It needs the queue in PostgreSQL; where the queue is a file, use the setup page.
+
+To leave the "rule event history gap" or "rule journal full" state, save an empty list of rules, wait one round (five minutes), then save the rules again. Events from before that are not planned, and claimed entries stay in the queue.
 
 In the Hub, open Settings → Alerts and select **Inspect rule queue** with the settings unlocked. The page reads the same journal as the watcher. A whole-Hub restore keeps historical receipts in the source archive and starts the live queue at the restored event head. Check old claimed actions against the affected resource before taking further action.
 
@@ -237,27 +257,35 @@ interruption, run `sudo spoolwarden features apply` to restore the configured li
 
 ## Offline inventory migration
 
-Run `python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. Before cutover, run `python tools/import-inventory.py --verify snapshot.json inventory.db` against the same offline snapshot. Verification opens the staged database read-only, checks SQLite integrity, and compares every ID, relationship and stored field across all three tables. A difference returns a nonzero exit status. Keep independent writers stopped until verification and cutover are complete.
+On a Hub, in the source folder (Ubuntu has no `python`, and the Hub's inventory service answers on port 7913):
+
+```bash
+python3 tools/capture-inventory.py http://127.0.0.1:7913 snapshot.json
+sudo /opt/filament-kit/venv/bin/python tools/import-inventory.py snapshot.json inventory.db
+sudo /opt/filament-kit/venv/bin/python tools/import-inventory.py --verify snapshot.json inventory.db
+```
+
+Run `/opt/filament-kit/venv/bin/python tools/import-inventory.py snapshot.json inventory.db` against a consistent offline snapshot. The input is an object with three arrays named `vendors`, `filaments`, and `spools`. Include archived spools. Foreign keys may be supplied as nested records or explicit IDs. Matching numeric IDs, quantities, custom fields and archive flags survive import. Missing references, duplicate IDs or conflicting references roll back the entire transaction. An occupied destination database is refused. Before cutover, run `/opt/filament-kit/venv/bin/python tools/import-inventory.py --verify snapshot.json inventory.db` against the same offline snapshot. Verification opens the staged database read-only, checks SQLite integrity, and compares every ID, relationship and stored field across all three tables. A difference returns a nonzero exit status. Keep independent writers stopped until verification and cutover are complete.
 
 ## Native inventory HTTP service
 
-Run `python -m spoolwarden.native_inventory_service inventory.db` under the inventory service account with read/write access to a migrated database. The server listens on 127.0.0.1 port 7913 by default and accepts the port override `--port`. The configuration value `spoolman_url` selects its origin for the Hub's existing HTTP client. Use a separate test configuration to validate the migration before changing live inventory writers.
+Run `/opt/filament-kit/venv/bin/python -m spoolwarden.native_inventory_service inventory.db` under the inventory service account with read/write access to a migrated database. The server listens on 127.0.0.1 port 7913 by default and accepts the port override `--port`. On a Hub that has moved to PostgreSQL this command answers 503 and ignores the file named. The configuration value `spoolman_url` selects its origin for the Hub's existing HTTP client. Use a separate test configuration to validate the migration before changing live inventory writers.
 
 The service supports vendor and filament creation, nested spool reads, archive filtering, field discovery, usage deductions and undo. Every request opens its own database connection. Concurrent updates serialize inside SQLite. The Hub can download spool and filament CSV exports through this service. Spool exports include archived stock. The files include related record IDs and names, and preserve additional record fields in a JSON column. External-client networking, coordinated production cutover and service management require further integration.
 
-To capture the migration input from Spoolman, pause inventory writers and run `python tools/capture-inventory.py http://127.0.0.1:7912 snapshot.json`. Use the source service's actual address. The command reads paginated vendors, filaments and spools in ID order, includes archived stock, and publishes a new file after all pages pass the count and ID checks. Keep writers paused throughout capture, import and verification. Updates to existing records can leave page counts unchanged. The snapshot covers the three inventory record collections and their custom values. Retain the original Spoolman backup for service settings, custom field definitions and other source data.
+To capture the migration input from Spoolman, pause inventory writers and run `python3 tools/capture-inventory.py http://127.0.0.1:7912 snapshot.json`. Use the source service's actual address. The command reads paginated vendors, filaments and spools in ID order, includes archived stock, and publishes a new file after all pages pass the count and ID checks. Keep writers paused throughout capture, import and verification. Updates to existing records can leave page counts unchanged. The snapshot covers the three inventory record collections and their custom values. Retain the original Spoolman backup for service settings, custom field definitions and other source data.
 
 A software rehearsal against Spoolman v0.27.0 captured active and archived spools, imported and verified their records, deducted filament from the staged database, restored a native backup and verified the restored records against the original capture.
 
 ## Native inventory snapshots
 
-Use `python tools/inventory-snapshot.py backup inventory.db snapshot.db` for a consistent database copy while inventory is in use. SQLite includes committed changes still in the write-ahead log. The destination must be a new file.
+Use `/opt/filament-kit/venv/bin/python tools/inventory-snapshot.py backup inventory.db snapshot.db` for a consistent database copy while inventory is in use. SQLite includes committed changes still in the write-ahead log. The destination must be a new file.
 
-To roll back an existing native database, stop its writers, retain a backup of its current state, and run `python tools/inventory-snapshot.py restore snapshot.db inventory.db`. The command checks both files before applying the snapshot through SQLite. To recover to a new database file after loss, use the backup command with the snapshot as source and the new database as destination. These standalone snapshots cover native inventory records. The Hub archive has its own backup and restore lifecycle.
+To roll back an existing native database, stop its writers, retain a backup of its current state, and run `/opt/filament-kit/venv/bin/python tools/inventory-snapshot.py restore snapshot.db inventory.db`. The command checks both files before applying the snapshot through SQLite. To recover to a new database file after loss, use the backup command with the snapshot as source and the new database as destination. These standalone snapshots cover native inventory records. The Hub archive has its own backup and restore lifecycle.
 
 ## Managing the local inventory service
 
-For a managed installation, quiesce inventory writers and stage the verified migrated database at `/var/lib/spoolwarden-inventory/inventory.db`. Give the system account and group `spoolwarden-inventory` ownership of the directory and database, with directory mode 0700 and file mode 0600. Provision the account before staging on a new host.
+For a managed installation, quiesce inventory writers, run `sudo systemctl stop filament-kit-inventory.service` and stage the verified migrated database at `/var/lib/spoolwarden-inventory/inventory.db`. Give the system account and group `spoolwarden-inventory` ownership of the directory and database, with directory mode 0700 and file mode 0600. Provision the account before staging on a new host.
 
 On 0.8.0 and later a new install is already native. Settings of the move from 0.7.x: `inventory_backend` is `native` and `spoolman_url` (written for a rollback to 0.7.x) is `http://127.0.0.1:7913`, with the server feature enabled. Run `sudo spoolwarden features apply`. Apply installs and starts the dedicated systemd unit, checks that the migrated tables answer, and then retires the old local Spoolman service. Selecting another backend on a later apply disables the native service and retains its database. Reconcile writes before changing authorities again.
 
@@ -265,12 +293,33 @@ Hub ZIP backups and nightly archives capture the selected native database throug
 
 For Moonraker on the same host, set the `[spoolman]` server to `http://127.0.0.1:7913`. The native service accepts the spool WebSocket connection and extrusion reports in millimetres. Set each filament's diameter in millimetres and density in grams per cubic centimetre before sending length reports. The service reads both values and updates the spool in a single transaction. For a printer on another host, run a second inventory process as the inventory service user against the same database. Supply a specific Hub LAN address, a server certificate and key, and a dedicated CA for authorized Moonraker clients. Each client certificate signed by that CA can check spool IDs and report consumed length for any spool. Keep the CA signing key offline. The ordinary Hub service stays on loopback.
 
+Run that process as a unit made from the installed inventory unit and its drop-ins. In `ENTERPRISE_PG` the store is reached with the `database.xml` credential and the database group, which those drop-ins give. A command typed by hand or a bare transient unit has neither, and the listener answers 503. Run the following as root:
+
 ```sh
-/opt/filament-kit/venv/bin/python -I -m spoolwarden.native_inventory_service \
-  /var/lib/spoolwarden-inventory/inventory.db --moonraker-bind 192.168.1.21 --port 7914 \
-  --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key \
-  --client-ca /etc/spoolwarden-inventory/moonraker-ca.pem
+# remote-listener-unit
+units=/etc/systemd/system
+base=filament-kit-inventory.service
+remote=spoolwarden-inventory-remote.service
+grep -v '^Before=' "$units/$base" > "$units/$remote"
+mkdir -p "$units/$remote.d"
+rm -f "$units/$remote.d/"*.conf
+for f in "$units/$base.d/"*.conf; do
+  if [ -e "$f" ]; then cp "$f" "$units/$remote.d/"; fi
+done
+start=$(grep '^ExecStart=' "$units/$base")
+cat > "$units/$remote.d/90-remote.conf" <<UNIT
+[Service]
+ExecStart=
+$start --moonraker-bind 192.168.1.21 --port 7914 --server-cert /etc/spoolwarden-inventory/server.pem --server-key /etc/spoolwarden-inventory/server.key --client-ca /etc/spoolwarden-inventory/moonraker-ca.pem
+IPAddressAllow=192.168.1.21 192.168.1.50
+UNIT
+chmod 644 "$units/$remote" "$units/$remote.d/"*.conf
+systemctl daemon-reload
+systemctl enable "$remote"
+systemctl restart "$remote"
 ```
+
+`192.168.1.21` stands for the Hub and `192.168.1.50` for a printer host; list every printer host on the `IPAddressAllow` line. That line adds to what the copied files already allow: `localhost` (the unit's own `IPAddressAllow`) and, with a database on another host, the database host (the drop-in `41-enterprise-db-remote.conf`); leave both in place. The certificate and key files must be readable by `spoolwarden-inventory`. The new unit holds copies, so run these commands again after an update, `features apply` or a move of the datastore. Before a move to PostgreSQL, stop it: `sudo systemctl stop spoolwarden-inventory-remote.service`.
 
 Use your actual Hub address and issue its server certificate for the DNS name that the client will verify. Restrict access to the TLS listener to the printer hosts. On each printer host, give its TLS client a separate client-auth certificate and private key. The following stunnel client configuration keeps the Moonraker connection local and verifies the Hub name and certificate chain.
 

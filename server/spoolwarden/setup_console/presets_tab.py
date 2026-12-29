@@ -18,7 +18,7 @@ import anyio
 
 import functools
 
-from .. import config, demo, modules, profiles_api, redact
+from .. import config, demo, modules, pairing, profiles_api, redact
 from ..profiles import builds
 from ..profiles import lines as lines_mod
 from ..profiles.errors import ProfileError
@@ -27,12 +27,18 @@ LINE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 
 def _view() -> dict:
-    if "presets" not in modules.enabled(config.load()):
+    from ..profiles import orca_guidance
+
+    cfg = config.load()
+    if "presets" not in modules.enabled(cfg):
         return {"on": False}
     st = profiles_api._status_view()
     pc = st.get("pc")
     if isinstance(pc, dict):
+        device = pc.get("device_id")
         pc = {k: v for k, v in pc.items() if k != "device_id"}
+        if device:
+            pc["name"] = pairing.device_name(device)     # the name the Devices section shows
     known = redact.known_values()
     try:
         counts = profiles_api._preset_counts()
@@ -44,7 +50,11 @@ def _view() -> dict:
     attempt = st.get("last_attempt")
     if isinstance(attempt, dict) and attempt.get("error"):      # holds whatever the exception held, a path usually
         attempt = {**attempt, "error": redact.text(str(attempt["error"]), known)}
-    return {"on": True, "lines": rows, "lines_error": lines_error, "build": st.get("build"),
+    if isinstance(attempt, dict) and attempt.get("error") == builds.NO_SYSTEM and not attempt.get("wait"):    # no PC has sent anything: a wait, not a failure
+        attempt = {**attempt, "wait": "presets_wait_pc"}
+    from ..profiles.generate import ORCA_NO_BAMBU
+    no_bambu = {"orca_no_bambu": ORCA_NO_BAMBU} if ORCA_NO_BAMBU in (st.get("problems") or []) else {}
+    return {"on": True, **no_bambu, **({"orca_guidance": True} if orca_guidance.needed(cfg) else {}), "lines": rows, "lines_error": lines_error, "build": st.get("build"),
             "presets": st.get("presets"), "orca_presets": st.get("orca_presets"),
             "last_attempt": attempt, "installed": st.get("installed"), "pc": pc,
             # from the status's own times, which it words in local time; _status_view has made them ISO text
@@ -52,6 +62,15 @@ def _view() -> dict:
             "updates": {k: up.get(k, 0) for k in ("count", "lines", "accepted", "yours")},
             "stale": st.get("stale") or [], "orca_stale": st.get("orca_stale") or [],
             "problems": [redact.text(str(p), known) for p in st.get("problems") or []]}
+
+
+def _unnamed(view: dict) -> dict:
+    """`view` with the wait for a silent sync PC leaving its name out, for a request that is not signed in."""
+    out = dict(view)
+    attempt = out.get("last_attempt")
+    if isinstance(attempt, dict) and attempt.get("wait") == builds.WAIT_STALE_KEY:
+        out["last_attempt"] = {**{k: v for k, v in attempt.items() if k != "wait_pc"}, "wait": builds.WAIT_STALE_UNNAMED_KEY}
+    return out
 
 
 def _parents(material: str, target: str) -> dict:
@@ -81,7 +100,9 @@ def routes(page) -> list[tuple]:
             raise Refused(409, "the \"Slicer presets\" Feature is off: turn it on in Features")
 
     async def read(request, body):
-        return await anyio.to_thread.run_sync(_view)
+        unlocked = await page._is_unlocked(request)
+        view = await anyio.to_thread.run_sync(_view)
+        return view if unlocked else _unnamed(view)
 
     async def lineage(request, body):
         need_on()

@@ -229,7 +229,7 @@ def test_a_change_holds_the_lock_from_its_check_to_its_start(env, monkeypatch): 
             order.append("unlock")
     monkeypatch.setattr(helper_jobs, "_job_lock", Held)
     real = config.save
-    monkeypatch.setattr(config, "save", lambda c: order.append("save") or real(c))
+    monkeypatch.setattr(config, "save", lambda c, **kw: order.append("save") or real(c, **kw))
     monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: order.append("start"))
     r = setup_helper.handle({"op": "mode", "code": CODE, "mode": "all-in-one"})
     assert r["ok"] is True and order == ["lock", "save", "start", "unlock"]
@@ -612,6 +612,22 @@ def test_the_log_hides_addresses_and_comes_whole_with_the_code(app, owned):
     assert whole["redacted"] is False and SERIAL in whole["text"] and SPOOLMAN in whole["text"]
 
 
+def test_the_whole_log_keeps_addresses_but_no_secret(app, owned, monkeypatch):
+    """With the code as well: this log is copied to ask for help."""
+    monkeypatch.setattr(jobs, "MAX_LOG", 50)
+    write_log(setup_helper.header("apply") + f"\n{SERIAL} at {PRINTER_IP}\nhttp://me:HUSH1@kit.mylan.net:8765/x\npassword: HUSH2 \u00e9 HUSH3\n"
+              "\u20ac\u20ac done\n\n==> finished (exit 0)\n")
+    c, at, pages = client(app), 0, []
+    while (r := post(c, "job/log", {"from": at}).json())["text"]:
+        pages.append(r["text"])
+        at = r["next"]
+    text = "".join(pages)
+    assert "HUSH" not in text and f"{SERIAL} at {PRINTER_IP}\nhttp://kit.mylan.net:8765/x\npassword: {redact.HIDDEN}\n" in text
+    assert text.endswith("\u20ac\u20ac done\n\n==> finished (exit 0)\n")
+    free = c.get("/setup/api/job?from=0").json()["text"]        # the other reading of the same log is not mixed up with it
+    assert SERIAL not in free and "HUSH" not in free
+
+
 # ---------- what the new routes show without the code ----------
 
 def test_no_new_route_shows_an_owners_address_or_serial_without_the_code(app, owned):
@@ -647,6 +663,88 @@ def test_overview_with_the_code_is_whole_and_a_wrong_code_counts(app, owned, hel
     assert helper.calls == ["station_pairing"]     # the helper checks the code in that request
     assert post(c, "overview", {}, code="00000000").status_code == 403
     assert post(c, "overview", {}, code=None).status_code == 403
+
+
+def test_outdated_device_names_are_only_in_the_authorized_overview(app, owned, monkeypatch):
+    from spoolwarden.setup_console import device_tab
+
+    devices = [
+        {"name": "Orchard reader", "out_of_date": True, "id": "private-reader-id"},
+        {"name": "Library PC", "out_of_date": False},
+        {"name": "Spare handset", "out_of_date": True},
+        {"name": "Unknown version"},
+    ]
+    monkeypatch.setattr(device_tab, "rows", lambda: devices)
+    c = client(app)
+
+    def warning(response):
+        assert response.status_code == 200
+        row, = [r for r in response.json()["rows"] if r["key"] == "devices.out-of-date"]
+        assert row["state"] == "fail"
+        return row
+
+    locked = warning(c.get("/setup/api/overview"))
+    assert locked["text"] == "2 devices are out of date."
+    whole = warning(post(c, "overview"))
+    assert "Orchard reader" in whole["text"] and "Spare handset" in whole["text"]
+    assert "Library PC" not in whole["text"] and "Unknown version" not in whole["text"]
+    assert "private-reader-id" not in json.dumps(whole)
+    assert warning(c.get("/setup/api/overview")) == locked
+    assert post(c, "overview", code="00000000").status_code == 403
+
+
+def test_overview_names_follow_device_permissions_without_changing_cache(app, owned, monkeypatch):
+    from types import SimpleNamespace
+
+    from spoolwarden.enterprise import rbac
+    from spoolwarden.setup_console import device_tab
+    from spoolwarden.setup_page.app import SetupPage
+
+    monkeypatch.setattr(device_tab, "rows", lambda: [
+        {"kind": "reader", "name": "Desk\nreader", "out_of_date": True},
+        {"kind": "phone", "name": "Office phone", "out_of_date": True},
+        {"kind": "phone", "id": "secret-id", "out_of_date": True},
+    ])
+    permissions = {}
+    monkeypatch.setattr(rbac, "effective_permissions", lambda role_id, **kw: permissions)
+    authorize = SetupPage._authorize_request
+    principal = SimpleNamespace(restrictions=())
+    step_up = set()
+
+    async def signed_in(self, request, **kwargs):
+        result = await authorize(self, request, **kwargs)
+        request.state.enterprise_on = True
+        request.state.enterprise_user = {"role": "operator"}
+        request.state.principal = principal
+        return result
+
+    monkeypatch.setattr(SetupPage, "_authorize_request", signed_in)
+    monkeypatch.setattr(SetupPage, "_step_up_check", staticmethod(
+        lambda method, path, who: {} if path in step_up else None))
+    c = client(app)
+
+    def message(*names):
+        response = post(c, "overview")
+        assert response.status_code == 200
+        assert "secret-id" not in response.text
+        row = next(r for r in response.json()["rows"] if r["key"] == "devices.out-of-date")
+        assert row["device_count"] == 3
+        assert row.get("device_names", []) == list(names)
+        return row["text"]
+
+    permissions["devices.paired"] = rbac.RO
+    assert message("Office phone") == "3 devices are out of date: Office phone."
+    permissions.clear()
+    assert message() == "3 devices are out of date."
+    permissions["devices.readers"] = rbac.RO
+    assert message("Desk reader") == "3 devices are out of date: Desk reader."
+    step_up.add("/setup/api/readers")
+    assert message() == "3 devices are out of date."
+    step_up.clear()
+    principal.restrictions = ("must_change_password",)
+    assert message() == "3 devices are out of date."
+    assert "Desk reader" not in c.get("/setup/api/overview").text
+    assert status.device_warning().text == "3 devices are out of date."
 
 
 def test_overview_never_tries_the_anthropic_key(app, owned, monkeypatch):
@@ -881,6 +979,16 @@ def test_going_back_section(notes, want):
     assert updates.going_back(notes) == want
 
 
+def test_going_back_shows_the_whole_section_of_the_real_notes():
+    folder = Path(__file__).resolve().parents[2] / "release-notes"
+    notes = next(f for f in (folder / "v0.9.0.md", folder / "next.md") if f.is_file()).read_text(encoding="utf-8")
+    said = updates.going_back(notes + "\n\n## What's Changed\nthe generated list\n")
+    for part in ("### With the rollback command", "### With a fresh install of 0.8.2", "### What you will notice on 0.8.2",
+                 "_sw_save"):
+        assert part in said, part
+    assert "the generated list" not in said
+
+
 def test_updates_route_reads_no_network_and_says_what_would_be_refused(app, monkeypatch):
     monkeypatch.setattr(updates, "default_fetcher", lambda cfg: pytest.fail("reached for the network"))
     monkeypatch.setattr(updates, "printers_idle", _busy)
@@ -966,8 +1074,8 @@ def test_the_job_unit_as_shipped():
 
 def test_the_helper_sandbox_is_not_widened():
     svc = (SYSTEMD / "filament-kit-setup@.service").read_text(encoding="utf-8")
-    # the settings folder, plus (a restore) root's backups folder; never a folder the server owns
-    assert re.findall(r"^ReadWritePaths=(.*)$", svc, re.M) == ["/etc/filament-kit -/var/backups/filament-kit"]
+    # settings, root's backups and the database authority folder; never a folder the server owns
+    assert re.findall(r"^ReadWritePaths=(.*)$", svc, re.M) == ["/etc/filament-kit -/var/backups/filament-kit -/etc/spoolwarden-authority"]
 
 
 def test_the_server_unit_was_not_widened():
@@ -1053,8 +1161,9 @@ def test_the_0_4_0_job_unit_and_its_entry_are_gone():
 
 def test_helper_ops_are_the_closed_list():
     assert set(setup_helper.OPS) == {"check", "key_set", "key_remove", "passphrase_set",
-                                     "local_intake_token_set", "local_intake_token_remove", "module", "setting", "general", "general_group", "spoolman_url", "apply", "mode", "job", "journal", "backup_keep", "backup_list", "backup_last", "backup_open", "backup_assurance", "backup_password_set", "backup_password_remove", "restore_pin", "restore_password", "restore_forget", "station_pairing",
-                                     "trust_status", "trust_add", "trust_list", "trust_rename", "trust_revoke",
+                                     "datastore_copy_epoch", "datastore_mark_stale",
+                                     "local_intake_token_set", "local_intake_token_remove", "module", "print_drain_end", "setting", "general", "general_group", "spoolman_url", "apply", "mode", "job", "journal", "backup_keep", "backup_list", "backup_last", "backup_open", "backup_assurance", "backup_password_set", "backup_password_remove", "restore_pin", "restore_password", "restore_forget", "station_pairing",
+                                     "trust_status", "trust_add", "setup_code_new", "setup_code_use", "trust_list", "trust_rename", "trust_revoke",
                                      "trust_revoke_all", "trust_enabled", "reader_usb", "port_change", "report_open",
                                      "enterprise_get", "enterprise_policy_set", "enterprise_user_op",
                                      "enterprise_role_op", "enterprise_secret_set",

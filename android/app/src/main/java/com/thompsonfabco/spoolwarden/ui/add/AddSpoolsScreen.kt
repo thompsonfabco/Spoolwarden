@@ -37,6 +37,7 @@ fun AddSpoolsScreen(
     onOpenRecord: (String) -> Unit,
     modifier: Modifier = Modifier,
     camera: @Composable (photos: Int, onPhoto: (ByteArray) -> Unit) -> Unit = { n, onPhoto -> CameraCapture(n, onPhoto) },
+    onDiscard: () -> Unit = {}, // the person throws this add's draft away
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val toast = LocalToast.current
@@ -63,13 +64,13 @@ fun AddSpoolsScreen(
         AddStep.Photos -> BackHandler(onBack = onClose)
         AddStep.Check -> BackHandler(onBack = if (state.manual) onClose else ({ vm.backToPhotos(); onPop(AddStep.Photos) }))
         // an add that is under way goes on when the person leaves; its result arrives as a snackbar
-        AddStep.Preview -> BackHandler(onBack = if (state.stage == Stage.Adding) onClose else ({ vm.backToCheck(); onPop(AddStep.Check) }))
+        AddStep.Preview -> BackHandler(onBack = if (state.stage == Stage.Adding || state.waiting) onClose else ({ vm.backToCheck(); onPop(AddStep.Check) }))
         AddStep.Done -> BackHandler(onBack = onDone)
     }
     when (step) {
         AddStep.Photos -> CaptureScreen(state, vm, onPairAgain, onAddByHand, modifier, camera)
         AddStep.Check -> ReviewScreen(state, vm, onPairAgain, onAddByHand, onAddCatalogLine, modifier)
-        AddStep.Preview -> PreviewScreen(state, vm, onPairAgain, onAddByHand, modifier)
+        AddStep.Preview -> PreviewScreen(state, vm, onPairAgain, onAddByHand, modifier, onDiscard)
         AddStep.Done -> DoneScreen(state, onDone, onAddMore, onOpenRecord, modifier)
     }
 }

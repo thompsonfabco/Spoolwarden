@@ -7,7 +7,7 @@ Exports (`export_csv`):
 - `activity` (`days`)
 - `printers` (omits address, serial, and access codes/API keys)
 - `lines`
-- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.9.0)
+- `inventory-spools` (the inventory's spool export; the old name `spoolman-spools` is accepted until 0.10.0)
 - the old name of that set stays accepted
 - `spoolman-filaments` (proxied from Spoolman's own CSV export)
 
@@ -25,19 +25,25 @@ from spoolwarden.inventory_port import inventory_provider
 
 import csv
 import datetime
+import http.client
 import io
+import json
 import logging
+import math
 import re
 import urllib.error
 import urllib.request
 from typing import Any
 
-from . import alerts_api, config, demo, events, hostaddr, intake_history, inventory, storage, storage_api
+from . import alerts_api, config, datastore_mode, demo, events, hostaddr, intake_history, inventory, moved_store, save_identity, storage, storage_api
 from .alerts_api import say
+from .inventory import import_once, save_replay
 from .bridge import registry, usage as bambu_usage
 from .bridge.klipper import usage as klipper_usage
 from .profiles import lines as lines_mod
 from .profiles.errors import ProfileError
+from .secret_text import secrets
+from .inventory_client import InventoryError, log_refusal, refusal_body, refusal_text
 from .spoolman import Spoolman, SpoolmanError
 from .station.page import say as catalogue_say
 
@@ -51,7 +57,7 @@ EXPORT_SETS = frozenset({
     "printers",
     "lines",
     "inventory-spools",      # the spool export, new name (plan 1.2)
-    "spoolman-spools",       # the same export under its old name, accepted until 0.9.0
+    "spoolman-spools",       # the same export under its old name, accepted until 0.10.0
     "spoolman-filaments",
 })
 
@@ -84,8 +90,12 @@ RECENT_FILAMENT_FIELDS = (
 class CsvError(ValueError):
     """Base error for CSV export/import failures."""
 
-    def __init__(self, message: str, *, status: int = 400, code: str = "bad_request"):
+    def __init__(self, message: str, *, status: int = 400, code: str = "bad_request", spool_ids=(), rows_added=(),
+                 row_unknown: int | None = None):
         super().__init__(message)
+        self.spool_ids = list(spool_ids)  # the spools of a stopped import that are in the inventory
+        self.rows_added = list(rows_added)  # the same by file row: {n, count, spool_ids}
+        self.row_unknown = row_unknown  # the row of which one spool more may be there
         self.message = message
         self.status = status
         self.code = code
@@ -160,30 +170,26 @@ def _export_usage(*, days: float = 30, printer: str | None = None, printers_mgr:
         pname = registry.display_name(p)
         fam = getattr(p, "family", "bambu")
         entries: list[dict] = []
-        if printers_mgr is not None and fam == "klipper" and getattr(printers_mgr, "klipper", None) is not None:
-            try:
+        try:
+            if printers_mgr is not None and fam == "klipper" and getattr(printers_mgr, "klipper", None) is not None:
                 entries = printers_mgr.klipper.usage(p.serial, days_val)
-            except Exception:
-                entries = []
-        elif fam == "klipper":
-            try:
+            elif fam == "klipper":
                 entries = klipper_usage.entries(p.serial, days=days_val)
-            except Exception:
-                entries = []
-        elif fam == "bambu":
-            try:
+            elif fam == "bambu":
                 entries = bambu_usage.entries(p.serial, days=days_val)
-            except Exception:
-                entries = []
-        elif fam in readers.keys():
-            try:
+            elif fam in readers.keys():
                 entries = readers.get(fam)(p.serial, days_val)
-            except Exception:
-                entries = []
+        except datastore_mode.DatastoreRefused:
+            raise
+        except Exception as exc:
+            refused = datastore_mode.refusal_from(exc)
+            if refused is not None:
+                raise refused from None
+            entries = []
 
         for e in entries:
             at = e.get("at") or ""
-            taken_off = _yes_no(not e.get("observe") and e.get("spool_id") is not None)
+            taken_off = _yes_no(bambu_usage._written(e))
             undone = _yes_no(bool(e.get("undone")))
             row = (
                 at,
@@ -257,6 +263,10 @@ def _export_recent() -> str:
     for rid in intake_history._ids_newest_first():
         try:
             rec = intake_history._load(rid)
+        except datastore_mode.DatastoreRefused:
+            raise
+        except moved_store.Unreachable:
+            raise
         except Exception:
             continue
         revs = len(rec.get("revisions") or [])
@@ -309,7 +319,7 @@ def _subject_label(subject: Any) -> str:
 def _event_text(ev: dict) -> str:
     """The sentence the Hub page and the command line show for the event."""
     title, text = alerts_api.words(ev)
-    return text or title
+    return secrets(text or title)
 
 
 def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = (), audit=None) -> str:
@@ -344,9 +354,9 @@ def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = ()
     rows = [
         (
             ev.get("at") or "",
-            _actor_label(ev.get("actor")),
+            secrets(_actor_label(ev.get("actor"))),
             ev.get("kind") or "",
-            _subject_label(ev.get("subject")),
+            secrets(_subject_label(ev.get("subject"))),
             _event_text(ev),
         )
         for ev in all_events
@@ -386,7 +396,10 @@ def _slots_from_locations(sm: Spoolman | None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     try:
         spools = inventory_provider(sm).list_spools() or []
-    except SpoolmanError:
+    except InventoryError as exc:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from None
         raise CsvError(catalogue_say("common_spoolman_unreachable"), status=502, code="spoolman_unreachable") from None
     for s in spools:
         where = ctx.slot_of(s.get("location")) if isinstance(s, dict) and not s.get("archived") else None
@@ -409,7 +422,12 @@ def _export_printers(*, printers_mgr: Any = None, sm: Spoolman | None = None) ->
         if p.configured and printers_mgr is not None:
             try:
                 st = printers_mgr.status(p.serial)
-            except Exception:
+            except datastore_mode.DatastoreRefused:
+                raise
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                if refused is not None:
+                    raise refused from None
                 st = None
         elif p.configured:
             st = {"ams": [{"slots": held.get(p.serial, [])}]}
@@ -454,6 +472,9 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
         try:
             exported = sm.export_csv(kind)
         except SpoolmanError as e:
+            refused = datastore_mode.refusal_from(e)
+            if refused is not None:
+                raise refused from None
             if e.status in (404, 405, 501):
                 raise SpoolmanExportUnavailable() from None
             raise
@@ -467,9 +488,21 @@ def _export_spoolman(kind: str, sm: Spoolman | None) -> str:
     except urllib.error.HTTPError as e:
         if e.code in (404, 405, 501):
             raise SpoolmanExportUnavailable() from e
-        detail = e.read().decode(errors="replace")[:300]
-        raise SpoolmanError(f"spoolman GET export/{kind} -> {e.code}: {detail}", status=e.code) from e
-    except (urllib.error.URLError, OSError) as e:
+        sent = refusal_body(e, 4000)
+        detail = sent.decode(errors="replace")
+        if e.code == 503:
+            try:
+                body = json.loads(detail)
+            except (ValueError, RecursionError):
+                body = None
+            if isinstance(body, dict):
+                refused = datastore_mode.refusal_from(InventoryError("inventory export unavailable", status=503, body=body))
+                if refused is not None:
+                    raise refused from None
+        failed = InventoryError(refusal_text("GET", f"export/{kind}", e.code), status=e.code)
+        log_refusal(failed, len(sent))
+        raise failed from e
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise SpoolmanError("spoolman_unreachable", status=None) from e
 
     text = raw.decode("utf-8-sig", errors="replace")
@@ -587,6 +620,8 @@ def _parse_float(raw: str, column: str, problems: list[dict[str, str]], *, defau
         return default
     try:
         val = float(s)
+        if not math.isfinite(val):      # "nan" and "inf" are no weight, and no record or answer can carry them
+            raise ValueError
     except ValueError:
         problems.append({"column": column, "text": say("csv_enter_number", column=column)})
         return default
@@ -622,7 +657,7 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
     from .local_reader import DENSITY  # the usual density of each material, shared with the label reader
     usual = DENSITY.get(material.upper().split()[0] if material else "", 1.24)
     density = _parse_float(row.get("density", ""), "density", problems, default=usual, above_zero=True)
-    sealed = _parse_bool(row.get("sealed", ""), "sealed", problems, default=False)
+    sealed = _parse_bool(row.get("sealed", ""), "sealed", problems, default=True)
     gross = _parse_float(row.get("gross", ""), "gross", problems, default=None, above_zero=True)
     nozzle = _parse_int(row.get("nozzle", ""), "nozzle", problems, default=None)
     bed = _parse_int(row.get("bed", ""), "bed", problems, default=None)
@@ -679,14 +714,45 @@ def _spool_row_to_item(row: dict[str, str]) -> tuple[dict[str, Any] | None, list
     return item, []
 
 
+def rows_of_spools(data: bytes | str, spool_ids: list[int]) -> list[dict[str, Any]]:
+    """The rows of a spools CSV that `spool_ids` came from: [{n, count, spool_ids}]. An import that stopped made the spools
+    in the order of its rows, so the last row may have fewer than its `count`."""
+    left = list(spool_ids)
+    out: list[dict[str, Any]] = []
+    for n, raw_row in enumerate(_decode_csv(data), start=1):
+        item, problems = _spool_row_to_item(raw_row)
+        if not left:
+            break
+        if item is None or problems:
+            continue
+        out.append({"n": n, "count": item["count"], "spool_ids": left[:item["count"]]})
+        left = left[item["count"]:]
+    return out
+
+
+def _imported_text(known: import_once.Known, total: int, hint: str) -> str:
+    """Why a repeat of this import adds nothing, and how to add the file again."""
+    state = "old" if not known.date else known.state      # without a record there is no day to tell
+    text = catalogue_say(f"csv_import_{state}", date=known.date, count=total, there=known.there, total=total,
+                         times=known.turn + 1)      # how often and when last: after a lost answer this tells what happened
+    return f"{text} {catalogue_say(hint, count=total)}"
+
+
 def import_spools(
     sm: Spoolman,
     data: bytes | str,
     *,
     dry_run: bool = True,
     rules: dict | None = None,
+    import_id: str | None = None,
+    again: bool = False,
+    hint: str = "csv_again_api",
 ) -> dict[str, Any]:
-    """Parse and validate a spools CSV, optionally adding new spools to Spoolman (additive only)."""
+    """Parse and validate a spools CSV, optionally adding new spools to the inventory (additive only). With `import_id`
+    or `again` the file's spools are added once, however often and by whomever it is asked
+    (`inventory.import_once`): `before` is how many of them are there from an earlier try, `add` leaves them out, and
+    `message` says what happened. `imported` (whole, old, ended, changed) means nothing is added without `again`; `unfinished`,
+    that a repeat still has records to write up. `hint`: the sentence that tells this client how to say `again`."""
     rows_raw = _decode_csv(data)
     if not rows_raw:
         return {"rows": [], "add": 0, "dry": bool(dry_run)}
@@ -714,13 +780,56 @@ def import_spools(
         results.append({"n": idx, "ok": True, "problems": [], "line": desc})
 
     total_add = sum(item["count"] for _, item in valid_entries)
+    if total_add > import_once.MOST:        # before anything is asked about its parts: a mistyped count would take minutes
+        raise CsvError(catalogue_say("csv_too_many_spools", count=total_add, most=import_once.MOST), code="too_many_spools")
     out: dict[str, Any] = {"rows": results, "add": total_add, "dry": bool(dry_run)}
 
     if valid_entries:
         items_only = [item for _, item in valid_entries]
-        try:
-            # add_and_link, as the app's add does: it also records each item's product line and its base preset
-            add_res = inventory.add_and_link(sm, items_only, rules_eff, bool(dry_run), None)
+        known = None
+        if import_id is not None:
+            try:
+                save_identity.save_id(import_id)
+            except ValueError as e:
+                raise CsvError(str(e), status=400, code="invalid_import_id") from e
+        if import_id is not None or again:
+            try:
+                known = import_once.status(sm, items_only, again=again)
+            except save_replay.SaveUnsupported:     # another inventory or the demo: no marks, so as without an id
+                pass
+            except save_replay.SaveError as e:
+                cause = e.__cause__
+                if isinstance(cause, (InventoryError, datastore_mode.DatastoreRefused)):
+                    raise cause
+                else:
+                    raise CsvError(str(e), status=503, code=e.code) from e
+        rows = [valid_entries[place][0] + 1 for place in range(len(items_only))]
+        stands = known is not None and known.state in import_once.NEEDS_WORD
+        there = [0] * len(items_only)
+        if known is not None:
+            there = [len(ids) for ids in import_once.by_item(items_only, known.have)]
+            before = sum(there)
+            out.update(add=0 if stands else total_add - before, before=before, total=total_add)
+            if stands:
+                out.update(imported=known.state, unfinished=known.state == "whole" and bool(known.todo),
+                           message=_imported_text(known, total_add, hint))
+            elif known.state == "open":
+                out["message"] = catalogue_say("csv_import_some_there", count=before)
+        # what is still to be added, and the place of each of these items in `items_only`
+        rest: list[tuple[int, dict[str, Any]]] = []
+        for place, item in enumerate(items_only):
+            if there[place] >= item["count"]:
+                results[valid_entries[place][0]]["line"] = catalogue_say("csv_line_added_before")
+                continue
+            if there[place]:
+                results[valid_entries[place][0]]["line"] = catalogue_say("csv_line_added_part", made=there[place],
+                                                                         count=item["count"])
+            elif stands:
+                results[valid_entries[place][0]]["line"] = catalogue_say("csv_line_not_added")
+            if not stands:
+                rest.append((place, {**item, "count": item["count"] - there[place]}))
+
+        def tell(add_res, places: list[int], texts: dict[int, list[str]]) -> None:
             # the add's other lines ("new vendor ...") belong to no row: a row's line is the sentence of its own item
             sentences = [t for t in add_res.lines if t.startswith(("Added ", "Would add "))]
             taken = 0
@@ -729,10 +838,45 @@ def import_spools(
                 text = "; ".join(sentences[taken:taken + pieces])
                 taken += pieces
                 pos = entry.get("index")
-                if text and isinstance(pos, int) and 0 <= pos < len(valid_entries):
-                    results[valid_entries[pos][0]]["line"] = text
-            if not dry_run:
-                out["spool_ids"] = list(add_res.spool_ids)
+                if text and isinstance(pos, int) and 0 <= pos < len(places):
+                    texts.setdefault(places[pos], []).append(text)
+
+        texts: dict[int, list[str]] = {}
+        try:
+            if rest and (known is None or dry_run or not out["before"]):
+                # add_and_link, as the app's add does: it also records each item's product line and its base preset.
+                # With an id the whole file is checked by a preview first, so that it is taken whole or not at all
+                try:
+                    add_res = inventory.add_and_link(sm, [dict(it) for _, it in rest], rules_eff,
+                                                     bool(dry_run) or known is not None, None)
+                except inventory.ItemsInvalid as e:
+                    e.problems = [{**p, "item": rest[p["item"]][0]}
+                                  if isinstance(p.get("item"), int) and 0 <= p["item"] < len(rest) else p
+                                  for p in e.problems]
+                    raise
+                tell(add_res, [place for place, _ in rest], texts)
+                if not dry_run and known is None:
+                    out["spool_ids"] = list(add_res.spool_ids)
+            if not dry_run and known is not None:
+                ids: list[int] = []
+                if not stands or known.state == "whole":
+                    texts = {}
+                    for part, res, made_now in import_once.add(sm, items_only, rules_eff, rows, known):
+                        tell(res, [place for place, _ in part if there[place] < items_only[place]["count"]], texts)
+                        ids += made_now
+                out.update(add=len(ids), spool_ids=ids)
+                if not ids and not stands and total_add:     # another try made them meanwhile
+                    now = import_once.status(sm, items_only)
+                    if now.state in import_once.NEEDS_WORD:
+                        out.update(imported=now.state, message=_imported_text(now, total_add, hint))
+            for place, text in texts.items():
+                results[valid_entries[place][0]]["line"] = "; ".join(text)
+        except import_once.Stopped as e:
+            text = str(e)
+            if again and hint == "csv_again_api" and e.code == "csv_import_stopped":
+                text = f"{text} {catalogue_say('csv_import_no_again_api')}"      # its "again" would add all once more
+            raise CsvError(text, status=502 if e.code == "csv_import_stopped" else 409, code=e.code,
+                           spool_ids=e.spool_ids, rows_added=e.rows_added, row_unknown=e.row_unknown) from e
         except inventory.ItemsInvalid as e:
             for prob in e.problems:
                 item_pos = prob.get("item")
@@ -777,7 +921,10 @@ def import_locations(
     if "name" not in rows_raw[0]:
         raise CsvError(say("csv_not_readable"))
 
-    before_st = before if before is not None else storage.current()
+    try:
+        before_st = before if before is not None else (storage.current() if dry_run else storage.peek())
+    except storage.Unreadable:
+        raise CsvError(storage_api.say("storage_nothing_saved"), status=409, code="storage_changed") from None
     merged = storage.copy_of(before_st)
 
     results: list[dict[str, Any]] = []
@@ -848,7 +995,10 @@ def import_locations(
         results.append({"n": idx, "ok": True, "problems": [], "line": desc})
 
     val_problems = storage.validate(merged.locations, before_st.locations)
-    taken = storage_api.taken_or_unknown(sm) if sm is not None else None     # None: no spools to hold the change to
+    positions = {}
+    unread: list = []        # why the spools could not be counted
+    taken = (storage_api.taken_or_unknown(sm, plan=before_st.rename_plan, positions=positions, why=unread)
+             if sm is not None else None)
     if taken is not None:
         val_problems = [*val_problems, *storage_api.check_change(before_st, merged, taken)]
     for vp in val_problems:
@@ -874,14 +1024,27 @@ def import_locations(
             )
             raise CsvError(first_msg, status=400, code="invalid_locations")
         renamed = storage.renames(before_st, merged)
-        if renamed and sm is not None:
-            if taken is None:                      # the spools of a renamed set cannot follow while the inventory is down
-                raise CsvError(storage_api.say("storage_error_spoolman_unreachable"), status=502, code="spoolman_unreachable")
-            if inventory.pending_rename() is not None:
-                raise CsvError(f"{storage_api.say('storage_error_rename_unfinished')} "
-                               f"{storage_api.say('storage_fix_rename_unfinished')}", status=409, code="rename_unfinished")
-            inventory.rename_locations(sm, renamed)
-        storage.save(merged, before=before_st)
+        if renamed and before_st.rename_pending:
+            bound = before_st.rename_plan.keys() & {"authority", "registered"}
+            fix = storage_api.say("storage_fix_review_inventory") if bound else storage_api.say("storage_fix_rename_unfinished")
+            raise CsvError(f"{storage_api.say('storage_error_rename_unfinished')} {fix}",
+                           status=409, code="rename_unfinished")
+        try:
+            if renamed and sm is not None:
+                if taken is None:
+                    from .api.middleware import maintenance_text
+                    busy = maintenance_text(unread[0]) if unread else None
+                    if busy is not None:
+                        raise CsvError(busy, status=503, code="inventory_maintenance")
+                    raise CsvError(storage_api.say("storage_error_spoolman_unreachable"), status=502,
+                                   code="spoolman_unreachable")
+                inventory.rename_locations(sm, renamed, publication=(before_st, merged))
+            else:
+                storage.save(merged, before=before_st, expected=before_st, positions=positions)
+        except storage.InventoryChanged as failure:
+            raise CsvError(storage_api.inventory_conflict(before_st, failure), status=409, code="storage_changed") from None
+        except (storage.StorageChanged, storage.Unreadable):
+            raise CsvError(storage_api.say("storage_nothing_saved"), status=409, code="storage_changed") from None
 
     return {
         "rows": results,

@@ -19,7 +19,7 @@ import socket
 import subprocess
 import time
 
-from . import __version__, config, redact
+from . import __version__, config, database_ask, redact
 from .core.registry import ContributionRegistry
 from typing import Callable
 from itertools import islice
@@ -124,9 +124,12 @@ def _name_map(cfg: dict) -> list[tuple[str, str]]:
 
 
 def _scrub(text: str, known: list[str], names: list[tuple[str, str]]) -> str:
-    """Replace known names with placeholders and apply `redact.text`."""
-    out = text
-    for raw, placeholder in names:
+    """Take the secrets out, replace known names with placeholders and apply `redact.text`. The secrets go first, so that a
+    name such as `password` cannot turn `password=...` into `printer-1=...` with its value shown; a name is then found also in
+    the form it has once its own secrets are out."""
+    out = redact.secrets(text)
+    forms = {(form, placeholder) for raw, placeholder in names for form in (raw, redact.secrets(raw))}
+    for raw, placeholder in sorted(forms, key=lambda item: len(item[0]), reverse=True):
         pattern = re.compile(rf"(?<![\w-]){re.escape(raw)}(?![\w-])")
         out = pattern.sub(placeholder, out)
     return redact.text(out, known)
@@ -165,7 +168,7 @@ def _features_section(cfg: dict) -> list[str]:
         return enabled if enabled else ["(none)"]
     try:
         from . import modules
-        enabled = [m for m in modules.ALL if modules.is_on(cfg, m)]
+        enabled = sorted(modules.enabled(cfg))
         return enabled if enabled else ["(none)"]
     except Exception:  # noqa: BLE001
         return ["(unavailable)"]
@@ -209,6 +212,11 @@ def _printers_section() -> list[str]:
     return lines
 
 
+def _version_order(text: str) -> tuple[list[int], str]:
+    """A version's numbers compared as numbers (0.9.0 before 0.10.0); what clients send is not always a release."""
+    return [int(n) for n in re.findall(r"\d+", text)], text
+
+
 def _devices_section() -> list[str]:
     try:
         from . import pairing
@@ -227,7 +235,7 @@ def _devices_section() -> list[str]:
             versions.setdefault(kind, set()).add(str(ver))
     lines: list[str] = []
     for kind in sorted(counts):
-        vers = ", ".join(sorted(versions.get(kind, ()))) or "unknown"
+        vers = ", ".join(sorted(versions.get(kind, ()), key=_version_order)) or "unknown"
         lines.append(f"{kind}: {counts[kind]} (versions: {vers})")
     return lines
 
@@ -269,7 +277,8 @@ def _last_update_section() -> list[str]:
         if jobs_dir.is_dir():
             logs = sorted(jobs_dir.glob("*update*.log"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
             if logs:
-                tail = logs[0].read_text("utf-8", errors="replace").splitlines()[-50:]
+                # cleaned before it is cut: a secret is known by what stands before it
+                tail = redact.secrets(logs[0].read_text("utf-8", errors="replace")).splitlines()[-50:]
                 lines.extend(tail)
     except Exception:  # noqa: BLE001
         pass
@@ -348,7 +357,8 @@ def _service_logs_section(cfg: dict, journal_fn=None) -> list[str]:
     for unit in units:
         lines.append(f"--- {unit} (last {LOG_LINES} lines) ---")
         try:
-            unit_lines = reader(unit, LOG_LINES)
+            # some lines more than are shown, and cleaned before the cut: a secret is known by what stands before it
+            unit_lines = redact.secrets("\n".join(reader(unit, LOG_LINES + redact.SPAN))).splitlines()
             lines.extend(unit_lines[-LOG_LINES:] if unit_lines else ["(empty)"])
         except Exception as e:  # noqa: BLE001
             lines.append(f"(unavailable: {type(e).__name__})")
@@ -399,11 +409,18 @@ def module_report_contributors(cfg: dict) -> tuple[tuple[str, ReportContributor]
 
 def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str:
     """Build and return the redacted plain-text Hub report."""
+    with database_ask.once():
+        database_ask.ask()
+        return _build(cfg, journal_fn, contributors)
+
+
+def _build(cfg: dict | None, journal_fn, contributors) -> str:
+    unread = False  # the settings did not read: which features are on is not known
     if cfg is None:
         try:
             cfg = config.load()
         except Exception:  # noqa: BLE001
-            cfg = {}
+            cfg, unread = {}, True
     known = redact.known_values(cfg)
     names = _name_map(cfg)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -414,7 +431,12 @@ def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str
     sections = []
     for title in registry.keys():
         try:
-            lines = registry.get(title)(deepcopy(cfg), journal_fn)
+            if unread and title == "Features on":
+                lines = ["could not be read"]
+            elif unread and title == "Settings":
+                lines = ["(unavailable)"]
+            else:
+                lines = registry.get(title)(deepcopy(cfg), journal_fn)
             # Bound contributed output and avoid leaking exception messages.
             if title in {name for name, _ in contributors}:
                 lines = [str(line)[:4096] for line in islice(lines, 500)]
@@ -435,8 +457,8 @@ def build(cfg: dict | None = None, *, journal_fn=None, contributors=None) -> str
     ]
     for title, body_lines in sections:
         out.append(f"## {_scrub(title, known, names)}")
-        for line in body_lines:
-            out.append(_scrub(str(line), known, names))
+        if body_lines:      # as one text: a secret can go on over some lines
+            out.append(_scrub("\n".join(str(line) for line in body_lines), known, names))
         out.append("")
 
     return "\n".join(out)

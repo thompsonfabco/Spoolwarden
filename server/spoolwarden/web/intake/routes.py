@@ -1,8 +1,10 @@
 """Route table definitions and page, asset, twin, library, and preset handlers."""
 from __future__ import annotations
 
+import functools
 import html
 import re
+import time
 from urllib.parse import quote, urlencode
 
 import anyio
@@ -10,9 +12,9 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from ... import __version__, config, event_sink, shared_files
+from ... import __version__, config, datastore_mode, datastore_status, event_sink, shared_files
 from .. import pages
-from ..slots import SlotError
+from ..slots import SlotError, _datastore_error
 from .state import (
     ACCEPT_BODY_CAP,
     EXPORT_MAX,
@@ -20,6 +22,7 @@ from .state import (
     RAW_LABEL_CAP,
     RAW_STRINGS_CAP,
     STATIC,
+    SessionEnded,
     _ids,
     _text,
 )
@@ -71,6 +74,7 @@ class IntakeRoutesMixin:
             ("/intake/api/activity", self.activity_twin, ["GET"]),
             ("/intake/api/events/{event}/undo", self.undo_twin, ["POST"]),
             ("/intake/api/health", self.health_twin, ["GET"]),
+            ("/intake/api/datastore-status", self.datastore_status_twin, ["GET"]),
             ("/intake/api/analytics", self.analytics_twin, ["GET"]),
             ("/intake/api/export/{name}", self.export_twin, ["GET"]),
             ("/intake/api/presets", self.presets, ["GET"]),
@@ -82,6 +86,7 @@ class IntakeRoutesMixin:
             ("/intake/api/updates_accept", self.updates_accept, ["POST"]),
             ("/intake/api/restore_deleted", self.restore_deleted, ["POST"]),
             ("/intake/api/hub", self.hub_get, ["GET"]),
+            ("/intake/api/security", self.security_get, ["GET"]),
             ("/intake/api/voice", self.voice_get, ["GET"]),
             ("/intake/api/voice", self.voice_patch, ["PATCH"]),
             ("/intake/api/voice/test", self.voice_test, ["POST"]),
@@ -99,7 +104,8 @@ class IntakeRoutesMixin:
             ("/intake/api/library/local", self.library_add, ["POST"]),
             ("/intake/api/library/local/{id}/remove", self.library_remove, ["POST"]),
         )
-        return [Route(p, self.api(fn), methods=m) for p, fn, m in table]
+        # the status checks the address itself and signs in only for a full answer: none may be readable (D741)
+        return [Route(p, fn if p == "/intake/api/datastore-status" else self.api(fn), methods=m) for p, fn, m in table]
 
     def _routes(self) -> list[Route]:
         routes = self._asset_routes() + self._api_routes()
@@ -290,7 +296,17 @@ class IntakeRoutesMixin:
         return config.look(self.tools.cfg())
 
     def _manifest(self, appearance: str) -> JSONResponse:
-        surface, bg = self.colours[self._look()][appearance]
+
+        state = datastore_mode.read_mode()
+        if not state.ok:
+            return self._datastore_refusal_json(state.refusal())
+        try:
+            look = self._look()
+        except datastore_mode.DatastoreRefused as exc:
+            return self._datastore_refusal_json(exc)
+        except (OSError, ValueError, AttributeError):
+            return self._datastore_refusal_json(datastore_mode.settings_refusal(state.mode))
+        surface, bg = self.colours[look][appearance]
         return JSONResponse(
             {
                 "name": self.app_name,
@@ -317,6 +333,12 @@ class IntakeRoutesMixin:
     @staticmethod
     def _kit_refusal(e) -> JSONResponse:
         st = e.http
+        if isinstance(e, SlotError) and e.is_datastore_refusal:
+            body = e.body if isinstance(e.body, dict) else {}
+            refused = _datastore_error({**body, "code": datastore_mode.REFUSAL_CODE})
+            if refused is not None:
+                return JSONResponse({**refused.body, "message": str(refused)}, 503,
+                                    headers={"Cache-Control": "no-store"})
         answered = isinstance(st, int) and 400 <= st < 600 and st != 401
         extra = {"field": e.field} if getattr(e, "field", None) else {}
         used = (getattr(e, "body", None) or {}).get("used_by")
@@ -359,7 +381,7 @@ class IntakeRoutesMixin:
         return await self._filter_audit_events(request, res)
 
     async def alerts_twin(self, request: Request):
-        return await self._hub_get("/api/alerts")
+        return await self._hub_get_changeable("/api/alerts")
 
     async def alerts_patch(self, request: Request):
         return await self._voice_send(request, self.kit.patch, "/api/alerts")
@@ -400,6 +422,37 @@ class IntakeRoutesMixin:
             return await anyio.to_thread.run_sync(self.kit.post, f"/api/events/{quote(event, safe='')}/undo", {})
         except SlotError as e:
             return self._kit_refusal(e)
+
+    async def datastore_status_twin(self, request: Request):
+        """The Hub's status. An answer for the caller's rights and the Hub's refusal of this unit go through this page's
+        own sign-in; the public one, and "the Hub did not answer", reach any home caller, because no sign-in may be
+        readable then (D741). The sign-in gets what the Hub left of datastore_status.ASK_SECONDS."""
+        if not self._lan(request):
+            return JSONResponse({"error": "home network only"}, 403)
+        asked = time.monotonic()
+
+        def public():
+            return JSONResponse(datastore_status.unanswered(), headers={"Cache-Control": "no-store"})
+
+        async def signed_in(reply):
+            async def told(_request):
+                return reply
+
+            left = datastore_status.ASK_SECONDS - (time.monotonic() - asked)
+            return await datastore_status.limited(request, self.api(told)(request), public, seconds=left)
+
+        try:
+            said = await anyio.to_thread.run_sync(
+                functools.partial(self.kit.get, "/api/datastore-status", timeout=datastore_status.ASK_SECONDS))
+        except SlotError as e:
+            if e.code != "unreachable":
+                return await signed_in(self._kit_refusal(e))
+            said = await anyio.to_thread.run_sync(datastore_status.unanswered)
+        if not said.get("available"):
+            return JSONResponse(said, headers={"Cache-Control": "no-store"})
+
+        reply = await signed_in(said)
+        return public() if reply.status_code == 503 else reply      # no sign-in can be read here now
 
     async def health_twin(self, request: Request):
         days = request.query_params.get("days", "7")
@@ -460,21 +513,76 @@ class IntakeRoutesMixin:
     async def hub_get(self, request: Request):
         return await self._hub_get("/api/hub")
 
-    async def voice_get(self, request: Request):
-        return await self._hub_get(self.VOICE_API)
-
-    async def _voice_send(self, request: Request, send, path: str):
+    async def security_get(self, request: Request):
         if self.origin is not None:
             from ...station.page import catalogue_text
 
             return JSONResponse(
-                {"error": "home_only", "message": catalogue_text("voice_change_at_home", "Change this at home.")},
+                {"error": "home_only", "message": catalogue_text("settings_security_at_home", "See this at home.")},
                 403,
             )
+        return await self._hub_get_as_user(request, "/api/security")
+
+    def _public_state(self) -> str:
+        from ... import config, security_limits
+
+        return security_limits.public_state(config.load())
+
+    async def _hub_get_changeable(self, path: str):
+        """At the public address the answer also says what may be changed there (`security_limits.public_state`)."""
+        res = await self._hub_get(path)
+        if self.origin is not None and isinstance(res, dict):
+            res = {**res, "public_changes": await anyio.to_thread.run_sync(self._public_state)}
+        return res
+
+    def _may_change_voice(self, request: Request) -> bool:
+        """Whether the Hub and this page would take a voice change from this visitor (Enterprise roles)."""
+        user = getattr(request.state, "user", None)
+        if user is not None:
+            return not self._rbac_denied(user, "PATCH", "/intake/api/voice", functools.partial(self._session_tx, request))
+        if self.origin is None:
+            return True
+        pub = self._public_policy()      # nobody is signed in: with roles on the Hub refuses the web unit itself
+        return pub is None or "rbac" not in pub.toggles_on
+
+    async def voice_get(self, request: Request):
+        res = await self._hub_get_changeable(self.VOICE_API)
+        if isinstance(res, dict) and not await anyio.to_thread.run_sync(self._may_change_voice, request):
+            res = {**res, "may_change": False}
+        return res
+
+    async def _voice_send(self, request: Request, send, path: str):
+        state = "on" if self.origin is None else await anyio.to_thread.run_sync(self._public_state)
+        if state != "on":
+            from ...station.page import catalogue_text
+
+            message = catalogue_text(
+                "public_changes_printers_only",
+                "On for printers only. Alerts and voice cannot be changed here until you allow them on the Hub page, "
+                "under Security.") if state == "printers" else catalogue_text(
+                "public_changes_off",
+                "Changes from the public address are off. You can allow them on the Hub page, under Security.")
+            return JSONResponse({"error": "home_only", "message": message}, 403)
         b = await self._body(request)
+        person = None
+        if self.origin is not None and path.startswith(self.VOICE_API):   # voice is judged by the signed-in person
+            try:
+                person = await anyio.to_thread.run_sync(self._person, request)
+            except SessionEnded:    # it ended after the page's own check
+                return self._session_expired_json()
+
+        def forward():
+            if person is None:
+                return send(path, b)
+            token, client = person      # this unit's own token vouches for the browser's address
+            return send(path, b, bearer=token,
+                        headers={"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": self.kit._token()})
+
         try:
-            return await anyio.to_thread.run_sync(send, path, b)
+            return await anyio.to_thread.run_sync(forward)
         except SlotError as e:
+            if person is not None and e.http == 401:
+                return JSONResponse({"error": e.code or "session_expired", "message": str(e)}, 401)
             return self._kit_refusal(e)
 
     async def voice_patch(self, request: Request):

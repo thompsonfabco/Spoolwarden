@@ -1,8 +1,10 @@
 """Server configuration: paths, defaults, load/save of config.xml (and config.json, kept in both forms for one release)."""
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -10,10 +12,13 @@ import socket
 import tempfile
 import threading
 import time
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from .envnames import env_for_old
+from . import __version__, release
+from .envnames import env_for_old, new_name
 
 
 @dataclass(frozen=True)
@@ -25,23 +30,39 @@ class Paths:
     web: Path            # the web unit's own state (its OAuth store, kit token, Web Push keys), user filament-kit-web
 
 
+_OLD_VARS = _ETC, _STATE, _BACKUPS, _OPT, _WEB = ("FK_ETC", "FK_STATE", "FK_BACKUPS", "FK_OPT", "FK_WEB_STATE")  # the folders
+_PATH_VARS = tuple(name for old in _OLD_VARS for name in (new_name(old), old))     # every variable `paths` reads
+
+
 def paths() -> Paths:
+    """The folders the environment names now. Built once for each set of values: a request asks many times."""
+    return _paths_of(tuple(map(os.environ.get, _PATH_VARS)))
+
+
+@functools.lru_cache(maxsize=16)
+def _paths_of(values: tuple[str | None, ...]) -> Paths:
+    env = {name: value for name, value in zip(_PATH_VARS, values) if value is not None}
     return Paths(
-        etc=Path(env_for_old("FK_ETC", "/etc/filament-kit")),
-        state=Path(env_for_old("FK_STATE", "/var/lib/filament-kit")),
-        backups=Path(env_for_old("FK_BACKUPS", "/var/backups/filament-kit")),
-        opt=Path(env_for_old("FK_OPT", "/opt/filament-kit")),
-        web=_web_state(),
+        etc=Path(env_for_old(_ETC, "/etc/filament-kit", env)),
+        state=Path(env_for_old(_STATE, "/var/lib/filament-kit", env)),
+        backups=Path(env_for_old(_BACKUPS, "/var/backups/filament-kit", env)),
+        opt=opt_dir(env),
+        web=_web_state(env),
     )
 
 
-def _web_state() -> Path:
+def opt_dir(environ: Mapping[str, str] | None = None) -> Path:
+    """The program folder: `paths().opt`, for a caller that needs nothing else."""
+    return Path(env_for_old(_OPT, "/opt/filament-kit", environ))
+
+
+def _web_state(environ: Mapping[str, str]) -> Path:
     """FK_WEB_STATE; else beside an FK_STATE given (tests, a dev copy: `<state>-web`); else the installed place.
     Each is read under its SPOOLWARDEN_ name first."""
-    web = env_for_old("FK_WEB_STATE") or os.environ.get("FK_WEB_STATE")     # an empty new name falls through
+    web = env_for_old(_WEB, environ=environ) or environ.get(_WEB)     # an empty new name falls through
     if web:
         return Path(web)
-    state = env_for_old("FK_STATE") or os.environ.get("FK_STATE")
+    state = env_for_old(_STATE, environ=environ) or environ.get(_STATE)
     if state:
         st = Path(state)
         return st.with_name(st.name + "-web")
@@ -79,6 +100,11 @@ def grant_web_read(path) -> None:
 
 # The one install line (README). It also repairs an install: get.sh fetches the release, unlike an ./install.sh it deleted.
 GET_COMMAND = "curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh"
+# A build from unstable has no release to fetch, and get.sh would put an older one over it: its own folder installs it.
+FOLDER_COMMAND = "sudo ./install.sh"
+FROM_FOLDER = f"run the installer again from the folder it was unpacked in: {FOLDER_COMMAND}"  # the repair sentence
+# what to run to install this version again
+INSTALL_AGAIN = f"{FOLDER_COMMAND}, in the folder it was unpacked in" if release.unpublished(__version__) else GET_COMMAND
 
 DEFAULTS: dict = {
     "server_name": socket.gethostname(),
@@ -110,6 +136,12 @@ DEFAULTS: dict = {
             "lan": ["192.168.0.0/16", "10.0.0.0/8"]},   # not 172.16/12: Docker's bridges live there (A-M6)
     "remote": {"hostname": None, "acme_window": None, "email": None},
     "orders": {"file": None},
+    "security": {"require_code": True,  # off: the Hub page asks no setup code (only while Enterprise is off)
+                 "code_tries": 5,    # wrong setup codes one address may try in 10 minutes, 0 = no limit (security_limits.py)
+                 "passphrase_required": True,  # allowing a connector asks for the web passphrase
+                 "login_tries": 5,             # wrong connector passphrases in 10 minutes, 0 = no limit
+                 "connector_days": 60},        # days without use after which a connector is approved again
+    "trusted": {"days": 90},         # days after its last use that a trusted computer lasts (security_limits.py)
     "tag_sources": [],          # [{"name": str, "url": str}]: extra readers speaking the lasttag shape
     "slicer_printers": [],
     "presets_orca": False,
@@ -244,9 +276,257 @@ def _invalidate_load_cache() -> None:
         _LOAD_CACHE.clear()
 
 
+# ENTERPRISE_PG: what stays in the settings files, because it is read before the database is open or by a process with
+# no database role (docs/architecture/datastore-mode.md, "Hub settings"). Every other key is in the database.
+BOOTSTRAP_KEYS = ("port", "log_level", "modules", "inventory_backend", "inventory_url", "spoolman_url",
+                  "native_moonraker", "station")                      # whole top-level keys
+BOOTSTRAP_PARTS = {"web": ("port",)}                                  # sections split: only these names stay
+SETTINGS_DOCUMENT = "settings"                                        # its row in ops.hub_document
+SPLIT_MARKER = ".settings-in-database"                                # in etc: the files hold the bootstrap keys only
+# The last known copy of the database settings a service needs to start: in etc (written by a save) and in each
+# service's own state folder (written by its start). Never a secret, never saved from.
+START_COPY = "settings-last-known.json"   # its file name in those folders
+START_KEYS = ("server_name",)             # top-level database keys a start needs
+START_WEB_KEYS = ("public_url", "lan")    # and the names in `web`
+START_SETUP_KEYS = ("hosts",)           # the owner's own names for the setup page, in `setup`
+
+
+def split_bootstrap(cfg: dict) -> tuple[dict, dict]:
+    """`cfg` as (what stays in the files, what ENTERPRISE_PG keeps in the database)."""
+    boot: dict = {}
+    moved: dict = {}
+    for key, value in cfg.items():
+        if key in BOOTSTRAP_KEYS:
+            boot[key] = value
+        elif key in BOOTSTRAP_PARTS and isinstance(value, dict):
+            for half, stays in ((boot, True), (moved, False)):
+                part = {k: v for k, v in value.items() if (k in BOOTSTRAP_PARTS[key]) is stays}
+                if part:
+                    half[key] = part
+        else:
+            moved[key] = value
+    return boot, moved
+
+
+def _in_database() -> bool:
+    """True in ENTERPRISE_PG, the demo included: the Hub's settings are never the demo's own."""
+    from . import datastore_mode
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+        return False
+    datastore_mode.guard_store("S01", backend="postgresql")
+    return True
+
+
+def _refuse_during_move() -> None:
+    """No save while a move to PostgreSQL runs or stands unfinished: after its commit the database holds the settings,
+    so what the files took now would be told as saved and never used. The move itself saves no settings."""
+    from . import datastore_mode
+    state = datastore_mode.read_mode()
+    if state.mode == datastore_mode.MIGRATING or (state.mode == datastore_mode.RECOVERY_REQUIRED
+                                                  and state.reason == "migration_interrupted"):
+        datastore_mode.guard_store("S01", backend="postgresql")    # raises with the mode's reason and way on
+
+
+def _database_half_closed():
+    """The mode state when the database half of split settings must not be opened (MIGRATING, RECOVERY_REQUIRED), else
+    None. An installation whose files were never split has no such half."""
+    from . import datastore_mode
+    state = datastore_mode.read_mode()
+    if state.mode not in (datastore_mode.MIGRATING, datastore_mode.RECOVERY_REQUIRED):
+        return None
+    return state if os.path.lexists(paths().etc / SPLIT_MARKER) else None
+
+
+def _refuse_missing_settings() -> None:
+    from . import datastore_mode
+    raise datastore_mode.DatastoreRefused(
+        "recovery_required", "the Hub's settings are not in its database", mode=datastore_mode.ENTERPRISE_PG,
+        action="The Hub's settings are not in its database. Restore the database from a backup.")
+
+
+# what was read inside `asked_once`, by name; a failed read is not held
+_ASKED: contextvars.ContextVar[dict | None] = contextvars.ContextVar("settings_asked", default=None)
+
+
+@contextlib.contextmanager
+def asked_once() -> Iterator[None]:
+    """For one request that only reads: the settings in the database, and what goes through `once`, are asked once.
+    A `save` inside drops it all."""
+    token = _ASKED.set({})
+    try:
+        yield
+    finally:
+        _ASKED.reset(token)
+
+
+def once(name: str, ask: Callable[[], Any]) -> Any:
+    """`ask()`, or inside `asked_once` the copy of what it first answered. A failure is asked again."""
+    held = _ASKED.get()
+    if held is None:
+        return ask()
+    if name not in held:
+        held[name] = ask()
+    return copy.deepcopy(held[name])
+
+
 def load_raw() -> dict:
-    """What the settings files hold, with no defaults merged in ({} when there is none): config.xml when it reads, else
-    config.json; an error (ValueError) only when no form reads."""
+    """The saved settings, with no defaults merged in ({} when there are none). HOME and LEGACY_SPLIT: the files.
+    ENTERPRISE_PG: the bootstrap keys from the files and every other key from the database; a file's value of such a key
+    is not read, and a database that does not answer raises `moved_store.Unreachable` (an OSError). MIGRATING and
+    RECOVERY_REQUIRED on split files: the mode's refusal, never defaults for what the database holds."""
+    closed = _database_half_closed()
+    if closed is not None:
+        raise closed.refusal()      # `save` reads through here too, so nothing is written where it would not be read
+    files = _load_files()
+    if not _in_database():
+        return files
+    held = _ASKED.get()
+    if held is not None and "settings" in held:
+        return copy.deepcopy(held["settings"])
+    from . import moved_store
+    from .enterprise.store.repos import intake_state_c
+    with moved_store.reading() as tx:
+        stored = intake_state_c.read(tx, SETTINGS_DOCUMENT)
+    if stored is None:
+        # nothing saved yet is fine only while there is nothing to lose: never split, no database key in the files
+        if split_bootstrap(files)[1] or os.path.lexists(paths().etc / SPLIT_MARKER):
+            _refuse_missing_settings()
+        stored = {}
+    boot, moved = split_bootstrap(files)[0], split_bootstrap(stored)[1]
+    for key, value in boot.items():
+        both = isinstance(value, dict) and isinstance(moved.get(key), dict)
+        moved[key] = {**moved[key], **value} if both else value
+    if held is not None:
+        held["settings"] = copy.deepcopy(moved)
+    return moved
+
+
+def load_files_raw() -> dict:
+    """What the settings files hold, no defaults and no database ({} when there is none)."""
+    return _load_files()
+
+
+def files_say_enterprise_off() -> bool:
+    """True only when the settings files read and their `modules` dict says that Enterprise is off; missing or unreadable
+    ones, and ones without that dict, say nothing. A Hub marked as moved to PostgreSQL is never said to be off."""
+    from . import modules
+    try:
+        _read_xml(_xml_file())    # a damaged config.xml is not answered for by an older config.json
+        raw = _load_files()
+    except (OSError, ValueError):
+        return False
+    return (isinstance(raw.get("modules"), dict) and "enterprise" not in modules.enabled(raw)
+            and not os.path.lexists(paths().etc / SPLIT_MARKER))
+
+
+def load_bootstrap() -> dict:
+    """The settings for a caller that needs the bootstrap keys only and must not wait for the database. ENTERPRISE_PG:
+    those keys alone, with their defaults, so another key is missing rather than a default. Other modes: `load()`."""
+    if not _in_database() and _database_half_closed() is None:
+        return load()
+    return _merge(split_bootstrap(DEFAULTS)[0], split_bootstrap(_load_files())[0])
+
+
+def _start_part(cfg: dict) -> dict:
+    """The settings of `cfg` that the last known copy holds (START_KEYS, START_WEB_KEYS), and nothing else."""
+    part = {k: cfg[k] for k in START_KEYS if k in cfg}
+    for section, keys in (("web", START_WEB_KEYS), ("setup", START_SETUP_KEYS)):
+        held = cfg.get(section)
+        if isinstance(held, dict):
+            kept = {k: held[k] for k in keys if k in held}
+            if kept:
+                part[section] = kept
+    return part
+
+
+def _keep_start_copy(folder: Path, cfg: dict) -> None:
+    """Write the last known copy in `folder`. A failure is logged: neither a save nor a start fails over the copy."""
+    data = json.dumps(_start_part(cfg), indent=2).encode("utf-8")
+    try:
+        _write(folder / START_COPY, lambda fh: fh.write(data))
+    except OSError as e:
+        import logging
+        logging.getLogger("spoolwarden.config").warning(
+            "the last known copy of the start settings was not written: %s", type(e).__name__)
+
+
+def _last_known(own: Path) -> dict:
+    """The newer of the two copies that reads (the save's in etc, this service's in `own`); {} when neither does."""
+    found = []
+    for f in (paths().etc / START_COPY, own / START_COPY):
+        try:
+            stored = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                found.append((f.stat().st_mtime_ns, _start_part(stored)))
+        except (OSError, ValueError):
+            continue
+    return max(found, key=lambda x: x[0])[1] if found else {}
+
+
+def load_last_known(own: Path | None = None) -> dict:
+    """DEFAULTS with the last known copy of the start settings, for a check that must answer while the settings cannot be
+    read; `own` as in `load_for_start`."""
+    return _merge(DEFAULTS, _last_known(paths().state if own is None else own))
+
+
+START_SHORT = threading.Event()   # set once a start had to do without the settings in the database
+SETTINGS_RETRY_S = 15.0           # how often such a service tries to read them again
+
+
+def when_settings_return(stop) -> threading.Event:
+    """For a service that started short (START_SHORT): wait on a thread until the settings read again, then set the
+    returned event and call `stop`, which ends the service for systemd to start it with all of its settings."""
+    from . import datastore_mode
+    back = threading.Event()
+
+    def wait() -> None:
+        while True:
+            time.sleep(SETTINGS_RETRY_S)
+            try:
+                load()
+            except Exception:  # noqa: BLE001 - whatever the read raises, the thread must go on waiting
+                continue
+            back.set()
+            stop()
+            return
+    threading.Thread(target=wait, name="settings-return", daemon=True).start()
+    return back
+
+
+def load_for_start(own: Path | None = None) -> dict:
+    """`load()` for a service's start; `own` is the folder the service may write (the state folder when not given).
+    With the database away it starts on the bootstrap keys and the last known copy of what a start needs, so the
+    process comes up and answers with its recovery action (design 10.1) instead of restarting over and over. The
+    result is for the start only: `save` never reads the copy."""
+    from . import datastore_mode, moved_store
+    own = paths().state if own is None else own
+    try:
+        cfg = load()
+    except (moved_store.Unreachable, datastore_mode.DatastoreRefused) as e:
+        import logging
+        logging.getLogger("spoolwarden.config").warning(
+            "starting without the settings in the database: %s", type(e).__name__)
+        START_SHORT.set()
+        return load_short(own)
+    if _in_database():
+        _keep_start_copy(own, cfg)
+    return cfg
+
+
+def load_short(own: Path | None = None) -> dict:
+    """The settings there are while the database does not give the rest: the bootstrap keys and the last known copy of
+    what a start needs. It writes nothing; `own` as in `load_for_start`."""
+    from . import datastore_mode
+    boot = load_bootstrap()
+    if datastore_mode.read_mode().mode == datastore_mode.ENTERPRISE_PG and not _load_files():
+        from . import modules
+        modules.native_settings(boot)       # lost files name no inventory: not a 0.7.x file that names Spoolman
+    return _merge(boot, _last_known(paths().state if own is None else own))
+
+
+def _load_files() -> dict:
+    """What the settings files hold ({} when there is none): config.xml when it reads, else config.json; an error
+    (ValueError) only when no form reads."""
     from .profiles import statexml
 
     xf = _xml_file()
@@ -374,6 +654,7 @@ _SAVE_LOCKS: dict[Path, object] = {}
 
 
 SAVE_LOCK = ".config-save.lock"     # in the settings folder: root's, shared by every saver (F-102)
+LISTENER_LOCK = ".listener.lock"    # beside it, opened the same way: held by whoever changes the Klipper listener's printers
 
 
 def _open_save_lock(path: Path):
@@ -398,14 +679,91 @@ def _open_save_lock(path: Path):
     return os.fdopen(fd, "r+b")
 
 
-def _save_lock(etc_dir: Path):
+def _save_lock(etc_dir: Path, name: str = SAVE_LOCK):
     from . import locks
     with _SAVE_LOCKS_GUARD:
-        lock = _SAVE_LOCKS.get(etc_dir)
+        lock = _SAVE_LOCKS.get(etc_dir / name)
         if lock is None:
-            lock = locks.ProcessLock(etc_dir / SAVE_LOCK, opener=_open_save_lock)
-            _SAVE_LOCKS[etc_dir] = lock
+            lock = locks.ProcessLock(etc_dir / name, opener=_open_save_lock)
+            _SAVE_LOCKS[etc_dir / name] = lock
         return lock
+
+
+def editing(folder: Path | None = None):
+    """Held around a read of the settings, a change and its `save`, so that of two changes at once none is lost.
+    `folder`: the lock of a settings folder that is about to be put in place (a restore)."""
+    return _save_lock(folder or _xml_file().parent)
+
+
+def listener_change():
+    """Held by moonraker_takeover from its read of the registry and the policy to the write of the new one. A lock of its
+    own: the listener's restart is inside it, and savers of other settings do not wait for that."""
+    return _save_lock(_xml_file().parent, LISTENER_LOCK)
+
+
+def _lay(now: dict, before: dict, after: dict, ours: bool) -> None:
+    """Put on `now` what `after` changes against `before`; with `ours` only where `now` still holds what `before` says."""
+    for key in before.keys() | after.keys():
+        had, has = key in before, key in after
+        if had and has and before[key] == after[key]:
+            continue
+        old, new = before.get(key), after.get(key)
+        if isinstance(new, dict) and isinstance(now.get(key), dict) and (not had or isinstance(old, dict)):
+            _lay(now[key], old or {}, new, ours)
+        elif ours and (key in now) != had or ours and had and now[key] != old:
+            continue
+        elif has:
+            now[key] = copy.deepcopy(new)
+        else:
+            now.pop(key, None)
+
+
+def with_changes(now: dict, before: dict, after: dict) -> dict:
+    """`now` with the fields that `after` changed against `before`; every other field as it is in `now`."""
+    out = copy.deepcopy(now)
+    mods = after.get("modules")
+    if isinstance(mods, dict) and isinstance(now.get("modules"), dict):
+        # A Feature `before` did not name meant what `modules.enabled` says: writing that out is no change of ours.
+        from . import modules
+        on = modules.enabled(before)
+        before = {**before, "modules": {**{name: name in on for name in mods}, **(before.get("modules") or {})}}
+    _lay(out, before, after, False)
+    return out
+
+
+def save_changes(before: dict, after: dict, **kw) -> dict:
+    """For a saver that read the settings (`before`) long before it saves (`after`): only what it changed is laid over
+    the settings as stored now, so a change saved meanwhile stays. Returns what was saved."""
+    with editing():
+        cfg = with_changes(load(), before, after)
+        save(cfg, **kw)
+        return cfg
+
+
+def put_back(written: dict, previous: dict) -> None:
+    """Undo a save (`previous` -> `written`): the fields it changed, and only where they still hold what it wrote."""
+    with editing():
+        cfg = load_raw()
+        _lay(cfg, written, previous, True)
+        save(cfg)
+
+
+def unused_file_keys() -> list[str]:
+    """ENTERPRISE_PG: the database keys a settings file holds with another value than the one in effect, so an edit of
+    the file that does nothing. [] in the file modes."""
+    if not _in_database():
+        return []
+    held = split_bootstrap(load_files_raw())[1]
+    if not held:
+        return []
+    used = load()
+    out: list[str] = []
+    for key, value in held.items():
+        if isinstance(value, dict) and isinstance(used.get(key), dict):
+            out += [f"{key}.{name}" for name, v in value.items() if used[key].get(name) != v]
+        elif used.get(key) != value:
+            out.append(key)
+    return sorted(out)
 
 
 # set by the setup helper while it saves an Enterprise switch-off: the page gives the SIEM notice afterwards, because
@@ -469,17 +827,24 @@ def _with_inventory_urls(cfg: dict, before: dict) -> dict:
     return {**cfg, "inventory_url": value, "spoolman_url": value}
 
 
-def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
-    """Both forms (the JSON form stays for one release, for `update --rollback`)."""
+def save(cfg: dict, *, reconcile_print_policy: bool = False, from_helper: bool = False) -> None:
+    """Both forms (the JSON form stays for one release, for `update --rollback`). ENTERPRISE_PG: the files keep the
+    bootstrap keys only and the database the rest."""
     from .profiles import statexml
     xf = _xml_file()
+    _refuse_during_move()
+    in_database = _in_database()
+    if (held := _ASKED.get()) is not None:
+        held.clear()
     with _save_lock(xf.parent):
         # The root-owned marker survives damage to both settings files during managed operation.
         managed_marker = xf.parent / PRINT_MANAGEMENT_MARKER
         activation = print_management_activation()
         try:
             before = load_raw()
-        except (ValueError, OSError):
+        except (ValueError, OSError) as e:
+            if in_database and isinstance(e, OSError):
+                raise               # a database that does not answer is not "no settings"
             if activation is not None and activation != b"release-approved\n":
                 from .modules import ModuleError
                 raise ModuleError("restore readable settings before changing a potentially managed installation") from None
@@ -491,24 +856,41 @@ def save(cfg: dict, *, reconcile_print_policy: bool = False) -> None:
         next_record = None
         if activation is not None or old_managed or new_managed:
             from .plugins.print_management.service import next_approval
-            next_record = next_approval(before, cfg, activation, reconcile=reconcile_print_policy)
+            next_record = next_approval(before, cfg, activation, reconcile=reconcile_print_policy,
+                                        from_helper=from_helper)
         cfg = _with_inventory_urls(cfg, before if isinstance(before, dict) else {})
         _audit_module_off(cfg)
         if any(x.startswith(f"{xf} (") for x in statexml.problems()) and xf.exists() and _parses_broken(xf):
             _set_aside(xf)                  # never write over what could not be read (a passing read error keeps the file)
             statexml.clear_problem(xf)
-        js = json.dumps(cfg, indent=2).encode("utf-8")
+        database = contextlib.nullcontext()
+        if in_database:
+            from . import moved_store
+            from .enterprise.store.repos import intake_state_c
+            database = moved_store.write()
         # config.json first, then config.xml with its hash: a stop in between leaves a hash that does not match, and the
         # next read takes the newer JSON
         try:
-            if next_record is None and activation is not None and activation != b"release-approved\n":
-                _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))
-            _write(_file(), lambda fh: fh.write(js))
-            _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
-            if next_record is not None and next_record != activation:
-                # Write approval last. A partial update leaves a mismatched pair fenced.
-                _write(managed_marker, lambda fh: fh.write(next_record))
-            elif next_record is None and activation is not None:
-                managed_marker.unlink(missing_ok=True)
+            with database as tx:        # the database commits after the files are written
+                if tx is not None:
+                    cfg, moved = split_bootstrap(cfg)
+                    intake_state_c.save(tx, SETTINGS_DOCUMENT, moved)
+                    _write(xf.parent / SPLIT_MARKER, lambda fh: fh.write(b"split\n"))     # before the files lose a key
+                js = json.dumps(cfg, indent=2).encode("utf-8")
+                if next_record is None and activation is not None and activation != b"release-approved\n":
+                    _write(managed_marker, lambda fh: fh.write(b"release-approved\n"))
+                _write(_file(), lambda fh: fh.write(js))
+                _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
+                if next_record is not None and next_record != activation:
+                    # Write approval last. A partial update leaves a mismatched pair fenced.
+                    _write(managed_marker, lambda fh: fh.write(next_record))
+                elif next_record is None and activation is not None:
+                    managed_marker.unlink(missing_ok=True)
+            if in_database:         # after the database committed
+                _keep_start_copy(xf.parent, _merge(split_bootstrap(DEFAULTS)[1], moved))     # a default is what the start needs too
         finally:
+            if held is not None:
+                held.clear()        # the read of the old settings above filled it again
             _invalidate_load_cache()
+            from .event_kinds import forget_contributed_kinds
+            forget_contributed_kinds()      # a module may have been turned on or off, installed or removed

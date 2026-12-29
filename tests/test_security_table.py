@@ -8,6 +8,7 @@ not in the catalogue yet; the generated files write those as 0 (Kotlin) and null
 """
 import json
 import re
+import runpy
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -28,18 +29,14 @@ INTERFACES = {"hub", "cli", "web", "app"}
 MODULES = {"web", "remote", "enterprise"}
 GROUPS = {"changes", "reach", "devices", "web", "updates", "phone", "always", "enterprise"}
 CONTRACT_IDS = [  # the row ids the table must hold, in order
-                "require_code", "code_tries", "trusted", "trusted_days", "lan", "hosts", "private_only", "mdns",
+                "require_code", "code_tries", "trusted", "trusted_days", "setup_code_new", "lan", "hosts", "private_only", "mdns",
                 "device_idle_days", "public_changes", "passphrase", "passphrase_required", "login_tries",
                 "connector_days", "push", "backup_password", "auto_updates", "update_schedule", "app_fingerprint",
                 "app_update_check", "app_update_github"]
 LINK_TARGETS = {"backups", "features", "devices", "enterprise"}
 # Keys the setup helper's GENERAL table does not know yet: the helper is an Enterprise-touched file, so its entries wait for
 # the merge (LATER). A key listed here that the helper has learned fails, so the list shrinks to nothing.
-PENDING_HELPER_KEYS = {
-    "security.require_code", "security.code_tries", "security.device_idle_days", "security.passphrase_required",
-    "security.login_tries", "security.connector_days", "security.private_only", "security.mdns", "trusted.days",
-    "web.push", "updates.schedule",
-}
+PENDING_HELPER_KEYS: set[str] = set()
 
 
 def rows():
@@ -161,6 +158,12 @@ def test_every_hub_row_key_is_a_helper_key_or_a_known_route():
             assert key in general, (r["id"], key)
 
 
+def test_the_installed_package_holds_the_table():
+    project = (ROOT / "server" / "pyproject.toml").read_text(encoding="utf-8")
+    data = re.search(r"^spoolwarden = \[(.*)\]$", project, re.M).group(1)
+    assert f'"{TABLE.name}"' in data
+
+
 def test_app_rows_use_app_keys_and_hub_rows_do_not():
     for r in rows():
         if r["where"].split() == ["app"]:
@@ -207,24 +210,29 @@ def test_the_hub_rows_are_the_rows_the_hub_page_marks():
 
 
 def test_the_app_rows_use_the_keys_the_app_uses():
+    # The app's Security page draws the app rows from the table (label and explanation are the row's own) and binds each.
     kotlin = ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings"
-    used = (kotlin / "UpdatesSettings.kt").read_text(encoding="utf-8") + (kotlin / "HubSettings.kt").read_text(encoding="utf-8")         + (kotlin / "AppSecuritySettings.kt").read_text(encoding="utf-8")
-    for r in rows():
-        if "app" in r["where"].split():
-            for name in ("label", "explain", "warn"):
-                if r.get(name):
-                    assert f"R.string.{r[name]}" in used, (r["id"], r[name])
+    page = (kotlin / "SecuritySettings.kt").read_text(encoding="utf-8")
+    for drawn in ("SECURITY_TABLE.filter { it.app }", "stringResource(row.label)", "stringResource(row.explain)"):
+        assert drawn in page, drawn
+    app = [r for r in rows() if "app" in r["where"].split()]
+    assert app
+    for r in app:
+        name = "".join(part.capitalize() for part in r["id"].split("_"))
+        assert f"SecurityId.{name} ->" in page, r["id"]
 
 
 def test_a_catalogue_key_missing_from_en_json_is_written_as_zero_and_null():
     catalogue = json.loads(STRINGS.read_text(encoding="utf-8"))
-    unbuilt = [r for r in rows() if not r["where"] and r.get("label") and r["label"] not in catalogue]
-    assert unbuilt
+    build = runpy.run_path(str(BUILD))
+    label = "settings_security_not_built_label"    # every row of the table is built: the unbuilt one is made up here
+    row = {"id": "not_built", "key": "security.not_built", "kind": "bool", "group": "changes", "label": label, "where": ""}
+    assert label not in catalogue
+    js_row = build["generate_security_js"]([row], catalogue)
+    assert '"label": null' in js_row and label not in js_row
+    kt_row = build["generate_security_kt"]([row], catalogue)
+    assert "SecurityId.NotBuilt" in kt_row and "R.string." not in kt_row
     kt = (ROOT / "android/app/src/main/java/com/thompsonfabco/spoolwarden/ui/settings/SecurityTable.kt").read_text(encoding="utf-8")
-    js = (ROOT / "server/spoolwarden/shared_static/security_table.js").read_text(encoding="utf-8")
-    for r in unbuilt:
-        assert f"R.string.{r['label']}" not in kt, r["id"]
-        assert f'"label": "{r["label"]}"' not in js, r["id"]
     used = set(re.findall(r"R\.string\.([a-z0-9_]+)", kt))
     assert used and used <= set(catalogue), sorted(used - set(catalogue))
 

@@ -44,6 +44,7 @@ LIMIT_SIG = 1 << 10  # most bytes read from the signature
 LIMIT_TARBALL = 1 << 30  # most bytes downloaded for the release tarball
 # MAJOR.MINOR.PATCH as release.yml allows it (no pre-release tags)
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)")
+UNSTABLE_PATCH = 90  # a last part this high or higher: a build from unstable, never published (release.yml refuses the tag)
 _SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._+-]*)")  # one line of the hash list: hash, then file name
 _CHUNK = 1 << 16  # bytes read per step when hashing or downloading
 
@@ -160,6 +161,11 @@ def parse_version(text: str) -> tuple[int, int, int]:
     if not m:
         raise ReleaseError(f"{text!r} is not a release version (MAJOR.MINOR.PATCH)")
     return (int(m[1]), int(m[2]), int(m[3]))
+
+
+def unpublished(version: str) -> bool:
+    """True for a build from unstable: there is no release of this number to fetch or to name."""
+    return parse_version(version)[2] >= UNSTABLE_PATCH
 
 
 def tarball_name(version: str) -> str:
@@ -467,9 +473,24 @@ def keep(version: str, src: Path, store: Path) -> Path:
     have = next((n for n in names if (Path(src) / n).is_file()), names[0])
     for name in (have, SUMS, SIG):
         shutil.copyfile(Path(src) / name, tmp / name)
+        _to_disk(tmp / name)
+    _to_disk(tmp)
+    _to_disk(out.parent)    # the new copy is on the disk before the old one is dropped
     shutil.rmtree(out, ignore_errors=True)
     os.replace(tmp, out)
+    _to_disk(out.parent)
     return out
+
+
+def _to_disk(path: Path) -> None:
+    """fsync the file or folder `path` (nothing on Windows, where a folder cannot be opened)."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def main(argv: list[str] | None = None) -> int:

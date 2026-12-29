@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import time
 from typing import NamedTuple
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from .private_api import _proof as _user_proof, _reply
 
 
 log = logging.getLogger(__name__)  # Report stream closures without endpoint or user identifiers.
+BUSY_STREAM_S = 4      # a stream whose right could not be read for this long ends (revocation closes within 5 s)
 
 
 class _Proof(NamedTuple):
@@ -163,6 +165,7 @@ def _sse(kind, data, cursor=None):
 
 async def _events(broker, proof, endpoint, path, binding, previous, raw_token):
     last_seq = None
+    checked = time.monotonic()      # when the caller's right to the stream was last read
     while True:
         try:
             if not isinstance(get_providers().authorization, DefaultAuthorizationProvider):
@@ -170,6 +173,14 @@ async def _events(broker, proof, endpoint, path, binding, previous, raw_token):
                 if caller is None or await _check_custom_authz({**caller, "type": caller.get("type") or "user"}, denied_status=403) is not None:
                     return
             auth_res = await run_in_threadpool(_authorized, proof, endpoint, path)
+            checked = time.monotonic()
+        except store.StoreBusy:     # no connection was free: nothing is sent unchecked, and the next round asks again
+            if time.monotonic() - checked >= BUSY_STREAM_S:
+                log.warning("Gateway stream ended: the database stayed busy")
+                return
+            yield b": heartbeat\n\n"
+            await asyncio.sleep(1)
+            continue
         except (modules.ModuleError, store.StoreError) as exc:
             log.warning("Gateway stream lost authorized storage (%s)", type(exc).__name__)
             return
@@ -234,6 +245,8 @@ def native_status_frame(request, endpoint):
     path = f"/api/production/v1/gateway/endpoints/{endpoint}/status"
     try:
         auth_res = _authorized(proof, endpoint, path)
+    except store.StoreBusy:
+        raise
     except (modules.ModuleError, store.StoreError, store.PermissionDenied):
         return None
     if auth_res is None:
@@ -253,6 +266,8 @@ async def handle(request):
     path = request.url.path
     try:
         auth_res = await run_in_threadpool(_authorized, proof, endpoint, path)
+    except store.StoreBusy as exc:
+        return service.busy_reply(exc)
     except modules.ModuleError:
         return _reply({"error": "unavailable"}, 503)
     if auth_res is None:
@@ -274,7 +289,12 @@ async def handle(request):
     if path.endswith("/status"):
         if request.query_params:
             return _reply({"error": "invalid_request"}, 422)
-        attempt = None if pool_data is not None else await run_in_threadpool(_active_attempt, proof, endpoint)
+        try:    # a second read: the database may have no connection left for it
+            attempt = None if pool_data is not None else await run_in_threadpool(_active_attempt, proof, endpoint)
+        except store.StoreBusy as exc:
+            return service.busy_reply(exc)
+        except modules.ModuleError:
+            return _reply({"error": "unavailable"}, 503)
         return _reply({**frame, "attempt": attempt, "cursor": _frame_cursor(broker, proof, binding, frame, pool_data)})
     previous = request.headers.get("last-event-id", request.query_params.get("cursor"))
     try:

@@ -92,5 +92,9 @@ out.cardPresentAfterWait = Boolean($(".start"));
     assert page1["stepsCount"] == 0
     assert page1["cardPresentAfterWait"] is False
 
-    page2 = drive(hub_stub, tmp_path, 'out.start = $(".start");')
+    page2 = drive(hub_stub, tmp_path, r"""
+await until(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/api/start")), "the card's read");
+await until(() => !$(".start--loading"), "the loading placeholder to go");
+out.start = $(".start");
+""")
     assert page2["start"] is None

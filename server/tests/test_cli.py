@@ -405,7 +405,7 @@ def test_pair_prints_grouped_certificate_fingerprint(capsys):
     assert cli.main(["pair", "--no-wait"]) == 0
     out = capsys.readouterr().out
     groups = [fp[i:i + 4] for i in range(0, len(fp), 4)]
-    assert "Certificate fingerprint (the phone asks for two groups of it):" in out
+    assert 'Certificate fingerprint, all on the phone ("It matches" / "It does not match"):' in out
     assert "  " + " ".join(groups[:8]) in out.splitlines() and "  " + " ".join(groups[8:]) in out.splitlines()
     assert len(groups) == 16
 
@@ -573,8 +573,10 @@ def test_status_failed_build_and_library_update_warning(capsys, monkeypatch, spo
     _fake_library(monkeypatch, last_check={"at": 1.0, "ok": False, "error": "HTTP 404: using bundled version 7"})
     assert cli.main(["status"], client_factory=_ok_client) == 1
     out = _status_lines(capsys)
-    assert "--   Filament Catalog update: HTTP 404: using bundled version 7" in out
-    i = out.index("FAIL Slicer presets: last build failed: ValueError: boom; using build 20261101-070000")
+    assert any(line.startswith("--   Filament Catalog update: HTTP 404: using bundled version 7. Failed ")
+               for line in out)
+    i = next(i for i, line in enumerate(out) if line.startswith(
+        "FAIL Slicer presets: last build failed: ValueError: boom; using build 20261101-070000. Failed "))
     assert out[i + 1] == "     fix: sudo journalctl -u filament-kit-build -n 50"
     assert "--   Slicer Sync: last upload never, no build installed yet" in out
 
@@ -791,3 +793,17 @@ def test_pair_text_goes_with_either_kind(capsys, flags):
     _cert()
     assert cli.main(["pair", *flags, "--no-wait"]) == 0
     assert not capsys.readouterr().err
+
+
+def test_restore_help_does_not_say_a_zip_only():
+    import contextlib
+
+    from spoolwarden.cli import help_text
+
+    for argv in (["restore", "--help"], ["enterprise", "db", "restore", "--help"]):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
+            cli.main(argv)
+        said = " ".join(out.getvalue().split())
+        assert "backup file" in said and "backup zip" not in said, argv
+    assert not any("Hub backup zip" in row[1] for row in help_text._COMMAND_TABLE)

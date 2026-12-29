@@ -1,5 +1,7 @@
 """v0.3.0 installer fixes: pairing on a station, `modules enable web` asking for its address, the passphrase line of
 `web status`, quiet probes during an apply, and `spoolwarden uninstall`."""
+import hashlib
+import functools
 import io
 import json
 import os
@@ -11,12 +13,12 @@ from pathlib import Path
 import pytest
 
 from fakes.hub_settings import hub_modules
-from spoolwarden import apply, cli, config, modules, release, updates
+from spoolwarden import apply, cli, config, modules, output, release, updates
 from spoolwarden.cli import cmd_core
 from spoolwarden.apply import Action
 from spoolwarden.apply import systemd_units as apply_systemd_units
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]    # the repository, holding install.sh and server/
 
 
 @pytest.fixture(autouse=True)
@@ -194,9 +196,18 @@ def fake_release(monkeypatch, tmp_path):
     monkeypatch.setattr(updates, "current_version", lambda: "1.2.0")
 
 
-def test_uninstall_runs_the_kept_releases_uninstall_sh(tmp_path, fake_release):
-    _kept(tmp_path, "1.2.0")
+def _beside(version: str, *, script: str | None = None, sums: str | None = None) -> None:
+    """The removal script install.sh keeps beside the program, with the line that names its release and hash."""
+    opt = updates.store().parent
+    opt.mkdir(parents=True, exist_ok=True)
+    text = f"# {version}\n" if script is None else script
+    (opt / "uninstall.sh").write_bytes(text.encode())
+    (opt / "uninstall.sh.sha256").write_text(f"{version} {sums or hashlib.sha256(text.encode()).hexdigest()}\n")
+
+
+def test_uninstall_runs_the_installed_release_s_own_uninstall_sh(tmp_path, fake_release):
     _kept(tmp_path, "1.1.0")
+    _beside("1.2.0")
     ran = []
     assert cmd_core.cmd_uninstall(purge=True, yes=True, run=lambda cmd: ran.append(
         (cmd, Path(cmd[1]).read_text())) or 0) == 0
@@ -204,7 +215,26 @@ def test_uninstall_runs_the_kept_releases_uninstall_sh(tmp_path, fake_release):
     assert cmd[0] == "bash" and Path(cmd[1]).name == "uninstall.sh" and cmd[2:] == ["--purge"]
     assert text == "# 1.2.0\n"                       # the running version's copy
     assert not Path(cmd[1]).exists()                 # its temporary folder is gone again
+    assert (updates.store().parent / "uninstall.sh").is_file()
     assert str(updates.store()) not in cmd[1]        # run from outside /opt, which it removes
+
+
+def test_uninstall_passes_a_purges_proof_on_with_the_paths_made_whole(tmp_path, fake_release, monkeypatch, capsys):
+    _beside("1.2.0")
+    monkeypatch.chdir(tmp_path)
+    ran = []
+    monkeypatch.setattr(cmd_core, "cmd_uninstall", functools.partial(cmd_core.cmd_uninstall,
+                                                                     run=lambda cmd: ran.append(cmd) or 0))
+    assert cli.main(["uninstall", "--purge", "--yes", "--backup", "hub.zip.enc", "--backup-password-file", "word",
+                     "--accept-older", "2026-01-02T03:04:05Z", "--discard-database", "16/spoolwarden"]) == 0
+    assert ran[0][2:] == ["--purge", "--backup", str(tmp_path / "hub.zip.enc"), "--backup-password-file",
+                          str(tmp_path / "word"), "--accept-older", "2026-01-02T03:04:05Z",
+                          "--discard-database", "16/spoolwarden"]
+    capsys.readouterr()
+    for name in ("--backup", "--backup-password-file", "--accept-older", "--discard-database"):
+        assert cli.main(["uninstall", "--yes", name, "x"]) == output.USAGE
+        assert "belong to --purge" in capsys.readouterr().err
+    assert len(ran) == 1
 
 
 def test_uninstall_falls_back_to_the_newest_kept_release_and_says_so(tmp_path, fake_release, capsys):
@@ -257,8 +287,33 @@ def test_uninstall_runs_nothing_when_no_kept_copy_verifies(tmp_path, fake_releas
     _kept(tmp_path, "1.2.0")
     _kept(tmp_path, "1.1.0")
     _verify_fails_for(monkeypatch, "1.2.0", "1.1.0")
-    assert cmd_core.cmd_uninstall(purge=True, yes=True, run=lambda cmd: pytest.fail("ran an unverified uninstall.sh")) == 1
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: pytest.fail("ran an unverified uninstall.sh")) == 1
     assert "no copy of a release is kept" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("left", ["nothing", "an older one", "a damaged one", "a line that names nothing"])
+def test_a_purge_runs_only_the_installed_release_s_own_script(tmp_path, fake_release, capsys, left):
+    _kept(tmp_path, "1.2.0")                                 # a good kept release is not what a purge runs
+    _kept(tmp_path, "1.1.0")
+    if left == "an older one":
+        _beside("1.1.0")
+    elif left == "a damaged one":
+        _beside("1.2.0", sums=hashlib.sha256(b"what was installed").hexdigest())
+    elif left == "a line that names nothing":
+        _beside("1.2.0")
+        (updates.store().parent / "uninstall.sh.sha256").write_text("")
+    assert cmd_core.cmd_uninstall(purge=True, yes=True, run=lambda cmd: pytest.fail("ran a script")) == 1
+    err = " ".join(capsys.readouterr().err.split())
+    assert "missing or damaged beside the program, so nothing was removed" in err
+    assert "spoolwarden-1.2.0.tar.gz" in err and "sudo ./uninstall.sh --purge" in err
+
+
+def test_a_plain_uninstall_prefers_the_installed_script_too(tmp_path, fake_release, capsys):
+    _kept(tmp_path, "1.1.0")
+    _beside("1.2.0")
+    ran = []
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: ran.append(Path(cmd[1]).read_text()) or 0) == 0
+    assert ran == ["# 1.2.0\n"] and "removal script of" not in capsys.readouterr().err
 
 
 def test_uninstall_refuses_when_not_root(tmp_path, fake_release, monkeypatch, capsys):

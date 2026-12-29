@@ -290,6 +290,79 @@ def test_new_sync_pc_keeps_the_owners_orca_edits(orca_cfg):
     assert builds.manifest(r["stamp"])["orca_inapp"] == {TGO.sv08("0.4"): {"nozzle_temperature": ["233"]}}
 
 
+def _old_pc_with_an_orca_edit(cfg) -> tuple[str, dict]:
+    """PC "a" installed both trees of a build that carries an Orca in-app edit, then PC "b" is paired in its place:
+    (that build's stamp, the edit)."""
+    TB.synced(cfg)
+    orca_synced()
+    b1 = builds.run_build(cfg, now=TG.NOW)["stamp"]
+    builds.record_installed(b1, "a", ["base", "orca"])
+    TB.tick()
+    builds.store_upload("live", io.BytesIO(TB._live_zip_of(b1)), device_id="a", user_id="1")
+    edit = {TGO.sv08("0.4"): {"nozzle_temperature": ["233"]}}
+    builds.store_upload("orca_live", io.BytesIO(_orca_live_zip_of(b1, edit=edit)), device_id="a", user_id=OUSER)
+    b2 = builds.run_build(cfg, now=TG.NOW + 1)["stamp"]
+    builds.record_installed(b2, "a", ["base", "orca"])
+    TB.tick()
+    TB.pair("b")
+    return b2, edit
+
+
+def test_new_pc_reporting_bambu_alone_before_its_upload_keeps_the_owners_orca_edits(orca_cfg):
+    b2, edit = _old_pc_with_an_orca_edit(orca_cfg)
+    builds.record_installed(b2, "b", ["base"])
+    builds.store_upload("live", io.BytesIO(TB._live_zip_of(b2)), device_id="b", user_id="1")
+    builds.store_upload("orca_live", io.BytesIO(_orca_live_zip_of(b2)), device_id="b", user_id=OUSER)
+    r = builds.run_build(orca_cfg, now=TG.NOW + 2)
+    assert r["ok"] is True, r
+    assert builds.manifest(r["stamp"])["orca_inapp"] == edit
+
+
+def test_new_pc_reporting_each_slicer_by_itself_before_its_upload_keeps_both(orca_cfg):
+    b2, _edit = _old_pc_with_an_orca_edit(orca_cfg)
+    builds.record_installed(b2, "b", ["base"])
+    builds.record_installed(b2, "b", ["orca"])
+    builds.store_upload("live", io.BytesIO(TB._live_zip_of(b2)), device_id="b", user_id="1")
+    trees = builds.state_view("b")["installed_trees"]
+    assert {t: (row or {}).get("stamp") for t, row in trees.items()} == {"base": b2, "orca": b2}
+
+
+def test_status_keeps_the_no_bambu_presets_line_among_the_problems_it_shows(orca_cfg, monkeypatch):
+    """The Hub page looks for that line among the problems status() gives, which are the first 20."""
+    from spoolwarden.profiles import generate
+    TB.synced(orca_cfg)
+    builds.run_build(orca_cfg, now=TG.NOW)
+    real = builds.manifest
+    many = [f"problem {i}" for i in range(25)] + [generate.ORCA_NO_BAMBU]
+    monkeypatch.setattr(builds, "manifest", lambda stamp: {**real(stamp), "problems": many})
+    shown = builds.status()["problems"]
+    assert shown == [generate.ORCA_NO_BAMBU, *many[:19]]
+
+
+def test_state_says_orca_presets_are_stored_while_there_is_no_sync_pc(orca_cfg):
+    """The hashes read as missing then; PC Sync must still know not to replace the stored presets by less."""
+    orca_synced()
+    assert "orca_system_stored" not in builds.state_view("a")     # the hash itself says it
+    TB.pair("b")
+    view = builds.state_view("b")
+    assert view["orca_system_hash"] is None and view["orca_system_stored"] is True
+
+
+def test_the_library_list_alone_keeps_the_stored_bambu_presets(orca_cfg):
+    """PC Sync 0.8.2 on a PC paired again that has only BBL.opc: the Bambu presets stay, the list is taken."""
+    orca_synced()
+    before = set(builds.orca_store().bbl.names())
+    TB.pair("b")
+    builds.store_upload("orca_live", io.BytesIO(TB.zip_of({"keep.json": "{}"})), device_id="b", user_id=OUSER)
+    index = json.loads(TGO.ORCA_INDEX.read_bytes())
+    data = TB.zip_of({"OrcaFilamentLibrary/index.json": json.dumps(index, indent=1)})
+    h = builds.store_upload("orca_system", io.BytesIO(data), device_id="b")
+    assert before and builds.orca_store().bbl.names() == before
+    assert builds.state_view("b")["orca_system_hash"] == h
+    kept = TB.profiles_dir() / "live" / "orca" / "system" / "OrcaFilamentLibrary" / "index.json"
+    assert kept.read_bytes() == json.dumps(index, indent=1).encode()
+
+
 # ---------- fix round 1 ----------
 
 def test_new_sync_pc_without_orca_is_never_waited_for(orca_cfg):

@@ -64,10 +64,10 @@ Optional afterwards: Slicer Sync for Slicer presets in Bambu Studio ([Pair your 
 a scale and a tag reader ([Weigh Station](docs/user-guide.md#intake-station)), and a
 [Tag Reader](#tag-reader).
 
-Your spools are managed in the app, the web app and the Hub page. Port 7912 is not a web page: it is the
+Your spools are managed in the app, the web app and the Hub page. Port 7912 is the
 Klipper and Spoolman-compatible API port, which has no sign-in and answers only the Klipper printers you register and the
-clients you list, never the rest of the network. If something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says
-what to do about a failing line.
+clients you list, never the rest of the network; a browser that opens it gets one short page with the way to the Hub. If
+something doesn't work, `sudo spoolwarden status` on the Hub checks everything and says what to do about a failing line.
 
 A Hub that still runs Spoolman is moved to the built-in inventory by an update you start yourself; turn its automatic
 updates off first (`sudo spoolwarden features off updates`):
@@ -120,7 +120,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 
 On Android, install `spoolwarden.apk` from the Releases page (Android 10 or newer), run `sudo spoolwarden pair`
 on the Hub and scan the QR code it prints: [Install the app](docs/install-android-app.md), then [Using the app](docs/android-app.md) for printers and spools. On an iPhone
-or in any phone browser, the `web` Feature (Web access) gives the same tasks as a web app you can put on the home screen:
+or in any phone browser, the Hub serves the same tasks as a web app you can put on the home screen (on your home network):
 [Use the web app on an iPhone](docs/install-iphone-web-app.md). `sudo spoolwarden devices` lists paired phones, and `sudo spoolwarden devices forget <device>` removes one.
 Both apps and the Hub page show **alerts** (filament ran out, print paused, failed or finished, printer error, storage almost full, spool running low, device
 stopped answering), and the app (Android) can notify you with the app closed: [Alerts](docs/user-guide.md#alerts).
@@ -196,7 +196,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 ## Uninstall
 
 `sudo spoolwarden uninstall` removes the programs and keeps your spools, settings and backups;
-`--purge` deletes those too (it asks you to type `purge`). What stays behind, and what to do if there is no kept copy of the release: [Install the Hub, Uninstall](docs/install-server.md#uninstall).
+`--purge` deletes those too (it asks you to type `purge`). A Hub on PostgreSQL is purged only when shown a [proven backup or export](docs/enterprise.md#proof-before-a-purge). What stays behind, and what to do if there is no kept copy of the release: [Install the Hub, Uninstall](docs/install-server.md#uninstall).
 
 <a id="more"></a>
 ## Documentation
@@ -210,6 +210,7 @@ with `sudo spoolwarden catalog update`, or turn on the `library` Feature to also
 - [Hub manual](docs/hub-manual.md): browser-based Hub operation and administration.
 - [Workshop operations guide](docs/workshop-operations.md) covers spool history, stock planning, reports, maintenance, storage monitoring, alert delivery, backups and update checks.
 - [Security settings](docs/security-settings.md) and [Enterprise administration](docs/enterprise.md): access, security and recovery.
+- [Datastore modes and storage contracts](docs/architecture/datastore-mode.md): database mode selection, recovery commands and boundaries.
 - [Print Management configuration and safe shutdown](docs/print-management-release-runbook.md).
 - [Known limitations](docs/known-gaps.md): current restrictions and hardware validation.
 

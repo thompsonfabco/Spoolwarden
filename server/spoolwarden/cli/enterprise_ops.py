@@ -4,13 +4,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shlex
 from pathlib import Path
 
-from .. import apply, config, event_sink, modules, output, secret_input
+from .. import apply, config, datastore_mode, event_sink, modules, output, secret_input
 from . import context
 from .common import _ask_new_password, _err_line, _input_ended
 
-_BREAK_GLASS_CLEAR_HINT = "Login comes back as the saved policy has it with: sudo spoolwarden enterprise break-glass clear"
 _DEVICE_ROLE_KINDS = (
     ("legacy", "legacy_role"),
     ("web", "web_role"),
@@ -64,8 +64,9 @@ def _enterprise_db_unavailable(exc: Exception) -> int:
         output.emit({"ok": False, "error": "restore_incomplete", "message": db_cli.RESTORE_INCOMPLETE_MSG})
         _err_line(db_cli.RESTORE_INCOMPLETE_MSG)
         return 1
-    output.emit({"ok": False, "error": "ent_db_unavailable", "message": db_cli.DB_UNAVAILABLE_MSG})
-    _err_line(db_cli.DB_UNAVAILABLE_MSG)
+    message = db_cli.unavailable_message(exc)
+    output.emit({"ok": False, "error": "ent_db_unavailable", "message": message})
+    _err_line(message)
     return 1
 
 
@@ -81,17 +82,6 @@ def _enterprise_off_refusal(what: str) -> int:
 def _enterprise_module_off_refusal() -> int:
     _err_line("Enterprise is off on this Hub; nothing was changed")
     return 1
-
-
-def _enterprise_db_reachable() -> bool:
-    from ..enterprise import policy
-    from ..enterprise.store.errors import StoreUnavailable
-
-    try:
-        policy.load_policy(apply_break_glass=False)
-    except StoreUnavailable:
-        return False
-    return True
 
 
 def _enterprise_devices(args) -> int:
@@ -146,10 +136,15 @@ def _enterprise_devices(args) -> int:
 
 
 def _enterprise_key_mode(args, secrets_store) -> int:
+    if getattr(args, "status_word", False):     # for the command wrapper's `status`: nothing is changed or audited
+        from ..enterprise import key_anew
+        print(key_anew.status_word())
+        return 0
     mode = getattr(args, "mode", None)
     if mode is not None:
         failed = ""
         try:
+            secrets_store.check_may_make_key()      # before the switch is written
             secrets_store.set_key_mode_setting(mode)
             apply.refresh_enterprise_key_mode()
         except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
@@ -162,7 +157,16 @@ def _enterprise_key_mode(args, secrets_store) -> int:
     held = "credential" if secrets_store.credential_configured() else "file"
     output.emit({"key_mode": setting, "key_held_in": held})
     output.out(f"Key mode: {setting}")
-    output.result("The enterprise master key is " + ("an encrypted systemd credential." if held == "credential" else f"the key file {secrets_store._master_key_path()}."))
+    state = secrets_store.key_state()
+    if state:
+        output.result("The enterprise master key is missing or cannot be used"
+                      + (", and the Hub will not start again without it" if state == "stops" else "")
+                      + ". Put it back: sudo spoolwarden enterprise key-import FILE. If it is lost for good: "
+                        "sudo spoolwarden enterprise key-start-anew")
+    elif not secrets_store.key_here() and held == "file":
+        output.result("There is no enterprise master key yet.")
+    else:
+        output.result("The enterprise master key is " + ("an encrypted systemd credential." if held == "credential" else f"the key file {secrets_store._master_key_path()}."))
     return 0
 
 
@@ -222,9 +226,13 @@ def _enterprise_key_import(args, secrets_store) -> int:
             why = str(e)
             _err_line(why)
             return 1
-        stop = context._confirm("Replace this Hub's enterprise master key with the one in the file? Secrets encrypted with the current key cannot be read afterwards.", "replacing the master key", yes=getattr(args, "yes", False))
+        stop = context._confirm("Replace this Hub's enterprise master key with the one in the file? What either key opens stays readable.", "replacing the master key", yes=getattr(args, "yes", False))
         if stop is not None:
             state = "import_cancelled"
+            if stop == output.CANCELLED:        # the safe answer: say how to go on, above all inside install.sh
+                output.result(f"No key was imported. To import it, run `sudo spoolwarden enterprise key-import "
+                              f"{shlex.quote(str(args.file))}` and answer y. If you are restoring a backup, then run "
+                              "`sudo spoolwarden restore BACKUP` with your backup file.")
             return stop
         try:
             state = "import_failed"
@@ -249,12 +257,15 @@ def _enterprise_key(args, sub: str) -> int:
         return _enterprise_key_mode(args, secrets_store)
     if sub == "key-export":
         return _enterprise_key_export(args, secrets_store)
+    if sub == "key-start-anew":
+        from .enterprise_key_anew import start_anew
+        return start_anew(args)
     return _enterprise_key_import(args, secrets_store)
 
 
 def _enterprise_egress(args, policy) -> int:
     if getattr(args, "scheduled", False):
-        if "enterprise" not in modules.enabled(config.load()):
+        if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
             return 0
         try:
             changed = apply.refresh_enterprise_egress()

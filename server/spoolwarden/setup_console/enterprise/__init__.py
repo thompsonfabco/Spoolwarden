@@ -61,7 +61,9 @@ AUTH_ROUTE_SPECS = (
 
 
 def _enterprise_on() -> bool:
-    return "enterprise" in modules.enabled(config.load())
+    from ... import datastore_mode      # a converted Hub keeps its account and sign-in pages
+
+    return datastore_mode.enterprise_auth_forced() or "enterprise" in modules.enabled(config.load())
 
 
 def _bind_console(ctx: EnterpriseRouteCtx, fn):

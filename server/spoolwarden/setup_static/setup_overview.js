@@ -12,6 +12,7 @@ import { hubHasHistory, hubFilamentLine } from "./setup_history.js";
 import { ovLowCard, ovStorageFix, AX_PLACES, axDialog, openPlace } from "./setup_overview_alerts.js";
 import { corrSaved, corrCount } from "./setup_corrections.js";
 import { gettingStartedCard } from "./setup_start.js";
+import { databaseStatus } from "./shared/datastore-status.js";
 
 const SW = globalThis.SW;
 let pageHeadHook = () => {};
@@ -106,7 +107,7 @@ function overviewStart() {
 }
 function printersTile() {
   const P = S.printers.on ? S.printers.list.filter((p) => p.configured) : [];
-  const up = P.filter((p) => p.state === "connected").length, down = P.length - up;
+  const up = P.filter((p) => ["connected", "unknown_model"].includes(p.state)).length, down = P.length - up;
   const missing = S.printers.list.length - P.length;
   const word = up ? "connected" : down ? "offline" : "not_configured";
   const line = down ? SW.t("overview_tile_printers_offline", { count: down })
@@ -141,6 +142,8 @@ function readerTile() {
   const cloud = S.cloud_reads;
   const t = S.reader_install_pending
     ? tile(SW.t("common_label_reader"), "#settings/label-reader", SW.t("features_reader_not_installed"), SW.t("features_reader_finish"), false)
+    : cloud.available === false
+    ? tile(SW.t("common_label_reader"), "#settings/label-reader", cloud.message, cloud.action, !S.anthropic.ai_intake)
     : tile(SW.t("common_label_reader"), "#settings/label-reader", SW.t("overview_tile_reader_value", { used: cloud.used, limit: cloud.limit }),
       SW.t("overview_tile_reader_line"), !S.anthropic.ai_intake);
   later(corrSaved().then(async (on) => {
@@ -176,7 +179,7 @@ function metaLine(r, checkedAt) {
 function halfBanner(r) {
   const u = r.update;
   if (!(u.half_install && !r.job.running)) return null;
-  const b = SW.banner({ kind: "warn", title: SW.t("overview_half_title"), text: SW.t("overview_half_body"), inline: true });
+  const b = SW.banner({ kind: "warn", title: SW.t("overview_half_title"), text: SW.t(u.half_install_from_folder ? "overview_half_folder" : "overview_half_body"), inline: true });
   b.classList.add("overview__half");
   b.append(ovCode(u.half_install));
   return b;
@@ -290,11 +293,19 @@ async function ovHistoryBody(region) {
 AX_PLACES.history = (opener) => axDialog("history", SW.t("overview_history_title"), ovHistoryBody, opener, SW.phone());
 
 // ----- the checks: the Hub's rows in groups, a detail row under the row before it -----
+function deviceWarning(row) {
+  const count = row.device_count, names = row.device_names;
+  if (row.key !== "devices.out-of-date" || !Number.isSafeInteger(count) || count < 1) return row;
+  const text = Array.isArray(names) && names.length
+    ? SW.t("check_devices_out_of_date_named", { count, names: names.join(", ") })
+    : SW.t("check_devices_out_of_date", { count });
+  return { ...row, text, fix: SW.t("check_devices_out_of_date_fix") };
+}
 function checkItems(rows) {
   const out = [];
   for (const r of rows) {
     if (r.state === "detail" && out.length) out[out.length - 1].details.push(r.text);
-    else out.push({ ...r, state: r.state === "detail" ? "info" : r.state, details: [], group: r.group || "" });
+    else out.push({ ...deviceWarning(r), state: r.state === "detail" ? "info" : r.state, details: [], group: r.group || "" });
   }
   return out;
 }
@@ -306,6 +317,36 @@ function fixCell(r) {
     const box = boxFor("check:" + r.action), m = FIX_COMMAND.exec(r.fix || "");
     return h("div", {}, m ? ovCode(m[1]) : null, h("div", { class: "actions" }, SW.btn(textOr("overview_finish_update", "Finish the update"),
       { cls: "btn--primary", action: "finish-update", run: () => change(box, "apply", {}, () => say(box, textOr("features_applying_again", "Applying again"), "info")) })));
+  }
+  if ((r.action || "").startsWith("save_give_up:")) {      // an unfinished save of new spools
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_saves_give_up"),
+      { action: "give-up-save", run: () => change(box, `saves/${r.action.split(":")[1]}/give-up`, {}, () => say(box, SW.t("check_saves_given_up"), true)) })));
+  }
+  if ((r.action || "").startsWith("rename_discard:")) {      // a location or printer rename that stopped half-way
+    const box = boxFor("check:" + r.action), [, kind, token] = r.action.split(":");
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_rename_discard"),
+      { action: "discard-rename", run: async (e) => {
+        if (!(await SW.ask({ kind: "destructive", opener: e.currentTarget, title: SW.t("check_rename_discard"),
+          text: SW.t("check_rename_discard_ask"), confirm: SW.t("check_rename_discard") }))) return;
+        change(box, `renames/${kind}/discard`, { token },
+          (done) => say(box, [SW.t("check_rename_discarded"), ...((done && done.left) || []), (done && done.copy) || ""].join(" "), true));
+      } })));
+  }
+  if (r.action === "inventory_not_sent_seen") {      // D457: changes kept before a restore, never sent; they stay as a record
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_not_sent_seen"),
+      { action: "mark-not-sent-seen", run: () => change(box, "inventory/not-sent/seen", {}, () => say(box, SW.t("check_not_sent_marked"), true)) })));
+  }
+  if (r.action === "klipper_jobs_go_on") {      // Klipper jobs wait; Moonraker may no longer hold the last recorded one
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_klipper_go_on"),
+      { action: "klipper-jobs-go-on", run: () => change(box, "inventory/klipper-jobs/go-on", {}, () => say(box, SW.t("check_klipper_going_on"), true)) })));
+  }
+  if (r.action === "klipper_jobs_seen") {      // Klipper jobs that are not in the usage history, counted until seen
+    const box = boxFor("check:" + r.action);
+    return h("div", {}, h("p", { textContent: hubText(r.fix) }), h("div", { class: "actions" }, SW.btn(SW.t("check_not_sent_seen"),
+      { action: "klipper-jobs-seen", run: () => change(box, "inventory/klipper-jobs/seen", {}, () => say(box, SW.t("check_klipper_seen_done"), true)) })));
   }
   if (r.action === "storage_use") return ovStorageFix();      // the Storage row's panel, whatever its state (setup_overview_alerts.js)
   if (r.state === "ok") return null;
@@ -370,12 +411,16 @@ function checksView(rows) {
     shown.length ? checksTable(grouped(shown), label) : null, fold] };
 }
 
+let databasePanel = null;      // kept while the Overview is on screen: a redraw of the section reads nothing again
+
 export function overviewTab() {
   const banner = h("div"), body = h("div"), badges = h("span", { class: "overview__badges" });
   const note = h("div", { role: "status" });     // the hidden-values note
   const histNote = h("div", { class: "overview__history", role: "status" });      // "Could not read the history", with Try again
   Object.assign(ovHist, { days: 7, data: null, state: "loading", token: ovHist.token + 1 });
   let checkedAt = Date.now();
+  if (!databasePanel?.isConnected) databasePanel = databaseStatus({ load: () => api("datastore-status"), heading: "card__title" });
+  const database = databasePanel;
   const show = (r) => {
     checkedAt = Date.now();
     const view = checksView(r.rows);
@@ -409,6 +454,7 @@ export function overviewTab() {
   let open = SW.lock.state !== "locked";
   const again = SW.btn(SW.t("overview_run_checks"), { cls: "btn--ghost", icon: "refresh", run: async () => {
     SW.busy(again, SW.t("common_checking"));
+    database.refresh();
     try { await read(open); } finally { SW.idle(again); }
   } });
   // the strips come from `health`; a refusal leaves them out and the table stays
@@ -450,5 +496,5 @@ export function overviewTab() {
     environment: S.modules?.some(m => m.name === "environment_monitoring" && m.on)
       ? environmentCard() : null,
   });
-  return [banner, reader, workbenchSearch(), widgets, note, layout];
+  return [database, banner, reader, workbenchSearch(), widgets, note, layout];
 }

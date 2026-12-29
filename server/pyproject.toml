@@ -40,11 +40,12 @@ include = ["spoolwarden*"]
 namespaces = false  # library_data/ is package data, not a namespace package
 
 [tool.setuptools.package-data]
-spoolwarden = ["web/static/*", "setup_static/*", "shared_static/*", "station/static/*", "_vendor/*.txt", "enterprise-requirements.txt", "enterprise/store/manifest.xml", "enterprise/store/schema.xml", "enterprise/store/bootstrap.sql", "enterprise/store/migrations/*.sql", "_vendor/segno-LICENSE", "_vendor/segno/py.typed", "_vendor/segno/*.pyi", "library_data/*.json", "library_data/schema/*.json", "bridge/*.xml", "bridge/klipper/*.xml", "demo/*.xml"]
+spoolwarden = ["web/static/*", "setup_static/*", "shared_static/*", "station/static/*", "_vendor/*.txt", "security_table.xml", "enterprise-requirements.txt", "enterprise/store/manifest.xml", "enterprise/store/schema.xml", "enterprise/store/bootstrap.sql", "enterprise/store/migrations/*.sql", "_vendor/segno-LICENSE", "_vendor/segno/py.typed", "_vendor/segno/*.pyi", "library_data/*.json", "library_data/schema/*.json", "bridge/*.xml", "bridge/klipper/*.xml", "demo/*.xml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Dump every thread's stack when one test runs over 5 minutes, so a hang names its test and line (the test keeps running).
-faulthandler_timeout = 300
+# No faulthandler_timeout: its dump can crash the process. tests/late_report.py names a test that runs over 5 minutes.
 markers = ["real_system_paths(reason): a root-only test that works on real system paths on purpose; the system_writes guard leaves it alone",
+           "datastore_record: a test that manages datastore_mode.record_path() itself; the conftest's temporary HOME record is not installed",
+           "datastore_legacy_split: a test of a file in tests/datastore_harness/legacy_split_files.txt (Enterprise/PostgreSQL); the conftest installs a temporary LEGACY_SPLIT record instead of HOME",
            "browser_audit: starts a headless Chrome through Node (the AUT-5 page audits); tools/testenv runs these as their own group, on SPOOLWARDEN_TESTENV_AUDIT_WORKERS workers (default 2 in testenv.sh, 8 in testenv.ps1)"]

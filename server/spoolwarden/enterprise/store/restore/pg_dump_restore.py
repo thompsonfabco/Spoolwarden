@@ -1,20 +1,25 @@
 """Manifest-driven pg_dump, TOC verification, and safe COPY-stream restore loading."""
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
-from .... import config, safe_fs
-from .. import migrate, render
+from .... import __version__, backup_io, config, datastore_mode, safe_fs
+from .. import datastore_epoch, migrate, render
+from ..datastore_identity import verify_target
 from ..errors import StoreError
 from ..types import BackupSpec, ChainHeadRecord, DumpManifest
 from .models import (
+    DATASTORE_SINGLETON,
     _MONTH_PART_RE,
     _SCRIPT_COPY_RE,
     _SCRIPT_GUARD_RE,
@@ -22,7 +27,6 @@ from .models import (
     _SCRIPT_SET_RE,
     _SCRIPT_SETTINGS,
     _SEEDED_TABLES,
-    _SUBPROCESS_TIMEOUT_S,
     _TOC_ENTRY_RE,
     _atomic_write_bytes,
     _build_conninfo_for_role,
@@ -36,13 +40,49 @@ from .models import (
     _sha256_file,
     _to_bytes,
     _unlink_path,
+    client_too_old,
     find_pg_binary,
     manifest_sidecar_path,
     read_dump_manifest,
     write_dump_manifest,
 )
+from . import stall
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)  # this module's logger
+_DUMP_LOCK_WAIT_MS = 10000  # longest pg_dump waits for a table lock in ENTERPRISE_PG (sw_backup has no lock_timeout)
+_DIGEST_SETTINGS = (  # the session settings that decide a value's text, fixed so every cluster writes the same
+    "SET LOCAL search_path = pg_catalog",
+    "SET LOCAL datestyle = 'ISO, YMD'",
+    "SET LOCAL intervalstyle = 'postgres'",
+    "SET LOCAL timezone = 'UTC'",
+    "SET LOCAL extra_float_digits = 1",
+    "SET LOCAL bytea_output = 'hex'",
+    "SET LOCAL lc_monetary = 'C'",
+)
+
+
+def _dump_lock_wait_args() -> list[str]:
+    """pg_dump's lock wait limit, in ENTERPRISE_PG only; a LEGACY_SPLIT dump waits as long as it takes."""
+    if datastore_mode.read_mode().mode != datastore_mode.ENTERPRISE_PG:
+        return []
+    return [f"--lock-wait-timeout={_DUMP_LOCK_WAIT_MS}"]
+
+
+def _dump_compression(pg_dump_bin: Path) -> str:
+    """The dump's compression option: zstd level 1, or level 6 gzip where this pg_dump was built without zstd. Asked
+    of the client with a connection that cannot be made, so no dump is started to find out."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    env.update(LC_ALL="C", PGCONNECT_TIMEOUT="2")
+    try:
+        res = subprocess.run(
+            [str(pg_dump_bin), "--format=custom", "--compress=zstd:1", "--host=127.0.0.1", "--port=1",
+             "--dbname=postgres", "--file", os.devnull],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "--compress=6"
+    said = res.stderr.lower()
+    return "--compress=6" if b"zstd" in said or b"compress" in said else "--compress=zstd:1"
 
 
 def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
@@ -57,6 +97,51 @@ def _secret_table_cols(cur: Any, sch: str, tbl: str) -> list[str]:
         (sch, tbl),
     )
     return [str(r[0]) for r in cur.fetchall()]
+
+
+def table_digest(cur: Any, schema: str, table: str) -> str:
+    """The canonical SHA-256 (hex) of one table's rows, equal for equal rows on any cluster.
+
+    Hashes the column names in name order, then each row's hash (the row as text, in that column order) in hash
+    order; generated columns are left out, as the dump leaves them out. ``cur`` must be inside a transaction: the
+    ``SET LOCAL`` settings above last to its end. The role must see every row."""
+    _psycopg_mod, sql, TransactionStatus = _psycopg()
+    for setting in _DIGEST_SETTINGS:
+        cur.execute(setting)
+    if cur.connection.info.transaction_status == TransactionStatus.IDLE:
+        raise StoreError("a table digest needs a transaction: its session settings would not hold")
+    cols = sorted(_secret_table_cols(cur, schema, table))
+    if not cols:
+        raise StoreError(f"no columns to digest in {schema}.{table}")
+    query = sql.SQL(
+        "SELECT h FROM (SELECT encode(sha256(convert_to(ROW({cols})::text, 'UTF8')), 'hex') AS h "
+        "FROM {sch}.{tbl}) AS hashed ORDER BY h COLLATE \"C\""
+    ).format(
+        cols=sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+        sch=sql.Identifier(schema),
+        tbl=sql.Identifier(table),
+    )
+    total = hashlib.sha256("\0".join(cols).encode("utf-8") + b"\n")
+    for row in cur.stream(query):
+        total.update(row[0].encode("ascii") + b"\n")
+    return total.hexdigest()
+
+
+def _query_dump_origin(cur: Any) -> tuple[tuple[tuple[int, str, str], ...], str, str]:
+    """The applied migrations in order, the database's name and the hash of its cluster's system identifier ("" when
+    the role may not read it)."""
+    cur.execute("SELECT version, name, encode(sha256, 'hex') FROM ops.schema_migration ORDER BY version")
+    migrations = tuple((int(version), str(name), str(digest)) for version, name, digest in cur.fetchall())
+    cur.execute(
+        "SELECT pg_catalog.current_database(), pg_catalog.has_function_privilege("
+        "pg_catalog.to_regprocedure('pg_catalog.pg_control_system()'), 'EXECUTE')"
+    )
+    database, can_read_system = cur.fetchone()
+    identifier_hash = ""
+    if can_read_system:
+        cur.execute("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
+        identifier_hash = hashlib.sha256(str(cur.fetchone()[0]).encode("ascii")).hexdigest()
+    return migrations, str(database), identifier_hash
 
 
 def _take_pre_restore_dump(live_conninfo: str, out_path: Path, *, from_config: bool) -> None:
@@ -164,6 +249,54 @@ def _query_dump_metadata(
         partition_ranges[fq] = (str(lo) if lo is not None else None, str(hi) if hi is not None else None)
 
     return pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges
+
+
+def _row_security_filtered(cur: Any, schemas: Iterable[str]) -> list[str]:
+    """The tables of `schemas`, partitions too, in which row level security can hide rows from this role."""
+    cur.execute(
+        "SELECT n.nspname, c.relname "
+        "FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = ANY (%s) AND c.relkind IN ('r', 'p') AND pg_catalog.row_security_active(c.oid) "
+        "AND (NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND p.polpermissive "
+        "       AND p.polcmd IN ('r', '*') AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true' "
+        "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles))) "
+        "  OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid AND NOT p.polpermissive "
+        "       AND p.polcmd IN ('r', '*') "
+        "       AND (0::oid = ANY (p.polroles) OR current_user::regrole::oid = ANY (p.polroles)))) "
+        "ORDER BY n.nspname, c.relname",
+        (list(schemas),),
+    )
+    return [f"{sch}.{tbl}" for sch, tbl in cur.fetchall()]
+
+
+def _refuse_filtered_tables(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump that row level security would shorten: ``--enable-row-security`` leaves the hidden rows out
+    without an error. Every table whose data is dumped, and each partition, must show this role all its rows."""
+    excluded = set(spec.exclude_table_data)
+    hidden = [name for name in _row_security_filtered(cur, spec.schemas) if name not in excluded]
+    if hidden:
+        raise StoreError(f"row level security would leave rows out of the dump: {', '.join(hidden)}")
+
+
+def _refuse_active_staging(cur: Any, spec: BackupSpec) -> None:
+    """Refuse a dump of a converted Hub unless the conversion's staging is verified inactive: its rows are not
+    exported (the schema comes back from the migrations), no run is open and none is waiting."""
+    cur.execute("SELECT to_regclass('sw_meta.import_pending') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return      # a schema from before the staging table
+    if "sw_meta.import_pending" not in spec.exclude_table_data:
+        raise StoreError("the conversion's staging rows are not excluded from the dump")
+    if "sw_meta.import_pending" in _row_security_filtered(cur, ("sw_meta",)):    # the count below could read zero
+        raise StoreError("the conversion's staging is not verified inactive: row level security can hide rows of "
+                         "sw_meta.import_pending; no dump was made")
+    cur.execute(
+        "SELECT (SELECT count(*) FROM sw_meta.migration_run WHERE state IN ('running', 'stopped')), "
+        "(SELECT count(*) FROM sw_meta.import_pending)"
+    )
+    runs, rows = cur.fetchone()
+    if runs or rows:
+        raise StoreError(f"a conversion's staging is active ({runs} open runs, {rows} waiting rows); no dump was made")
 
 
 def _verify_dump_toc(pg_restore_bin: Path, dump_path: Path) -> list[str]:
@@ -318,6 +451,7 @@ def _restore_script_events(
     dump_path: Path,
     list_path: Path,
     tables: set[tuple[str, str]],
+    read: list | None = None,
 ) -> Iterator[tuple[str, Any, Any]]:
     """Walk the text pg_restore makes of the listed entries (``pg_restore -f -``; nothing reaches a server) and yield
     ``("copy", (schema, table), columns)``, ``("row", line_bytes, None)`` and ``("end", (schema, table), None)``.
@@ -339,11 +473,11 @@ def _restore_script_events(
         err_fh.close()
         raise StoreError(f"the dump's load script could not be read: {exc}") from exc
     seen: set[tuple[str, str]] = set()
+    lines = stall.watched_lines(proc, "reading the dump's load script", read)
     current: tuple[str, str] | None = None
     tabs = 0
     try:
-        assert proc.stdout is not None
-        for raw in proc.stdout:
+        for raw in lines:
             # a line ends in "\n" or "\r\n" (pg_restore on Windows writes the latter); any other carriage return is
             # inside the line, and COPY text never holds one there (it writes the two characters backslash, r)
             body = raw[:-1] if raw.endswith(b"\n") else raw
@@ -386,7 +520,7 @@ def _restore_script_events(
                 continue
             raise StoreError(f"the dump's load script holds a statement a restore never runs: {line[:200]!r}")
         try:
-            rc = proc.wait(timeout=_SUBPROCESS_TIMEOUT_S)
+            rc = proc.wait(timeout=stall.LIMIT_S)
         except subprocess.TimeoutExpired as exc:
             raise StoreError("the dump's load script did not finish") from exc
         if rc != 0:
@@ -398,6 +532,7 @@ def _restore_script_events(
         if current is not None or seen != tables:
             raise StoreError("the dump's load script does not match its table of contents")
     finally:
+        lines.close()
         if proc.poll() is None:
             proc.kill()
             try:
@@ -426,11 +561,12 @@ def _load_restore_data(
     """Step 3: stream the listed entries' data rows into the target, each under a COPY written here from the
     table's own columns in the rebuilt schema. No statement from the archive reaches the server."""
     _psycopg_mod, sql, _ts = _psycopg()
-    events_it = _restore_script_events(pg_restore_bin, dump_path, list_path, tables)
+    read = [0, False]  # the load script's lines read so far, and whether the next is awaited
+    events_it = _restore_script_events(pg_restore_bin, dump_path, list_path, tables, read)
     copy_cm: Any = None
     copy: Any = None
     try:
-        with conn.cursor() as cur:
+        with stall.watched_load(conn, lambda: read[0], "the restore's load"), conn.cursor() as cur:
             cur.execute("SET LOCAL row_security = off")
             cur.execute("SET LOCAL statement_timeout = 0")
             for kind, a, b in events_it:
@@ -463,8 +599,25 @@ def _load_restore_data(
         events_it.close()
 
 
-def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path) -> tuple[Path, set[tuple[str, str]]]:
-    """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables."""
+def refuse_bound_archive(rows: int) -> None:
+    """Refuse a dump that brings the identity row of a PostgreSQL dataset: loaded, it would bind this database to
+    another installation's record."""
+    if rows:
+        raise StoreError(
+            "the dump holds the datastore identity row of a Hub whose active database is PostgreSQL; "
+            "an ordinary restore cannot load it"
+        )
+
+
+def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path, *,
+                          bound_allowed: bool = False) -> tuple[Path, set[tuple[str, str]]]:
+    """Check the dump's table of contents and load script; return the ``--use-list`` file and its tables.
+
+    A dump whose sidecar counts a datastore identity row is refused here, before anything is changed, unless
+    `bound_allowed`: the isolated restore of a PostgreSQL dataset loads its own."""
+    sidecar = manifest_sidecar_path(dump_path)
+    if sidecar.is_file() and not bound_allowed:
+        refuse_bound_archive(read_dump_manifest(sidecar).row_counts.get(".".join(DATASTORE_SINGLETON), 0))
     toc_lines = _verify_dump_toc(pg_restore_bin, dump_path)
     list_path = work_dir / "restore.list"
     tables = _select_restore_toc(toc_lines, list_path)
@@ -472,15 +625,137 @@ def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path)
     return list_path, tables
 
 
-def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
+def inspect_dumped_blobs(dump_path: Path, expected: Iterable[tuple[str, int | None]], *,
+                         pg_major: int) -> dict[str, str]:
+    """The state of each expected ``(digest, byte_length)`` in a dump's ``production.artifact_chunk`` rows, named as
+    ``artifact_snapshot.inspect_blob_dir`` names the state of a file. Reads the dump only; no database is touched."""
+    expected = list(expected)
+    if not expected:
+        return {}
+    wanted = {digest for digest, _length in expected if re.fullmatch(r"[0-9a-f]{64}", digest)}
+    damaged: set[str] = set()     # blobs with a chunk that does not match its own digest
+    results: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(dir=Path(dump_path).parent) as work:
+        script = Path(work) / "chunks.sql"
+        code, said = stall.run_watched(
+            [str(find_pg_binary("pg_restore", preferred_major=pg_major)), "--data-only", "--schema=production",
+             "--table=artifact_chunk", "--file", str(script), str(dump_path)],
+            marks=lambda: stall.file_size(script), what="reading the dump's artifacts",
+        )
+        if code != 0:
+            raise StoreError(f"pg_restore could not read the dump's artifacts: {said}")
+        columns: list[str] = []
+        with script.open("r", encoding="utf-8") as rows:
+            for line in rows:
+                if not columns:
+                    head = re.match(r"COPY production\.artifact_chunk \((.*)\) FROM stdin;", line)
+                    columns = [name.strip() for name in head.group(1).split(",")] if head else []
+                    continue
+                if line == "\\.\n":
+                    break
+                row = dict(zip(columns, line.rstrip("\n").split("\t")))
+                if row["digest"] not in wanted:
+                    continue
+                data = bytes.fromhex(row["data"].removeprefix(r"\\x"))     # COPY text of a bytea
+                if hashlib.sha256(data).hexdigest() != row["chunk_sha256"]:
+                    damaged.add(row["digest"])
+                (Path(work) / f"{row['digest']}.{int(row['seq'])}").write_bytes(data)
+        for digest, byte_length in expected:
+            if digest not in wanted:
+                status = "unreadable_blob"
+            elif digest in damaged:
+                status = "digest_mismatch"
+            else:
+                hasher, length, seq = hashlib.sha256(), 0, 0      # rows are in no set order: join them by seq
+                while (chunk := Path(work) / f"{digest}.{seq}").is_file():
+                    data = chunk.read_bytes()
+                    hasher.update(data)
+                    length, seq = length + len(data), seq + 1
+                if not seq:
+                    status = "missing_blob"
+                elif byte_length is not None and length != byte_length:
+                    status = "size_mismatch"
+                else:
+                    status = "ok" if hasher.hexdigest() == digest else "digest_mismatch"
+            if results.get(digest, "ok") == "ok":
+                results[digest] = status
+    return results
+
+
+def _raise_before_snapshot(conn: Any, holder: datastore_mode.TransitionLock | None) -> None:
+    """The first of a dump's two epoch raises (D516). The copy is taken at this epoch; the raise after the dump then
+    makes it older than the record, so the product's own copy is refused as stale."""
+    with conn.cursor() as cur:
+        source = verify_target(cur, holder=holder)      # a wrong target raises nothing
+    conn.rollback()                                     # the snapshot's transaction starts after the raise
+    if source.mode == datastore_mode.ENTERPRISE_PG:
+        datastore_epoch.record_epoch(source=source, required=True)
+
+
+def _master_key_fingerprint() -> str:
+    """"" when the key cannot be read: a backup is still made, and its restore proves the key on the loaded secrets."""
+    from ... import secrets_store
+    try:
+        return secrets_store.key_fingerprint()
+    except Exception as exc:  # noqa: BLE001 - never a reason to have no backup
+        log.warning("dump: the master key fingerprint was not recorded (%s)", type(exc).__name__)
+        return ""
+
+
+_SEALED_NAMES = ("pre-migrate-", "pre-upgrade-")  # the kept dumps their callers seal (seal_dump_at_rest)
+
+
+def _seal_password() -> str | None:
+    """The backup password a kept dump is sealed with, None when none is set; a password file that is there and cannot
+    be read raises."""
+    from .... import backup
+    from ....backup.policy import password_path
+
+    password = backup.read_password()
+    if password is None:
+        try:
+            held = backup_io.read_bytes(password_path(), 64 * 1024)
+        except FileNotFoundError:
+            return None
+        if held.strip(b"\r\n"):
+            raise StoreError("the backup password file cannot be read")
+    return password
+
+
+def _to_be_sealed() -> bool:
+    try:
+        return _seal_password() is not None
+    except Exception:  # noqa: BLE001 - a password that cannot be read: the sealing fails, no plain dump is kept
+        return True
+
+
+def _remove_files(*paths: Path) -> list[Path]:
+    """Each of `paths` removed; those that could not be."""
+    left = []
+    for path in paths:
+        try:
+            _unlink_path(path)
+        except OSError:
+            left.append(path)
+    return left
+
+
+def _not_kept(left: list[Path]) -> str:
+    return f"these could not be removed: {', '.join(map(str, left))}" if left else "no dump was kept"
+
+
+def dump_to_file(out_path: Path, *, conn: Any | None = None,
+                 holder: datastore_mode.TransitionLock | None = None) -> DumpManifest:
     """Write a manifest-driven, snapshot-consistent data-only PostgreSQL custom dump.
 
     Opens a ``REPEATABLE READ, READ ONLY`` transaction, calls ``pg_export_snapshot()``,
-    collects row counts, schema state, chain head, and partition ranges from the exact
-    same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
-    --compress=6 --enable-row-security``, verifies the TOC with ``pg_restore --list``,
-    and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``.
+    collects row counts, table digests, migrations, schema state, chain head, and partition
+    ranges from the exact same snapshot, invokes ``pg_dump --snapshot=<id> --data-only --format=custom
+    --compress=zstd:1 --enable-row-security``
+    (``--compress=6`` with a client without zstd), verifies the TOC with ``pg_restore --list``,
+    and writes a sibling ``.manifest.xml`` sidecar beside ``out_path``, before the dump gets its name.
     """
+    datastore_mode.guard_store(datastore_mode.GUARD_GENERIC, backend="postgresql", holder=holder)
     psycopg, _sql, TransactionStatus = _psycopg()
     out_path = Path(out_path)
     if safe_fs.supported():
@@ -510,33 +785,48 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             snap_conn = owned_conn
 
     tmp_path = out_path.with_name(f".{out_path.name}.{secrets.token_hex(6)}.tmp")
+    unfinished = False  # the manifest is written and the dump may not be kept without what still follows
+    backup_io.remove_dead_dumps(out_path.parent)
+    to_seal = out_path.name.startswith(_SEALED_NAMES) and _to_be_sealed()
     try:
+        backup_io.mark_dump(out_path, seal=to_seal)
+        if not datastore_mode.windows():
+            _raise_before_snapshot(snap_conn, holder)
         with snap_conn.cursor() as cur:
             cur.execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             cur.execute("SELECT pg_export_snapshot()")
             snapshot_id = str(cur.fetchone()[0])
+            source = None if datastore_mode.windows() else verify_target(cur, holder=holder)
 
             pg_major, schema_version, compatible_from, row_counts, chain_head, partition_ranges = (
                 _query_dump_metadata(cur, spec)
             )
+            cur.execute("SELECT last_stored_at FROM audit.chain_head WHERE singleton")   # of any kind of event
+            row = cur.fetchone()
+            last_stored_at = "" if row is None or row[0] is None else row[0].isoformat()
+            _refuse_filtered_tables(cur, spec)
+            if source is not None and source.mode == datastore_mode.ENTERPRISE_PG:
+                _refuse_active_staging(cur, spec)
             from ....plugins.print_management import artifact_snapshot
             artifact_blobs = tuple(artifact_snapshot.query_db_artifacts(cur))
+            migrations, database_name, identifier_hash = _query_dump_origin(cur)
+            table_digests = {fq: table_digest(cur, *fq.split(".", 1)) for fq in row_counts}
 
             pg_dump_bin = find_pg_binary("pg_dump", preferred_major=pg_major)
             pg_restore_bin = find_pg_binary("pg_restore", preferred_major=pg_major)
             client_major = _pg_tool_major(pg_dump_bin)
             if client_major < pg_major:
-                raise StoreError(
-                    f"pg_dump major version {client_major} is older than server major version {pg_major}"
-                )
+                raise StoreError(client_too_old(client_major, pg_major))
 
             cmd = [
                 str(pg_dump_bin),
                 f"--snapshot={snapshot_id}",
                 "--data-only",
                 "--format=custom",
-                "--compress=6",
+                "--no-sync",      # synced below, outside the watch: a long flush moves no mark
+                _dump_compression(pg_dump_bin),
                 "--enable-row-security",
+                *_dump_lock_wait_args(),
             ]
             for sch in spec.schemas:
                 cmd.append(f"--schema={sch}")
@@ -544,30 +834,40 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
                 cmd.append(f"--exclude-table-data={excl}")
             cmd.extend(["--dbname", params.get("dbname", "spoolwarden"), "--file", str(tmp_path)])
 
-            res = subprocess.run(
-                cmd,
-                env=_libpq_env(params),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=_SUBPROCESS_TIMEOUT_S,
-                check=False,
-            )
-            if res.returncode != 0:
-                raise StoreError(f"pg_dump failed (exit {res.returncode}): {(res.stderr or '').strip()}")
 
-        snap_conn.rollback()
+        app_name = f"sw-dump-{secrets.token_hex(6)}"  # names pg_dump's server processes for the watch
+        server = stall.ServerMarks(snap_conn, app_name)
+        try:
+            code, said = stall.run_watched(
+                cmd,
+                env={**_libpq_env(params), "PGAPPNAME": app_name},
+                marks=lambda: (stall.file_size(tmp_path), server.value),
+                what="the database dump",
+            )
+            if code != 0:
+                server.close()                                    # its thread owns the connection until then
+                stall.ask_once(snap_conn)                         # a lost connection shows only once it is used
+                lost = snap_conn.broken or snap_conn.closed       # pg_dump needs the snapshot until it takes it
+                why = "the connection that held the dump's snapshot was lost; " if lost else ""
+                raise StoreError(f"{why}pg_dump failed (exit {code}): {said}")
+        except BaseException:
+            server.close()
+            stall.end_sessions(snap_conn, app_name)
+            raise
+        server.close()
+
+        with contextlib.suppress(psycopg.Error):      # pg_dump ended well: a connection lost since takes nothing
+            snap_conn.rollback()
 
         _verify_dump_toc(pg_restore_bin, tmp_path)
         sha256 = _sha256_file(tmp_path)
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
-        if safe_fs.supported():
-            safe_fs.rename(tmp_path, out_path)
-            safe_fs.fsync_dir(out_path.parent)
-        else:
-            os.replace(tmp_path, out_path)
-
+        unsaved = "the database dump was written but could not be saved to the disk"
+        try:
+            backup_io.sync_file(tmp_path)
+        except OSError as exc:
+            raise StoreError(f"{unsaved}: {exc}") from exc
         manifest = DumpManifest(
             sha256=sha256,
             pg_major=pg_major,
@@ -577,24 +877,59 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
             chain_head=chain_head,
             partition_ranges=partition_ranges,
             artifact_blobs=artifact_blobs,
+            mode="" if source is None else source.mode,
+            cutover_id="" if source is None else source.cutover_id or "",     # verified against the record above
+            epoch=0 if source is None else source.epoch or 0,
+            migrations=migrations,
+            source_package=__version__,
+            database_name=database_name,
+            system_identifier_sha256=identifier_hash,
+            table_digests=table_digests,
+            last_stored_at=last_stored_at,
+            key_fingerprint=_master_key_fingerprint(),
         )
+        if safe_fs.supported():
+            try:
+                safe_fs.fsync_dir(out_path.parent)      # a folder that cannot be synced is told as the dump not saved
+            except OSError as exc:
+                raise StoreError(f"{unsaved}: {exc}") from exc
         write_dump_manifest(manifest_sidecar_path(out_path), manifest)
-        return manifest
-    except BaseException:
+        unfinished = True      # the manifest stands before the dump has its name: a kill leaves no dump without one
+        if safe_fs.supported():
+            safe_fs.rename(tmp_path, out_path)
+            try:
+                safe_fs.fsync_dir(out_path.parent)
+            except OSError as exc:
+                raise StoreError(f"{unsaved}: {exc}") from exc
+        else:
+            os.replace(tmp_path, out_path)
+        unfinished = to_seal      # a dump that is to be sealed is not kept when the epoch record fails
+        if source is not None:
+            datastore_epoch.record_epoch(source=source, backup=out_path)
+    except BaseException as exc:
         try:
             snap_conn.rollback()
         except Exception:  # noqa: BLE001
             pass
-        try:
-            _unlink_path(tmp_path)
-        except OSError:
-            pass
+        left = _remove_files(tmp_path, *((out_path, manifest_sidecar_path(out_path)) if unfinished else ()))
+        backup_io.finish_dump(out_path, keep=bool(left))
+        if to_seal and isinstance(exc, Exception):
+            said = _not_kept(left)
+            if isinstance(exc, datastore_mode.DatastoreRefused):      # its callers go by its type and reason
+                exc.args = (f"{exc}; {said}",)
+                raise
+            raise StoreError(f"{exc}; {said}") from exc
         raise
+    else:
+        if not to_seal:      # else seal_dump_at_rest lets go of it
+            backup_io.finish_dump(out_path)
+        return manifest
     finally:
         if owned_conn is not None:
             owned_conn.close()
         elif prev_autocommit is not None:
-            conn.autocommit = prev_autocommit
+            with contextlib.suppress(psycopg.Error):      # a lost connection: the first error stays the one raised
+                conn.autocommit = prev_autocommit
 
 
 def _infer_dump_version(dump_path: Path, pg_restore_bin: Path) -> tuple[int, DumpManifest | None]:
@@ -674,31 +1009,36 @@ def dump_sha256(dump_path: Path) -> str:
 def seal_dump_at_rest(dump_path: Path) -> Path:
     """Encrypt a dump kept in the backups folder (pre-migrate, pre-upgrade) with this Hub's backup password, as the
     nightly backups are (revision 5 §11.3), and remove the plain file. Returns the file now holding the dump: the
-    plain one, with a warning, when no backup password is set. ``run`` opens either."""
-    from .... import backup, backup_crypt
+    plain one, with a warning, when no backup password is set. ``run`` opens either. A dump that is to be sealed and
+    is not is removed with its manifests, and StoreError says so."""
+    from .... import backup_crypt
 
-    try:
-        password = backup.read_password()
-    except Exception:  # noqa: BLE001 - an unreadable password file leaves the dump as it was, owner only
-        log.warning("the backup password could not be read", exc_info=True)
-        password = None
-    if password is None:
-        log.warning("no backup password is set: %s stays unencrypted (owner only)", dump_path)
-        return dump_path
     sealed = dump_path.with_name(dump_path.name + ".enc")
-    # the manifest goes beside the sealed file under its name (`<name>.enc.manifest.xml`), where the drill and run
-    # look, before anything is removed: written (and synced) first, the old name removed last, so a crash at any
-    # point leaves a manifest by each dump file that exists
     plain_sidecar = manifest_sidecar_path(dump_path)
-    sidecar_bytes = (
-        (safe_fs.read_bytes(plain_sidecar) if safe_fs.supported() else plain_sidecar.read_bytes())
-        if plain_sidecar.is_file()
-        else None
-    )
-    if sidecar_bytes is not None:
-        _atomic_write_bytes(manifest_sidecar_path(sealed), sidecar_bytes, 0o600)
-    backup_crypt.encrypt_file(dump_path, sealed, password)
-    _unlink_path(dump_path)
-    if sidecar_bytes is not None:
-        _unlink_path(plain_sidecar)
+    try:
+        password = _seal_password()
+        if password is None:
+            log.warning("no backup password is set: %s stays unencrypted (owner only)", dump_path)
+            backup_io.finish_dump(dump_path)
+            return dump_path
+        # the manifest goes beside the sealed file under its name (`<name>.enc.manifest.xml`), where the drill and
+        # run look, before anything is removed: written (and synced) first, the old name removed last, so a crash at
+        # any point leaves a manifest by each dump file that exists
+        sidecar_bytes = (
+            (safe_fs.read_bytes(plain_sidecar) if safe_fs.supported() else plain_sidecar.read_bytes())
+            if plain_sidecar.is_file()
+            else None
+        )
+        if sidecar_bytes is not None:
+            _atomic_write_bytes(manifest_sidecar_path(sealed), sidecar_bytes, 0o600)
+        backup_crypt.encrypt_file(dump_path, sealed, password)
+        _unlink_path(dump_path)
+    except BaseException as exc:
+        left = _remove_files(dump_path, plain_sidecar, sealed, manifest_sidecar_path(sealed))
+        backup_io.finish_dump(dump_path, keep=bool(left))
+        if not isinstance(exc, Exception):
+            raise
+        raise StoreError(f"the dump could not be sealed with the backup password ({exc}); {_not_kept(left)}") from exc
+    left = _remove_files(plain_sidecar) if sidecar_bytes is not None else []
+    backup_io.finish_dump(dump_path, keep=bool(left))
     return sealed

@@ -126,7 +126,7 @@ def step_up_verify(
     if int(principal.assurance.aal) >= 2 and provider.kind == Kind.KNOWLEDGE:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
-    store_unavail = _fd._store_unavailable_exc()
+    store_unavail = _fd._lost_store_excs()
     try:
         pol = _fd._load_policy()
         retry_after = _lockout._check_ip_rate_limit(client.client_ip, "step_up", pol)
@@ -226,6 +226,10 @@ def step_up_verify(
                 enterprise_session=str(proof_map.get("enterprise_session") or ""),
             )
         except HelperRefused as exc:
+            if exc.never_reached:    # nothing was checked
+                with st.write.task("signin") as tx:
+                    _refund_attempt(tx, reservation, clear_key=False)
+                return helper_client.map_refusal_to_outcome(exc)
             _record_step_up_failure(exc.code or "step_up_failed")
             return helper_client.map_refusal_to_outcome(exc)
         except store_unavail:
@@ -289,8 +293,8 @@ def step_up_verify(
             permissions=dict(principal.permissions),
         )
         return SignInOutcome(state="COMPLETE", principal=updated, http_status=200)
-    except store_unavail:
-        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except store_unavail as exc:
+        return _fd._store_refusal(exc)
 
 
 def _session_step_up_kind(method: str) -> tuple[bool, bool]:

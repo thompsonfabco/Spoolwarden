@@ -50,13 +50,13 @@ def test_lm03_station_state_view_copies_photos_list():
 def test_lm08_jobs_redacted_does_not_overwrite_longer_memo_with_prefix(monkeypatch):
     with jobs._memo_lock:
         orig_memo = jobs._memo
-        jobs._memo = (b"line1\nline2\n", "LINE1\nLINE2\n")
+        jobs._memo = {False: (b"line1\nline2\n", "LINE1\nLINE2\n")}
     try:
         monkeypatch.setattr(jobs.redact, "text", lambda s: s.upper())
         out = jobs._redacted(b"line1\n")
         assert out == "LINE1\n"
         with jobs._memo_lock:
-            assert jobs._memo == (b"line1\nline2\n", "LINE1\nLINE2\n")
+            assert jobs._memo == {False: (b"line1\nline2\n", "LINE1\nLINE2\n")}
     finally:
         with jobs._memo_lock:
             jobs._memo = orig_memo

@@ -11,7 +11,7 @@ import sys
 
 import uvicorn
 
-from .. import config, logging_cfg, modules
+from .. import config, logging_cfg, modules, moved_store, station_client
 from . import slots
 from .app import NotConfigured, build_app
 
@@ -30,9 +30,10 @@ def uvicorn_options(cfg: dict) -> dict:
 def kit_api_at_start(cfg: dict):
     """With the printers module on, the printer tools use the kit server's API: pair with it now (or reuse the
     saved token), so an earlier unpair is healed by this start and a failure shows in the log."""
+    kit = slots.KitApi()
+    station_client.use_hub(kit)    # the station pairing and pins, when the Hub keeps them
     if "printers" not in modules.enabled(cfg):
         return None
-    kit = slots.KitApi()
     try:
         kit.ensure_paired()
     except Exception as e:  # noqa: BLE001 - the rest of the unit works without printer slots
@@ -41,15 +42,22 @@ def kit_api_at_start(cfg: dict):
 
 
 def main() -> int:
-    cfg = config.load()
+    moved_store.name_process("web")     # moved stores are read under the web unit's own role
+    cfg = config.load_for_start(config.paths().web)
     logging_cfg.configure(cfg)
     try:
-        app = build_app(cfg, kit_api=kit_api_at_start(cfg))
+        kit = kit_api_at_start(cfg)
+        app = build_app(cfg, kit_api=kit)
     except NotConfigured as e:
         print(f"spoolwarden web: {e}", file=sys.stderr)
-        return 2
-    uvicorn.run(app, **uvicorn_options(cfg))
-    return 0
+        return 1 if config.START_SHORT.is_set() else 2     # 2 is never restarted; short settings are tried again
+    if not config.START_SHORT.is_set():
+        uvicorn.run(app, **uvicorn_options(cfg))
+        return 0
+    server = uvicorn.Server(uvicorn.Config(app, **uvicorn_options(cfg)))
+    again = config.when_settings_return(lambda: setattr(server, "should_exit", True))
+    server.run()
+    return 1 if again.is_set() else 0      # 1: systemd starts it again, with all of its settings
 
 
 if __name__ == "__main__":

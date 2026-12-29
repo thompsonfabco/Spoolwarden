@@ -1,6 +1,21 @@
 """Storage layer exceptions and PostgreSQL error translation."""
 from __future__ import annotations
 
+from contextvars import ContextVar
+
+# The commits without an answer of the request under way (api/commit_unknown.py sets the list), else None.
+unconfirmed_commits: ContextVar[list | None] = ContextVar("sw_unconfirmed_commits", default=None)
+
+UNCONFIRMED_CODE = "ent_db_unconfirmed"  # `error` or `code` of an answer whose change may have been stored
+UNCONFIRMED_TEXT = "The database did not confirm the change. It may have been stored: check before you try again."  # its English message
+
+
+def note_unconfirmed() -> None:
+    """Note for the request under way, when it keeps such notes, that a change of it may have been stored."""
+    noted = unconfirmed_commits.get()
+    if noted is not None:
+        noted.append(True)
+
 
 class StoreError(RuntimeError):
     """Base exception for all Enterprise PostgreSQL storage errors."""
@@ -12,6 +27,24 @@ class StoreUnavailable(StoreError):
     def __init__(self, message: str = "Enterprise database unavailable", *, reason: str = "") -> None:
         super().__init__(message)
         self.reason = reason
+
+
+class Unreachable(StoreUnavailable, OSError):
+    """A moved store's database does not answer. Also an OSError, so a caller treats it as a file it cannot read."""
+
+
+class CommitUnknown(StoreUnavailable):
+    """A commit got no answer: the change may have been stored. It is never run again."""
+
+    def __init__(self, message: str = "no answer to a commit: the change may have been stored") -> None:
+        super().__init__(message, reason="commit_unknown")
+
+
+class StoreBusy(StoreUnavailable):
+    """Every connection of a pool is taken and none came free in time, or its wait queue is full (HTTP 503)."""
+
+    def __init__(self, message: str = "Enterprise database busy: no connection is free") -> None:
+        super().__init__(message, reason="pool_exhausted")
 
 
 class RestorePendingError(StoreUnavailable):
@@ -57,6 +90,25 @@ class RoleCheckError(StoreUnavailable):
         self.check = check
 
 
+RIGHTS_REASON = "role_rights"    # the setup helper's reason for a refused rights check: the database answers
+
+
+def role_refusal(exc: object) -> RoleCheckError | None:
+    """The refused rights check that `exc` is, or was made from (a moved store raises `Unreachable` from it)."""
+    for one in (exc, getattr(exc, "__cause__", None)):
+        if isinstance(one, RoleCheckError):
+            return one
+    return None
+
+
+def rights_refused(exc: object) -> bool:
+    """A rights check refused, here or in the setup helper: the database answers, its rights have to be looked at."""
+    extra = getattr(exc, "extra", None)
+    if isinstance(extra, dict) and extra.get("reason") == RIGHTS_REASON:
+        return True
+    return role_refusal(exc) is not None or getattr(exc, "rights_refused", False) is True
+
+
 class ConstraintViolation(StoreError):
     """Database integrity constraint or data validation violation (SQLSTATE 22xxx/23xxx)."""
 
@@ -72,6 +124,12 @@ class PermissionDenied(StoreError):
     def __init__(self, message: str = "permission denied", *, sqlstate: str = "42501") -> None:
         super().__init__(message)
         self.sqlstate = sqlstate
+
+
+class RightMissing(PermissionDenied):
+    """The Hub's database role lacks a right: PostgreSQL's own check, not a refusal of the person or session."""
+
+    rights_refused = True      # the database answers; its rights have to be looked at (`rights_refused`)
 
 
 class TransactionConflict(StoreError):
@@ -100,6 +158,25 @@ _UNAVAILABLE_CLASS_NAMES = frozenset({
     "CrashShutdown",
     "CannotConnectNow",
 })
+
+
+BUSY_REASONS = frozenset({"pool_exhausted", "conflict"})  # the reasons a busy database is answered with
+
+
+def busy_reason(exc: object) -> str | None:
+    """The reason of a database that answers but could not do this request now (503, try again shortly), else None."""
+    if isinstance(exc, StoreBusy):
+        return exc.reason
+    if isinstance(exc, TransactionConflict):
+        return "conflict"
+    if isinstance(exc, Unreachable) and exc.reason in BUSY_REASONS:    # a moved store passes the reason on
+        return exc.reason
+    reason = getattr(exc, "busy_reason", None)    # a sign-in outcome carries it
+    extra = getattr(exc, "extra", None)           # the setup helper's refusal carries it with its code
+    if not reason and getattr(exc, "status", None) == 503 and isinstance(extra, dict):
+        if (getattr(exc, "code", None) or extra.get("code")) == "ent_db_unavailable":
+            reason = extra.get("reason")
+    return reason if isinstance(reason, str) and reason in BUSY_REASONS else None
 
 
 def is_lock_or_operational_error(exc: BaseException) -> bool:
@@ -149,8 +226,9 @@ def translate_db_error(exc: BaseException) -> StoreError | None:
         return None
 
     if isinstance(sqlstate, str):
-        if sqlstate == "42501":
-            return PermissionDenied(str(exc), sqlstate=sqlstate)
+        if sqlstate == "42501":    # our own RAISE also uses it, for a refused person or session
+            checked = getattr(getattr(exc, "diag", None), "source_function", None) == "aclcheck_error"
+            return (RightMissing if checked else PermissionDenied)(str(exc), sqlstate=sqlstate)
         if sqlstate in _UNAVAILABLE_SQLSTATES or sqlstate[:2] in _UNAVAILABLE_PREFIXES:
             return StoreUnavailable(str(exc), reason=sqlstate)
         if sqlstate[:2] == "40":
@@ -169,6 +247,8 @@ def translate_db_error(exc: BaseException) -> StoreError | None:
 __all__ = [
     "StoreError",
     "StoreUnavailable",
+    "CommitUnknown",
+    "StoreBusy",
     "RestorePendingError",
     "SchemaIncompatibleError",
     "RoleCheckError",
@@ -178,4 +258,7 @@ __all__ = [
     "is_lock_or_operational_error",
     "is_transient_refusal",
     "translate_db_error",
+    "RIGHTS_REASON",
+    "rights_refused",
+    "role_refusal",
 ]

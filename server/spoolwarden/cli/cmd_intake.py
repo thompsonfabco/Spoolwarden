@@ -5,16 +5,18 @@ from spoolwarden.inventory_backends import configured_client
 
 import argparse
 import contextlib
+import copy
 import sys
 import time
 from pathlib import Path
 
-from .. import config, demo, modules, output, secret_input, steps
+from .. import config, datastore_mode, datastore_status, demo, modules, output, secret_input, steps
 from .. import status as status_rows
 from ..spoolman import Spoolman, SpoolmanError
 from . import common, context
-from .common import _err_line, _input_ended
+from .common import KEY_FILE, _err_line, _input_ended
 from .intake_corrections import (
+    _guard_corrections,
     cmd_local_intake_corrections_list,
     cmd_local_intake_corrections_package,
     cmd_local_intake_corrections_remove,
@@ -150,12 +152,13 @@ def cmd_local_intake_install(tier: str | None, version: str | None, yes: bool, f
         _err_line(str(e))
         return 1
     cfg = config.load()
+    before = copy.deepcopy(cfg)
     cfg.setdefault("modules", {n: True for n in modules.enabled(cfg)})["local_intake"] = True
     li = cfg.setdefault("local_intake", {})
     li["url"] = f"http://127.0.0.1:{rec['port']}"
     if tier is not None and not planned:
         li["tier"] = tier
-    rc = context._save_and_apply(cfg, [f"The local label reader {rec['version']} is installed; local_intake is on."])
+    rc = context._save_and_apply(cfg, [f"The local label reader {rec['version']} is installed; local_intake is on."], before=before)
     if rc != 0:
         return rc
     h = lii.wait_healthy(config.load())
@@ -173,6 +176,7 @@ def cmd_local_intake_remove(yes: bool, run=None) -> int:
     if not context._require_root():
         return output.NEEDS_SUDO
     cfg = config.load()
+    before = copy.deepcopy(cfg)
     have = lii.installed()
     on = modules.enabled(cfg)
     if have is None and "local_intake" not in on:
@@ -195,7 +199,8 @@ def cmd_local_intake_remove(yes: bool, run=None) -> int:
             _err_line(str(e))
             return 1
     cfg["modules"] = modules.module_map(new_on, cfg)
-    return context._save_and_apply(cfg, ["The local label reader is removed." if have else "local_intake is off."])
+    return context._save_and_apply(cfg, ["The local label reader is removed." if have else "local_intake is off."],
+                                   before=before)
 
 
 def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = False, status: bool = False, run=None, wait=None) -> int:
@@ -207,7 +212,9 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
         return output.FAILED
 
     if status:
-        st = sc.state(config.load())
+        cfg = config.load()
+        _guard_corrections(cfg)
+        st = sc.state(cfg)
         output.emit({"ok": True, **st})
         output.out(
             f"Share corrections is {'on' if st['saved'] else 'off'} on this Hub; the reader is "
@@ -219,25 +226,47 @@ def cmd_local_intake_share(value: str | None = None, delete_waiting: bool = Fals
     if not context._require_root():
         return output.NEEDS_SUDO
     deleted = None
+    cfg = config.load()
+    # Even after disabling local intake, the installed reader may still need its switch changed.
+    local_reader._token_in_database()
+    previous = copy.deepcopy(cfg)
     if value is not None:
-        want, cfg = value == "on", config.load()
+        want = value == "on"
         why = sc.refusal(cfg) if want else None
         if why:
             return failed(why)
         if delete_waiting and not want and sc.saved(cfg):
             try:
                 deleted = sc.delete_waiting(cfg)
+            except sc.DeleteRefused as exc:
+                fields = datastore_status.refusal_fields(exc)
+                return failed(f"{exc.progress()} The setting was not changed. "
+                              f"{fields['message']} ({exc.reason}). {fields['action']}",
+                              changed=False, deleted=exc.done, waiting=exc.total - exc.done, fix=fields["action"], **fields)
             except sc.DeleteFailed as e:
                 return failed(f"{e}. The setting was NOT changed: run it again to delete the rest.", deleted=e.done, waiting=e.total - e.done)
             except local_reader.LocalReaderError as e:
                 return failed(f"nothing was deleted and nothing was changed: the waiting corrections could not be read ({e})", deleted=0)
             output.out(f"Deleted {deleted} waiting corrections.")
-        cfg.setdefault("label_reader", {})["share_corrections"] = want
-        config.save(cfg)
+        with config.editing():      # read again: the deleting above took its time
+            previous = config.load()
+            cfg = copy.deepcopy(previous)
+            cfg.setdefault("label_reader", {})["share_corrections"] = want
+            config.save(cfg)
     extra = {"deleted": deleted} if deleted is not None else {}
     job = steps.Steps(4)
     try:
         got = sc.apply(config.load(), run=run, wait=wait, step=job.next, say=output.out)
+    except datastore_mode.DatastoreRefused as exc:
+        fields = datastore_status.refusal_fields(exc)
+        applied = isinstance(exc, sc.AppliedButUnverified)
+        if value is not None and not applied:
+            config.put_back(cfg, previous)
+        outcome = "The reader was set, but verification failed. " if applied else "The setting was not changed. "
+        if deleted:
+            outcome += f"{deleted} waiting corrections were deleted. "
+        return failed(f"{outcome}{fields['message']} ({exc.reason}). {fields['action']}",
+                      changed=applied, fix=fields["action"], **fields, **extra)
     except sc.ShareError as e:
         return failed((f"{deleted} waiting corrections were deleted and the setting is saved, but " if deleted else "") + str(e), **extra)
     output.emit({"ok": True, "share": got["want"], "changed": got["changed"], **extra})
@@ -249,6 +278,7 @@ def cmd_local_intake_token(remove: bool) -> int:
 
     if not context._is_root() and not context._no_systemd():
         return output.need_sudo(context._sudo_command("sudo spoolwarden local-intake token"))
+    local_reader._token_in_database()
     if remove:
         print("Reader token removed." if local_reader.remove_token() else "No reader token was set.")
         return 0
@@ -257,6 +287,7 @@ def cmd_local_intake_token(remove: bool) -> int:
     except EOFError:
         return _input_ended()
     try:
+        local_reader._token_in_database()
         local_reader.write_token(token)
     except ValueError as e:
         _err_line(f"{e}; nothing was changed")
@@ -302,6 +333,10 @@ def cmd_local_intake_test(photos: list[str], engine: str | None = None, yes: boo
         output.error("the Label Reader is off, so no engine reads labels.", "turn an engine on first:", cmd="sudo spoolwarden features on label-reader")
         return output.FAILED
     readers = [engine] if engine else order
+    if "cloud" in readers:
+        context._key_in_database()      # refuses a sealed key file; nothing to refuse in the database
+    if "local" in readers:
+        _guard_corrections(cfg)
     try:
         images = intake.check_photos([(p, Path(p).read_bytes()) for p in photos])
     except OSError as e:
@@ -418,7 +453,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(path=("label-reader", "corrections", "remove"), help="take corrections out of the list; nothing is sent", args=(ArgSpec(("ids",), {"nargs": "+", "help": "the ids `list` shows"}),), requires_root=True, handler=lambda a, **_kw: cmd_local_intake_corrections_remove(a.ids)),
     CommandSpec(path=("label-reader", "corrections", "retry"), help="queue the corrections of records again that `list` shows as not waiting", args=(ArgSpec(("records",), {"nargs": "+", "help": "the record ids `list` shows"}),), requires_root=True, handler=lambda a, **_kw: cmd_local_intake_corrections_retry(a.records)),
     CommandSpec(path=("label-reader", "corrections", "package"), help="save the exact zip that send would send, to look at it first", args=(ArgSpec(("file",), {"help": "a file name, or a folder"}),), handler=lambda a, **_kw: cmd_local_intake_corrections_package(a.file)),
-    CommandSpec(path=("label-reader", "corrections", "send"), help="ask the Label Reader to send the corrections waiting", requires_root=True, handler=lambda _a, **_kw: cmd_local_intake_corrections_send()),
+    CommandSpec(path=("label-reader", "corrections", "send"), help="look at the corrections waiting, then have the Label Reader send exactly those", args=(ArgSpec(("--reviewed",), {"metavar": "CODE", "default": None, "help": "send the list that `list` showed with this code, without asking"}), ArgSpec(("--pending",), {"action": "store_true", "help": argparse.SUPPRESS})), requires_root=True, handler=lambda a, **_kw: cmd_local_intake_corrections_send(a.reviewed, a.pending)),
     CommandSpec(path=("local-intake",), help="the local label reader (local_intake module): status, test a photo"),
     CommandSpec(path=("local-intake", "status"), help="does the local reader answer, which tiers it can use, the reader order", handler=lambda _a, **_kw: cmd_local_intake_status()),
     CommandSpec(

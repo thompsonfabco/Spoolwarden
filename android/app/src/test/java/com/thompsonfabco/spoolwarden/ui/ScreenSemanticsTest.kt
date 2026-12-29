@@ -1,5 +1,6 @@
 package com.thompsonfabco.spoolwarden.ui
 
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.ui.components.SwToastState
 import com.thompsonfabco.spoolwarden.ui.components.SwToastHost
 import com.thompsonfabco.spoolwarden.ui.components.LocalToast
@@ -156,6 +157,11 @@ import com.thompsonfabco.spoolwarden.ui.settings.LicencesScreen
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsActions
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsFacts
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsGroup
+import com.thompsonfabco.spoolwarden.net.HubSecurityRow
+import com.thompsonfabco.spoolwarden.ui.settings.HubSecurityRows
+import com.thompsonfabco.spoolwarden.ui.settings.HubSecurityStatus
+import com.thompsonfabco.spoolwarden.ui.settings.HubSecurityUi
+import com.thompsonfabco.spoolwarden.ui.settings.SecuritySettings
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsGroupPage
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsHub
 import com.thompsonfabco.spoolwarden.ui.settings.SettingsScreen
@@ -1201,8 +1207,32 @@ open class ScreenSemanticsTest {
     }
 
     @Test fun settingsHubWithTheFingerprintCheckOff() {
-        host("Hub connection") { SettingsGroupPage(SettingsGroup.Hub, facts(), actions(skip = true)) }
+        host("Security") { SettingsGroupPage(SettingsGroup.Security, facts(), actions(skip = true)) }
         auditAllFour("Needs a look")
+    }
+
+    @Test fun settingsSecurity() {
+        group("Security", SettingsGroup.Security)
+        auditAllFour("Look for app updates by itself")
+    }
+
+    @Test fun settingsSecurityWithNoHub() {
+        group("Security", SettingsGroup.Security, facts(paired = false))
+        auditAllFour("Check the fingerprint when pairing by address")
+    }
+
+    @Test fun settingsSecurityWithHubRows() {
+        val rows = listOf(
+            HubSecurityRow("trusted", "bool", "ok", JsonPrimitive(true)),
+            HubSecurityRow("lan", "list", "unknown"),
+            HubSecurityRow("push", "bool", "governed"),
+        )
+        host("Security") {
+            SecuritySettings(skipFingerprintCheck = false, onSkipFingerprintCheck = {}) {
+                HubSecurityRows(HubSecurityUi(HubSecurityStatus.Shown, rows), paired = true, setupUrl = { null })
+            }
+        }
+        auditAllFour("Set by Enterprise policy")
     }
 
     /** A dialog opened from a Settings page, in light and dark at font scale 1 and 2: its words and buttons are there and reachable. */
@@ -1220,7 +1250,7 @@ open class ScreenSemanticsTest {
     }
 
     @Test fun skipTheFingerprintCheckDialog() {
-        group("Hub connection", SettingsGroup.Hub)
+        group("Security", SettingsGroup.Security)
         dialogShows("Check the fingerprint when pairing by address", "Skip the fingerprint check?", "Only do this on a network you trust.", "Cancel", "Skip the check")
     }
 
@@ -1239,7 +1269,7 @@ open class ScreenSemanticsTest {
 
     @Test fun settingsLicences() {
         host("Licences") { LicencesScreen() }
-        rule.waitUntil(timeoutMillis = 10_000) {
+        rule.waitUntil(timeoutMillis = WAIT_MS) {
             rule.onAllNodesWithText("The Android app").fetchSemanticsNodes().isNotEmpty()
         }
         auditAllFour("Show the GPL-3.0 text")

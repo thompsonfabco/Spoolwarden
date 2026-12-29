@@ -10,6 +10,8 @@ Everything comes in as parameters (public URL, LAN ranges, file paths); the call
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
+import functools
 import hashlib
 import hmac
 import itertools
@@ -68,9 +70,9 @@ def _origin(public_url: str) -> str:
 # ---------- LAN (lan.py: the kit server's /setup page uses the same checks) ----------
 
 from ..lan import IPV6_HINT, Networks, is_lan, over_ipv6, parse_lan  # noqa: E402,F401  (re-exported)
-from .. import shared_files  # noqa: E402
+from .. import datastore_mode, http_body, moved_store, shared_files  # noqa: E402
 from ..profiles import statexml  # noqa: E402
-from . import pages  # noqa: E402
+from . import oauth_hub, pages, slots  # noqa: E402
 
 # the web app's refusal page: its own files only, no form
 REFUSAL_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -80,36 +82,193 @@ REFUSAL_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; frame-an
 
 OLD_FORMAT = {}   # v0.6.2 wrote oauth.json with json.dump(d, f): compact, no newline
 
+
+# An SDK handler may turn a provider refusal into its own OAuth error before middleware sees it.
+request_refusals: ContextVar[list[datastore_mode.DatastoreRefused] | None] = ContextVar("oauth_refusals", default=None)
+
+
+request_silences: ContextVar[list[slots.SlotError] | None] = ContextVar("oauth_silences", default=None)  # no Hub answer, a 503 or a 403
+
+
+def _note_silence(exc: slots.SlotError) -> None:
+    silences = request_silences.get()
+    if (exc.code == "hub_unreachable" or exc.http in (403, 503)) and silences is not None and not silences:
+        silences.append(exc)
+
+
+def _note_refusal(exc: datastore_mode.DatastoreRefused) -> None:
+    refusals = request_refusals.get()
+    if refusals is not None and not refusals:
+        refusals.append(exc)
+
+
+class _StoreEdit:
+    """Use a class so frozen OAuth errors propagate without a generator rewriting their traceback."""
+
+    def __init__(self, store: Store):
+        self.store = store  # Store whose lock protects this edit.
+
+    def __enter__(self) -> None:
+        self.store.lock.acquire()
+        self.owns = False  # this edit read the Hub's state and drops it at its end
+        try:
+            self.store.guard()
+            if self.store._shared is None and self.store.in_hub():
+                self.store._shared = self.store._hub_read()
+                self.store._base = {k: self.store._shared[k].copy() for k in _KEYS}
+                self.owns = True
+            # Snapshot for refusal rollback. Provider operations replace entries rather than mutating them.
+            self.data = self.store.d  # The guarded view, also needed for rollback after a late seal.
+            self.before = {k: self.data[k].copy() for k in _KEYS}
+        except BaseException:
+            self._drop()
+            self.store.lock.release()
+            raise
+
+    def _drop(self) -> None:
+        if self.owns:
+            self.store._shared = self.store._base = None
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if isinstance(exc, datastore_mode.DatastoreRefused):
+                self.data.update(self.before)
+        finally:
+            self._drop()
+            self.store.lock.release()
+
+
 class Store:
     """Clients, codes and hashed tokens in one XML file (single user, tiny volume; statexml, tag `oauth`). Same data as
     ops oauth.json: clients, codes, access, refresh, used (rotated-out refresh token hashes). `path` is the JSON name
     (`oauth.json`); the XML form is beside it. An old file's "sessions" (the phone web app's sign-ins, gone) is dropped
     on load. The JSON form of an older release is read once when there is no XML form, moved to it, and left as it
-    was (a rollback finds it)."""
+    was (a rollback finds it).
 
-    def __init__(self, path: Path | str):
-        self.path, self.lock = Path(path), threading.Lock()
-        self.d: dict[str, dict[str, Any]] = self._load()
-        self.d.pop("sessions", None)
-        for k in _KEYS:
-            self.d.setdefault(k, {})
+    ENTERPRISE_PG with `kit`: the same data is the Hub's (`oauth_hub`), read again for every use and changed entry by
+    entry; the file is not touched."""
+
+    def __init__(self, path: Path | str, kit=None):
+        self.path, self.lock = Path(path), threading.RLock()
+        self.hub = oauth_hub.HubState(kit) if kit is not None else None  # the Hub's copy, for ENTERPRISE_PG
+        self._shared: dict[str, dict[str, Any]] | None = None  # the Hub's state while an edit runs
+        self._base: dict[str, dict[str, Any]] | None = None  # that state as it was read, what save() compares with
+        self._data: dict[str, dict[str, Any]] | None = None  # Only read OAuth state on first use.
         self.pending: dict[str, dict[str, Any]] = {}  # authorize requests waiting on /login (memory only)
+
+    @property
+    def d(self) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            self.guard()
+            if self.in_hub():
+                return self._shared if self._shared is not None else self._hub_read()
+            if self._data is None:
+                data = self._load()
+                data.pop("sessions", None)
+                for k in _KEYS:
+                    data.setdefault(k, {})
+                self.guard()
+                self._data = data
+            return self._data
+
+    def guard(self) -> None:
+        if self.in_hub():
+            return
+        try:
+            datastore_mode.guard_store("C29", statexml.xml_path(self.path))
+        except datastore_mode.DatastoreRefused as exc:
+            _note_refusal(exc)
+            raise
+
+    def in_hub(self) -> bool:
+        """True when the state is the Hub's (ENTERPRISE_PG); decided again on every call."""
+        if self.hub is None:
+            return False
+        try:
+            return moved_store.in_database("C29")
+        except datastore_mode.DatastoreRefused as exc:
+            _note_refusal(exc)
+            raise
+
+    def _hub_read(self) -> dict[str, dict[str, Any]]:
+        try:
+            return self.hub.read(_KEYS)
+        except slots.SlotError as exc:
+            _note_silence(exc)
+            raise
+
+    def _hub_save(self, *, revocation: bool = False) -> None:
+        """Send what this edit added, replaced and removed. Expired entries are left to the Hub, but a code or refresh
+        token taken out is always sent: the Hub checks that it is used once. `revocation`: an entry that is gone already
+        is no refusal."""
+        if self._shared is None:
+            raise RuntimeError("save() needs edit()")
+        now, data, put, remove = time.time(), self._shared, {}, {}
+
+        def live(kind: str, entry: dict) -> bool:
+            return kind not in _EXPIRING or (entry.get("expires_at") or now + 1) > now
+
+        for k in _KEYS:
+            old = self._base[k]
+            added = {t: v for t, v in data[k].items() if live(k, v) and old.get(t) != v}
+            gone = [t for t, v in old.items() if t not in data[k] and (k in ("codes", "refresh") or live(k, v))]
+            if added:
+                put[k] = added
+            if gone:
+                remove[k] = gone
+        if not put and not remove:
+            return
+        try:
+            self.hub.change(put, remove, revocation=revocation)
+        except slots.SlotError as exc:
+            if exc.code == "oauth_used":
+                raise TokenError("invalid_grant", "already used") from None
+            if exc.code != "hub_unreachable" or not self._hub_has(put):
+                _note_silence(exc)
+                raise
+        self._base = {k: data[k].copy() for k in _KEYS}
+
+    def _hub_has(self, put: dict) -> bool:
+        """After a change that got no answer: True when the Hub has all it was to add, so only the answer was lost.
+        One read; a change that only removes cannot be told this way."""
+        if not put:
+            return False
+        try:
+            state = self.hub.read(_KEYS)
+        except slots.SlotError:
+            return False
+
+        def kept(kind: str, entry: dict) -> dict:    # a client without a secret is stored without the key
+            if kind == "clients" and not entry.get("client_secret"):
+                return {k: v for k, v in entry.items() if k != "client_secret"}
+            return entry
+
+        return all(state[kind].get(key) == kept(kind, entry)
+                   for kind, entries in put.items() for key, entry in entries.items())
+
+    def edit(self) -> _StoreEdit:
+        """Recheck under the lock and undo refused token changes before another request sees them."""
+        return _StoreEdit(self)
 
     def _load(self) -> dict[str, Any]:
         """The stored data; a start never fails for it. An XML file that cannot be read gives an empty store (the
         JSON form is older than the XML one: it could bring back a token that was revoked since) and is kept as
         `oauth.xml.unreadable` by the next save."""
         xp = statexml.xml_path(self.path)
+        self.guard()
         if xp.exists():
+            self.guard()
             d = statexml.read(self.path, mode=0o600, state_owned=False)
             if any(p.startswith(f"{xp} (") for p in statexml.problems()):
                 print(f"{xp.name} cannot be read; starting without sign-ins (reconnect in Claude)",
                       file=sys.stderr, flush=True)
                 return {}
             return d or {}
+        self.guard()
         if not self.path.exists():
             return {}
         try:
+            self.guard()
             d = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(d, dict):
                 raise ValueError("not an object")
@@ -119,18 +278,28 @@ class Store:
             return {}
         try:
             # the old file stays byte for byte (a rollback reads it); 0600: the helper's default mode is 0644
+            self.guard()
             statexml.migrate(self.path, d, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
         except (OSError, statexml.StateXmlError, TypeError, ValueError) as e:
             print(f"{self.path.name} could not be converted ({type(e).__name__}); the next save writes the XML form",
                   file=sys.stderr, flush=True)
         return d
 
-    def save(self) -> None:
-        """Drop expired entries and write atomically; the file is 0600 from the moment it exists."""
+    def save(self, *, revocation: bool = False) -> None:
+        """Drop expired entries and write atomically; the file is 0600 from the moment it exists. `revocation`: the
+        edit only takes tokens away (see `_hub_save`)."""
+        self.guard()
+        if self.in_hub():
+            self._hub_save(revocation=revocation)
+            return
         now = time.time()
+        data = self.d
+        updated = data.copy()
         for k in _EXPIRING:
-            self.d[k] = {t: v for t, v in self.d[k].items() if (v.get("expires_at") or now + 1) > now}
-        statexml.write(self.path, self.d, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
+            updated[k] = {t: v for t, v in data[k].items() if (v.get("expires_at") or now + 1) > now}
+        self.guard()
+        statexml.write(self.path, updated, mode=0o600, state_owned=False, old_format=OLD_FORMAT)
+        data.update(updated)
 
 
 # ---------- OAuth provider ----------
@@ -148,8 +317,9 @@ class Provider:
     approver's answer may be kept `APPROVER_TTL` seconds), off the event loop, so they hold across the toggle going off
     and on."""
 
-    def __init__(self, store: Store, public_url: str, admin_required=None, approver_ok=None):
+    def __init__(self, store: Store, public_url: str, admin_required=None, approver_ok=None, connector_days=None):
         self.store, self.public = store, public_url.rstrip("/")
+        self.connector_days = connector_days      # () -> the days without use now set; None: REFRESH_TTL
         self.admin_required = admin_required
         self.approver_ok = approver_ok
         self._approvers: dict[tuple[str, float], tuple[float, bool]] = {}
@@ -163,6 +333,8 @@ class Provider:
             return hit[1]
         try:
             ok = bool(self.approver_ok(user_id, approved_at, approval))
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - no answer approves nothing
             ok = False
         if len(self._approvers) > 256:
@@ -175,6 +347,8 @@ class Provider:
             return True
         try:
             need = bool(self.admin_required())
+        except datastore_mode.DatastoreRefused:
+            raise
         except Exception:  # noqa: BLE001 - the policy cannot be read: an administrator's approval is asked (fail closed)
             need = True
         if not need:
@@ -191,9 +365,12 @@ class Provider:
         return False
 
     async def _grant_ok(self, entry: dict) -> bool:
-        return await anyio.to_thread.run_sync(self._grant_ok_sync, dict(entry))
+        ok = await anyio.to_thread.run_sync(self._grant_ok_sync, dict(entry))
+        self.store.guard()
+        return ok
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        self.store.guard()
         c = self.store.d["clients"].get(client_id)
         return OAuthClientInformationFull.model_validate(c) if c else None
 
@@ -203,7 +380,7 @@ class Provider:
             log.debug("oauth register refused: invalid_redirect_uri")
             raise RegistrationError("invalid_redirect_uri", "only Claude's connector callback is accepted")
         st = self.store
-        with st.lock:
+        with st.edit():
             # forget clients that never got a token within the hour (abandoned or foreign registrations); when
             # still full, make room by dropping the oldest of those, so a flood can't lock the real connector out
             in_use = {v["client_id"] for v in st.d["refresh"].values()}
@@ -224,6 +401,7 @@ class Provider:
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         st, now = self.store, time.time()
         rid = secrets.token_urlsafe(24)
+        self.store.guard()
         st.pending = {k: v for k, v in st.pending.items() if v["t"] > now - PENDING_TTL}
         if len(st.pending) >= MAX_PENDING:
             log.debug("oauth authorize refused: max_pending")
@@ -235,6 +413,7 @@ class Provider:
 
     async def load_authorization_code(self, client: OAuthClientInformationFull,
                                       authorization_code: str) -> AuthorizationCode | None:
+        self.store.guard()
         c = self.store.d["codes"].get(_h(authorization_code))
         if not c or c["client_id"] != client.client_id or c["expires_at"] < time.time():
             log.debug("oauth code refused: missing_or_expired")
@@ -246,7 +425,7 @@ class Provider:
                                     if k not in ("code", "approved_by", "approved_at", "approval")})
 
     def _issue(self, client_id: str, scopes: list[str], resource: str | None, approved_by: str = "",
-               approved_at: float = 0.0, approval: str = "") -> OAuthToken:
+               approved_at: float = 0.0, approval: str = "", ttl: int = REFRESH_TTL) -> OAuthToken:
         st = self.store
         access, refresh, now = secrets.token_urlsafe(32), secrets.token_urlsafe(40), int(time.time())
         mark = ({"approved_by": approved_by, "approved_at": float(approved_at), "approval": approval}
@@ -254,16 +433,24 @@ class Provider:
         st.d["access"][_h(access)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
                                       "expires_at": now + ACCESS_TTL, **mark}
         st.d["refresh"][_h(refresh)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
-                                        "expires_at": now + REFRESH_TTL, "access": _h(access), **mark}
+                                        "issued_at": now, "expires_at": now + ttl, "access": _h(access), **mark}
         st.save()
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=ACCESS_TTL, refresh_token=refresh,
                           scope=" ".join(scopes))
 
+    async def _refresh_ttl(self) -> int:
+        """The seconds without use a connector lasts, as set now; read off the event loop."""
+        if self.connector_days is None:
+            return REFRESH_TTL
+        return await anyio.to_thread.run_sync(self.connector_days) * 86400
+
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
+        self.store.guard()
         peek = self.store.d["codes"].get(_h(authorization_code.code))
         ok = peek is not None and await self._grant_ok(peek)       # the Hub is asked outside the store's lock
-        with self.store.lock:
+        ttl = await self._refresh_ttl()
+        with self.store.edit():
             c = self.store.d["codes"].pop(_h(authorization_code.code), None)
             if c is None:
                 log.debug("oauth code exchange refused: already_used")
@@ -273,10 +460,11 @@ class Provider:
                 raise TokenError("invalid_grant", "an administrator must approve this connector")
             return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource,
                                str(c.get("approved_by") or ""), float(c.get("approved_at") or 0),
-                               str(c.get("approval") or ""))
+                               str(c.get("approval") or ""), ttl)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         st, key = self.store, _h(refresh_token)
+        self.store.guard()
         r = st.d["refresh"].get(key)
         if not r:
             used = st.d["used"].get(key)
@@ -289,6 +477,11 @@ class Provider:
         if r["client_id"] != client.client_id or r["expires_at"] < time.time():
             log.debug("oauth refresh refused: mismatch_or_expired")
             return None
+        # fewer days count at once: the token's age is held against the days set now (one from before 0.8.3 has no
+        # issue time and was issued REFRESH_TTL before its end)
+        if r.get("issued_at", r["expires_at"] - REFRESH_TTL) + await self._refresh_ttl() < time.time():
+            log.debug("oauth refresh refused: expired_by_setting")
+            return None
         if not await self._grant_ok(r):
             return None
         return RefreshToken(token=refresh_token, client_id=r["client_id"], scopes=r["scopes"],
@@ -297,9 +490,11 @@ class Provider:
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
         st = self.store
+        self.store.guard()
         peek = st.d["refresh"].get(_h(refresh_token.token))
         ok = peek is not None and await self._grant_ok(peek)       # the Hub is asked outside the store's lock
-        with st.lock:
+        ttl = await self._refresh_ttl()
+        with st.edit():
             old = st.d["refresh"].pop(_h(refresh_token.token), None)  # rotate
             if old is None:
                 log.debug("oauth refresh exchange refused: already_used")
@@ -312,19 +507,20 @@ class Provider:
                 raise TokenError("invalid_grant", "an administrator must approve this connector")
             return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource,
                                str(old.get("approved_by") or ""), float(old.get("approved_at") or 0),
-                               str(old.get("approval") or ""))
+                               str(old.get("approval") or ""), ttl)
 
     def _end_client(self, client_id: str) -> None:
         """Revoke every token of a client whose rotated-out refresh token came back (the copy leaked)."""
         st = self.store
-        with st.lock:
+        with st.edit():
             for k in ("access", "refresh"):
                 st.d[k] = {t: v for t, v in st.d[k].items() if v["client_id"] != client_id}
-            st.save()
+            st.save(revocation=True)
         print(f"refresh token replay for client {client_id}: all its tokens revoked; reconnect in Claude",
               file=sys.stderr, flush=True)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
+        self.store.guard()
         a = self.store.d["access"].get(_h(token))
         if not a or a["expires_at"] < time.time():
             log.debug("oauth access token refused: missing_or_expired")
@@ -336,7 +532,7 @@ class Provider:
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         st = self.store
-        with st.lock:
+        with st.edit():
             key = _h(token.token)
             r = st.d["refresh"].pop(key, None)
             st.d["access"].pop(key, None)
@@ -345,7 +541,7 @@ class Provider:
             for k, v in list(st.d["refresh"].items()):  # revoking an access token ends its refresh token too
                 if v.get("access") == key:
                     st.d["refresh"].pop(k)
-            st.save()
+            st.save(revocation=True)
 
 
 def auth_settings(public_url: str) -> AuthSettings:
@@ -380,8 +576,8 @@ def check_passphrase(text: str, file: Path | str) -> bool | None:
 
 
 class Lockout:
-    """At most LOCK_MAX wrong passphrases per LOCK_WINDOW seconds, counted over the whole web module (one shared
-    instance for /login). Global, not per IP: only the LAN can reach the forms anyway.
+    """At most LOCK_MAX (or the limit attempt() is given) wrong passphrases per LOCK_WINDOW seconds, counted over the
+    whole web module (one shared instance for /login). Global, not per IP: only the LAN can reach the forms anyway.
 
     A sign-in calls attempt() before the (slow) passphrase check: the attempt is counted at once, under the lock,
     so parallel guesses cannot all pass the check-then-count gap (A-M1); a right passphrase release()s it."""
@@ -395,12 +591,14 @@ class Lockout:
         now = time.time()
         self.fails[:] = [f for f in self.fails if f[0] > now - self.window]
 
-    def attempt(self) -> int | None:
+    def attempt(self, limit: int | None = None) -> int | None:
         """Count one sign-in attempt; None (and nothing counted) when locked out. Pass the result to release()
-        when the passphrase was right, or the check could not run."""
+        when the passphrase was right, or the check could not run. `limit`: the number now set (None: `max`);
+        0 refuses nothing but still counts, so a limit set again sees the earlier failures."""
+        limit = self.max if limit is None else limit
         with self._lock:
             self._prune()
-            if len(self.fails) >= self.max:
+            if limit and len(self.fails) >= limit:
                 return None
             n = next(self._ids)
             self.fails.append((time.time(), n))
@@ -473,21 +671,24 @@ def _admin_fields() -> str:
                     "inputmode=numeric autocomplete=one-time-code autocapitalize=off spellcheck=false"))
 
 
-def _form(rid: str, error: str | None = None, admin: bool = False) -> str:
-    """The passphrase form: the field with its Show button (signin.js wires it) and the Allow button; with `admin`,
-    an administrator's sign-in before it."""
+def _form(rid: str, error: str | None = None, admin: bool = False, passphrase: bool = True) -> str:
+    """The sign-in form and its Allow button: with `passphrase`, the field with its Show button (signin.js wires
+    it); with `admin`, an administrator's sign-in before it."""
     label, e = _say("signin_passphrase"), html.escape
     err = f"<p class=field__error id=pass-error role=alert>{e(error)}</p>" if error else ""
-    return (f"<form method=post class=standalone__form><input type=hidden name=req value='{e(rid)}'>"
-            + (_admin_fields() if admin else "") +
+    start = (f"<form method=post class=standalone__form><input type=hidden name=req value='{e(rid)}'>"
+             + (_admin_fields() if admin else ""))
+    allow = f"<button class='btn btn--primary standalone__wide' type=submit>{e(_say('common_allow'))}</button></form>"
+    if not passphrase:
+        return start + err + allow
+    return (start +
             f"<div class='field field--secret'><label class=field__label for=pass>{e(label)}</label>"
             "<div class=field__box><input class=field__control id=pass type=password name=passphrase required autofocus "
             f"autocomplete=current-password autocapitalize=off spellcheck=false{' aria-describedby=pass-error aria-invalid=true' if error else ''}>"
             "<button class='btn btn--ghost field__action' type=button aria-controls=pass aria-pressed=false hidden "
             f"data-show='{e(_say('common_show'))}' data-hide='{e(_say('common_hide'))}' "
             f"data-show-name='{e(_say('signin_show'))}' data-hide-name='{e(_say('signin_hide'))}'>"
-            f"{e(_say('common_show'))}</button></div>{err}</div>"
-            f"<button class='btn btn--primary standalone__wide' type=submit>{e(_say('common_allow'))}</button></form>")
+            f"{e(_say('common_show'))}</button></div>{err}</div>" + allow)
 
 
 def _lan_path(path: str) -> bool:
@@ -526,22 +727,46 @@ def lan_only(app: Any, lan_cidrs: Iterable[str]) -> Any:
 
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
-        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
-        return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable, busy_reason
+        return (isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
+                or busy_reason(exc) is not None)
     except Exception:  # noqa: BLE001
         return False
 
 
-def _db_unavailable_text() -> str:
+def _db_unavailable_text(rights: bool = False) -> str:
     from ..station.page import catalogue_text
 
+    if rights:    # the database answers: the text must not say that it is away
+        from ..enterprise.store import refused
+        return datastore_mode.db_unavailable_text(refused.sign_in_words())
     cat = pages.catalogue(_shared())
     if "ent_db_unavailable_banner" in cat:
-        return pages.text(cat, "ent_db_unavailable_banner")
-    return catalogue_text(
+        return datastore_mode.db_unavailable_text(pages.text(cat, "ent_db_unavailable_banner"))
+    return datastore_mode.db_unavailable_text(catalogue_text(
         "ent_db_unavailable_banner",
         "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
-    )
+    ))
+
+
+def _db_page(path: str, exc: BaseException | None = None, *, busy: bool = False) -> HTMLResponse:
+    """The sign-in page's 503 for the database: a busy one (`exc`, or `busy` when the Hub said so) says to try again."""
+    if exc is not None:
+        try:
+            from ..enterprise.store.errors import busy_reason
+            busy = busy_reason(exc) is not None
+        except ImportError:
+            pass
+    if not busy:
+        try:
+            from ..enterprise.store.errors import rights_refused
+        except ImportError:
+            rights_refused = lambda _exc: False  # noqa: E731 - no Enterprise store, no rights to refuse
+        return _page(_db_unavailable_text(rights_refused(exc)), 503, path=path)
+    page = _page(_say("ent_db_busy"), 503, path=path)
+    page.headers["Retry-After"] = "2"
+    page.headers["Cache-Control"] = "no-store"
+    return page
 
 
 def _admins_local_only_text() -> str:
@@ -557,10 +782,13 @@ def _admins_local_only_text() -> str:
 
 
 def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, lan_cidrs: Iterable[str] = (),
-                 lockout: Lockout, admin_required=None, admin_check=None) -> list[Route]:
+                 lockout: Lockout, admin_required=None, admin_check=None, tries=None,
+                 passphrase_needed=None) -> list[Route]:
     """The /login page that turns a pending /authorize request into a code. It checks the LAN itself too (with no
     lan_cidrs only loopback counts as home). `lockout` is the web module's one Lockout, which counts every wrong passphrase
-    (and every refused administrator sign-in). `admin_required()` True (the Enterprise module's multi-user login is on):
+    (and every refused administrator sign-in). `tries()` is the number of them now allowed (0: no limit; None:
+    LOCK_MAX) and `passphrase_needed()` whether allowing asks for the passphrase (None: it does); both are asked
+    at each use, so a saved setting counts without a restart. `admin_required()` True (the Enterprise module's multi-user login is on):
     the approval also needs an administrator's sign-in, `admin_check(username, password, code, client)` -> None when
     the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
     or `{"id": <account id>}` for the same with the approver's identity (recorded on the grant, F-069), else the
@@ -573,7 +801,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         try:
             return bool(admin_required())
         except Exception as exc:  # noqa: BLE001 - DB outage -> 503; other policy errors fail closed
-            if _is_store_unavailable(exc):
+            if datastore_mode.refusal_from(exc) is not None or _is_store_unavailable(exc):
                 raise
             log.warning("login: the enterprise policy cannot be read; an administrator's sign-in is asked")
             return True
@@ -585,6 +813,12 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         if request.method == "POST" and request.headers.get("origin") != origin:  # another site posting via a browser
             log.debug("login refused: bad_origin")
             return _page(_say("signin_elsewhere"), 403)
+        if request.method == "POST":
+            try:    # the limit is checked while the body arrives, before it is parsed
+                request._body = await http_body.read_bytes(request, http_body.DEFAULT_JSON_CAP)
+            except http_body.BodyTooLarge:
+                log.debug("login refused: body_too_large")
+                return _page([http_body.too_large_text()], 413)
         form = await request.form() if request.method == "POST" else {}
         rid = str(form.get("req") or request.query_params.get("req", ""))
         pend = store.pending.get(rid)
@@ -595,25 +829,35 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         try:
             admin = await anyio.to_thread.run_sync(need_admin)
         except Exception as exc:  # noqa: BLE001
+            mode_refused = datastore_mode.refusal_from(exc)
+            if mode_refused is not None:
+                fields = datastore_mode.refusal_fields(mode_refused)
+                return _page([fields["message"], fields["action"]], 503, path=request.url.path)
             if _is_store_unavailable(exc):
                 log.warning("login: Enterprise database unavailable while reading policy")
-                return _page(_db_unavailable_text(), 503, path=request.url.path)
+                return _db_page(request.url.path, exc)
             raise
         intro = [_say("signin_text")] + ([_say("signin_admin_text")] if admin else [])
+        needed = True if passphrase_needed is None else await anyio.to_thread.run_sync(passphrase_needed)
+        page_form = functools.partial(_form, rid, passphrase=needed)
         if request.method == "GET":
-            return _page(intro, **ask, form=_form(rid, admin=admin))
-        attempt = lockout.attempt()             # counted before the check (A-M1)
-        if attempt is None:
-            log.debug("login refused: lockout")
-            return _page(_say("signin_too_many"), 429)
-        ok = await anyio.to_thread.run_sync(check_passphrase, str(form.get("passphrase", "")), passphrase_file)
-        if ok is None:
-            lockout.release(attempt)
-            log.debug("login refused: passphrase_not_set")
-            return _page(_say("signin_not_set"), 503)
-        if not ok:
-            log.debug("login refused: wrong_passphrase")
-            return _page(intro, 401, **ask, form=_form(rid, _say("signin_wrong"), admin=admin))
+            return _page(intro, **ask, form=page_form(admin=admin))
+        attempt = None                          # nothing to guess: neither a passphrase nor an administrator's sign-in
+        if needed or admin:
+            limit = None if tries is None else await anyio.to_thread.run_sync(tries)
+            attempt = lockout.attempt(limit)    # counted before the check (A-M1)
+            if attempt is None:
+                log.debug("login refused: lockout")
+                return _page(_say("signin_too_many"), 429)
+        if needed:
+            ok = await anyio.to_thread.run_sync(check_passphrase, str(form.get("passphrase", "")), passphrase_file)
+            if ok is None:
+                lockout.release(attempt)
+                log.debug("login refused: passphrase_not_set")
+                return _page(_say("signin_not_set"), 503)
+            if not ok:
+                log.debug("login refused: wrong_passphrase")
+                return _page(intro, 401, **ask, form=page_form(_say("signin_wrong"), admin=admin))
         approved_by, approved_at, approval = "", 0.0, ""
         if admin:
             refused = "signin_admin_wrong"
@@ -626,13 +870,28 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                     if _is_store_unavailable(exc):
                         lockout.release(attempt)
                         log.warning("login: Enterprise database unavailable during administrator check")
-                        return _page(_db_unavailable_text(), 503, path=request.url.path)
+                        return _db_page(request.url.path, exc)
+                    mode_refused = datastore_mode.refusal_from(exc)    # the database mode refuses
+                    if mode_refused is not None:
+                        lockout.release(attempt)
+                        log.warning("login: the database mode refuses the administrator check (%s)",
+                                    mode_refused.reason)
+                        fields = datastore_mode.refusal_fields(mode_refused)
+                        return _page([fields["message"], fields["action"]], 503, path=request.url.path)
                     log.exception("login: the administrator sign-in could not be checked")
                     refused = "signin_admin_unreachable"
-            if refused == "ent_db_unavailable_banner":
+            if refused in ("ent_db_unavailable_banner", "ent_db_rights_banner"):
                 lockout.release(attempt)
                 log.warning("login: Enterprise database unavailable reported by Hub")
-                return _page(_db_unavailable_text(), 503, path=request.url.path)
+                return _page(_db_unavailable_text(refused == "ent_db_rights_banner"), 503, path=request.url.path)
+            if refused == "ent_db_unconfirmed":    # not a wrong sign-in: it may have gone through
+                lockout.release(attempt)
+                log.warning("login: the Hub did not confirm a change of the administrator sign-in")
+                return _page(intro, 500, **ask, form=page_form(_say(refused), admin=True))
+            if refused == "ent_db_busy":
+                lockout.release(attempt)
+                log.warning("login: Enterprise database busy reported by Hub")
+                return _db_page(request.url.path, busy=True)
             if isinstance(refused, dict):       # accepted, with the approver's account id (F-069)
                 approved_by, approval = str(refused.get("id") or ""), str(refused.get("approval") or "")
                 try:
@@ -643,21 +902,27 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             if refused is not None:
                 log.debug("login refused: administrator sign-in (%s)", refused)
                 if refused == "ent_auth_admins_local_only_denied":
-                    return _page(intro, 403, **ask, form=_form(rid, _admins_local_only_text(), admin=True))
-                return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
+                    return _page(intro, 403, **ask, form=page_form(_admins_local_only_text(), admin=True))
+                return _page(intro, 401, **ask, form=page_form(_say(refused), admin=True))
         lockout.release(attempt)
-        store.pending.pop(rid, None)
         p, now = pend["params"], time.time()
         code = secrets.token_urlsafe(32)
-        with store.lock:
-            store.d["codes"][_h(code)] = {"scopes": p.get("scopes") or [SCOPE], "expires_at": now + CODE_TTL,
-                                          "client_id": pend["client_id"], "code_challenge": p["code_challenge"],
-                                          "redirect_uri": p["redirect_uri"],
-                                          "redirect_uri_provided_explicitly": p["redirect_uri_provided_explicitly"],
-                                          "resource": p.get("resource"),
-                                          **({"approved_by": approved_by, "approved_at": approved_at or now,
-                                              "approval": approval} if approved_by else {})}
-            store.save()
+        try:
+            with store.edit():
+                store.d["codes"][_h(code)] = {"scopes": p.get("scopes") or [SCOPE], "expires_at": now + CODE_TTL,
+                                              "client_id": pend["client_id"], "code_challenge": p["code_challenge"],
+                                              "redirect_uri": p["redirect_uri"],
+                                              "redirect_uri_provided_explicitly": p["redirect_uri_provided_explicitly"],
+                                              "resource": p.get("resource"),
+                                              **({"approved_by": approved_by, "approved_at": approved_at or now,
+                                                  "approval": approval} if approved_by else {})}
+                store.save()
+        except datastore_mode.DatastoreRefused as exc:
+            fields = datastore_mode.refusal_fields(exc)
+            return _page([fields["message"], fields["action"]], 503, path=request.url.path)
+        except slots.SlotError as exc:    # the Hub did not take the code: nothing was approved
+            return _page([str(exc)], 503, path=request.url.path)
+        store.pending.pop(rid, None)
         return RedirectResponse(construct_redirect_uri(p["redirect_uri"], code=code, state=p.get("state")), 302)
 
     return [Route("/login", login, methods=["GET", "POST"])]

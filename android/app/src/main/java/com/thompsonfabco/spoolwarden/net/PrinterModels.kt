@@ -163,7 +163,7 @@ internal object LenientPending : KSerializer<SlotPending?> {
 
 /**
  * [say] is how the slot is spoken (`["external", "left"]`); [present] / [reading] are null when unknown. Older
- * servers send none of the three. [pending] is a spool waiting to load into this empty slot.
+ * servers send none of the three. [sensorEmpty]: a spool is set and the printer's sensor reads empty. [pending] is a spool waiting to load into this empty slot.
  */
 @Serializable
 data class AmsSlot(
@@ -176,6 +176,7 @@ data class AmsSlot(
     @Serializable(with = SayWords::class) val say: List<String> = emptyList(),
     @Serializable(with = LenientNullableBool::class) val present: Boolean? = null,
     @Serializable(with = LenientNullableBool::class) val reading: Boolean? = null,
+    @SerialName("sensor_empty") @Serializable(with = LenientBool::class) val sensorEmpty: Boolean = false, // the slot's filament sensor reads empty
     @Serializable(with = LenientPending::class) val pending: SlotPending? = null,
     /** The Hub can see a spool go into this slot, so Auto may choose it; older servers send none (false). */
     @Serializable(with = LenientBool::class) val watchable: Boolean = false,
@@ -228,6 +229,7 @@ data class PrinterStatus(
     val temps: Temps = Temps(),
     val ams: List<AmsUnit> = emptyList(),
     val hms: List<HmsAlert> = emptyList(),
+    val reused: List<String> = emptyList(),  // slots whose spool number another spool had before, in the Hub's words
     val light: String? = null,
     @Serializable(with = LenientNullableLong::class) val updated: Long? = null,
 )
@@ -424,6 +426,8 @@ data class UnloadResult(
 /**
  * One line of `GET /api/printers/{id}/usage`. [id] may be sent as a number or a string; it is kept as text.
  * [observe]: only logged, nothing was taken off a spool. [error] is a code when the deduction could not be made.
+ * [attempt] is there when the error is `deduction_uncertain` and the owner can say what happened; [why] with it when
+ * nothing was sent yet, for example `other_spool`.
  */
 @Serializable
 data class UsageEntry(
@@ -436,6 +440,8 @@ data class UsageEntry(
     val observe: Boolean = false,
     val undone: Boolean = false,
     val error: String? = null,
+    @Serializable(with = LenientNullableInt::class) val attempt: Int? = null,   // the number an answer names
+    val why: String? = null,   // what the Hub does not know, as a code
 )
 
 /** A position the owner can load from; [id] is its slot label. [status]: `pending`, `confirmed`, `by_hand`, `skipped`. */

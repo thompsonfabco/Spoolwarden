@@ -331,7 +331,8 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
     """Build every preset into `out_dir/base`; returns (manifest, updated lines). `snapshot` = the installed
     build's folder; `partial` = a build whose install stopped part-way (its values in live are not edits);
     `owner_edits` = {inapp: {preset: {key: value}}, notes: {preset: [lines]}} saved when the sync PC changed
-    with no snapshot and no partial build it is the record of the owner's edits and note lines.
+    or a new PC reported an older build than the one they are from. With no partial build it is the record of the
+    owner's edits and note lines, instead of the snapshot's.
     `orca` (None: Bambu Studio only, the manifest exactly as before the Orca target) adds the Orca tree
     `out_dir/orca/` (see `OrcaTarget`)."""
     out_dir = Path(out_dir)
@@ -343,7 +344,7 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
     carried: dict[str, dict] = {}
     recorded = _recorded(partial) if partial is not None else _recorded(snapshot)
     kept_notes: dict[str, list[str]] = {}
-    if snapshot is None and isinstance(owner_edits, dict):
+    if isinstance(owner_edits, dict):
         if partial is None:
             rec = owner_edits.get("inapp")
             recorded = {n: v for n, v in rec.items() if isinstance(n, str) and isinstance(v, dict)} \
@@ -381,19 +382,29 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
 
     ls = _copy_lines(lines)
     before = set(ls)
+    bambu = bool(store.names())     # False: a PC with only Orca Slicer (no Bambu Studio preset is built)
+    parents = store                 # where a line's Bambu parent is looked up
+    if not bambu:                   # Orca's BBL presets name the same parents; None: the library hint or Generic
+        ostore = orca.store if orca is not None else None
+        parents = ostore.bbl if ostore is not None and ostore.bbl.names() else None
     groups: dict[str, list[dict]] = {}
     for f in filaments:                     # one at a time: one odd filament never breaks the build
         try:
-            for lid, fs in lines_mod.group([f], ls, library=library, store=store, used_fids=used).items():
+            for lid, fs in lines_mod.group([f], ls, library=library, store=parents, used_fids=used).items():
                 groups.setdefault(lid, []).extend(fs)
         except Exception as e:
             fid = f.get("id") if isinstance(f, dict) else None
             problems.append(f"filament {fid}: skipped ({e.__class__.__name__}: {e})")
+    unnamed = [str(f.get("id")) for f in filaments
+               if isinstance(f, dict) and not f.get("archived") and not lines_mod._vendor(f)]
+    if unnamed:
+        problems.append(f"filament {', '.join(unnamed[:20])}{' and more' if len(unnamed) > 20 else ''}: no maker, so no Bambu "
+                        "Studio or Orca Slicer preset; give it a maker in the inventory")
     new_lines = set(ls) - before
     for line in list(ls.values()):
         if line.parent_source != "user":
             try:
-                lines_mod.rechoose(line, store, library=library)
+                lines_mod.rechoose(line, parents, library=library)
             except Exception as e:
                 problems.append(f"{line.line_id}: parent not re-checked ({e.__class__.__name__}: {e})")
     if orca is not None and orca.store is not None:
@@ -423,7 +434,7 @@ def build_all(*, filaments: list[dict], models: list[str], store: Store, library
         fs = groups[lid]
         ids = sorted({f["id"] for f in fs if isinstance(f.get("id"), int) and not isinstance(f["id"], bool)})
         try:
-            built = _build_line(line, fs, ids, printers=printers, store=store, library=library,
+            built = [] if not bambu else _build_line(line, fs, ids, printers=printers, store=store, library=library,
                                 live_preset=live_preset, live_by_cf=live_by_cf, snap_cf=snap_cf, ls=ls,
                                 snapshot=snapshot, seen_live=seen_live, snap_names=snap_names,
                                 deleted_before=deleted_before, restore=restore_deleted, reset=reset,
@@ -571,6 +582,16 @@ def _lineage(parent, template, lookup, fields, sources, edited):
             "fields": {key: "slicer_edit" if key in edited else sources.get(key, "generator") for key in fields}}
 
 
+def _summary(line: Line, sv, *held: dict | None) -> str:
+    """The first line of a preset's notes. A preset the slicer already holds (`held`: its copies) keeps the earlier
+    words: new words alone would list it as changed."""
+    start = "One profile for every "
+    earlier = any(text.startswith(start) and " colour in Spoolman (" in text
+                  for cfg in held if cfg for text in inapp.notes_text(cfg.get("filament_notes")).splitlines())
+    name = "Spoolman" if earlier else "Spoolwarden"
+    return f"{start}{line.vendor} {line.product} colour in {name} ({sv.colors})."
+
+
 def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, parent: str, sv, material, btype,
                   entry, ids, *, store: Store, lookup=None, live_preset, snapshot, base_out: Path, user_id: str, now: float,
                   problems, clamps, edits, recorded: dict | None = None, partial: Path | None = None,
@@ -599,14 +620,14 @@ def _build_preset(line: Line, name: str, printer: str, chamber, nozzle: str, par
                          log=clamps, material=material, sources=sources, local=lookup.local if lookup else None)
     protected = values.apply_spoolman(cfg, sv, variants=variants, template=template)
     sources.update(dict.fromkeys(protected, "inventory"))
-    # 7 (before 5, so the owner's note lines go above the ids line). Notes in the Decision's order.
-    summary = f"One profile for every {line.vendor} {line.product} colour in Spoolman ({sv.colors})."
-    spec = values.spec_notes(entry)
-    cfg["filament_notes"] = "\n".join([summary] + ([spec] if spec else [])
-                                      + [f"{inapp.IDS_PREFIX} {', '.join(str(i) for i in ids)}"])
     # 5. in-app edits
     installed = _read_json(Path(snapshot) / "base" / f"{name}.json") if snapshot is not None else None
     live_cfg, live_info = live_preset(name)
+    # 7 (before the edits are kept, so the owner's note lines go above the ids line). Notes in the Decision's order.
+    summary = _summary(line, sv, installed, live_cfg)
+    spec = values.spec_notes(entry)
+    cfg["filament_notes"] = "\n".join([summary] + ([spec] if spec else [])
+                                      + [f"{inapp.IDS_PREFIX} {', '.join(str(i) for i in ids)}"])
     half = _read_json(Path(partial) / "base" / f"{name}.json") if partial is not None else None
     mine = inapp.keep_edits(cfg, installed, live_cfg, edits, recorded=recorded, partial=half, notes=notes)
     _fit_variants(cfg, mine, variants, (live_cfg or {}).get("filament_extruder_variant"), edits)
@@ -698,6 +719,11 @@ class OrcaTarget:
     live_fresh: bool = True     # False: `live` predates the installed build: never diffed, see _build_orca
 
 
+# the one problem of an Orca upload without any BBL preset (an older PC Sync beside a packed Orca Slicer); the same
+# words as the catalogue's presets_orca_no_bambu, by which the Hub page translates it
+ORCA_NO_BAMBU = "Slicer Sync sent no Bambu presets from Orca Slicer; update Slicer Sync and check that Orca Slicer has a Bambu Lab printer"
+
+
 def _label(name: str) -> str:
     if name.startswith("Bambu Lab "):
         return name[len("Bambu Lab "):]
@@ -770,10 +796,10 @@ def orca_preset_name(line: Line, printer: OrcaPrinter, nozzle: str) -> str:
 
 def _orca_recorded(t: OrcaTarget) -> tuple[dict[str, dict], dict[str, list[str]]]:
     """(the Orca in-app record to start from, the owner's saved Orca note lines): the partial build's record,
-    else the installed build's, else (a new sync PC, build-step) the owner's kept record and note lines."""
+    else (a new sync PC, build-step) the owner's kept record and note lines, else the installed build's."""
     if t.partial is not None:
         return _recorded(t.partial, "orca_inapp"), {}
-    if t.snapshot is not None:
+    if t.snapshot is not None and t.owner_edits is None:
         return _recorded(t.snapshot, "orca_inapp"), {}
     oe = t.owner_edits if isinstance(t.owner_edits, dict) else {}
     rec, nts = oe.get("inapp"), oe.get("notes")
@@ -822,6 +848,8 @@ def _build_orca(t: OrcaTarget, *, groups: dict[str, list[dict]], ls: LineSet, li
             cache[name] = t.live.preset(name)
         return cache[name]
 
+    if active and any(p.bambu for p in t.printers) and not t.store.bbl.names():
+        problems.append(ORCA_NO_BAMBU)
     if active:
         out_tree = Path(out_dir) / ORCA
         out_tree.mkdir(parents=True, exist_ok=True)
@@ -871,8 +899,8 @@ def _build_orca_line(line: Line, fs: list[dict], ids: list[int], *, t: OrcaTarge
     unsafe: set[str] = set()
     for p in t.printers:
         if p.bambu:
-            if line.bambu_parent is None:
-                continue                                # reported by lines.problems
+            if line.bambu_parent is None or not store.bbl.names():
+                continue                                # reported by lines.problems, or by _build_orca
             listed = store.bbl.nozzles_for(line.bambu_parent, p.name)
             sizes = [n for n in listed if (n in p.nozzles if p.nozzles else n != "0.2")]
             if not listed:
@@ -998,12 +1026,12 @@ def _build_orca_preset(line: Line, name: str, p: OrcaPrinter, nozzle: str, paren
     if isinstance(fid, str) and fid:
         sources["filament_id"] = "slicer_edit"
         cfg["filament_id"] = fid                    # the owner's preset keeps its filament id (adoption)
-    summary = f"One profile for every {line.vendor} {line.product} colour in Spoolman ({sv.colors})."
+    # 4. in-app edits
+    installed = _read_json(Path(t.snapshot) / ORCA / f"{name}.json") if t.snapshot is not None else None
+    summary = _summary(line, sv, installed, live_cfg)
     spec = values.spec_notes(entry)
     cfg["filament_notes"] = "\n".join([summary] + ([spec] if spec else [])
                                       + [f"{inapp.IDS_PREFIX} {', '.join(str(i) for i in ids)}"])
-    # 4. in-app edits
-    installed = _read_json(Path(t.snapshot) / ORCA / f"{name}.json") if t.snapshot is not None else None
     half = _read_json(Path(t.partial) / ORCA / f"{name}.json") if t.partial is not None else None
     # a stale live folder is not diffed: the installed copy stands in for it, so only the record and
     # the installed note lines are carried

@@ -16,7 +16,7 @@ from spoolwarden.bridge.registry import Printer
 from spoolwarden.profiles import builds, lines as lines_mod
 
 import test_generate as TG
-from test_builds import FakeSm, SUNLU, system_zip, zip_of
+from test_builds import FakeSm, SUNLU, orca_system_zip, system_zip, zip_of
 
 ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 LID = "sunlu--pla-plus-2-0"
@@ -95,7 +95,8 @@ def test_state_before_any_sync(c):
     assert r.json() == {"owner": None, "you": device_of(tok), "user_id": None, "live_hash": None,
                         "system_hash": None, "orca_live_hash": None, "orca_system_hash": None, "orca_target": False,
                         "build": None, "accepted_updates": None,
-                        "last_attempt": None, "installed": None, "rebuild_requested": None}
+                        "last_attempt": None, "installed": None,
+                        "installed_trees": {"base": None, "orca": None}, "rebuild_requested": None}
 
 
 def test_live_upload_state_and_rebuild(c):
@@ -188,6 +189,56 @@ def test_second_device_is_other_pc(c, sm):
         assert r.json()["owner"] == device_of(a)
     st = c.get("/api/sync/state", headers=auth(b)).json()
     assert st["owner"] == device_of(a) and st["you"] == device_of(b)
+
+
+def test_paired_again_the_unchanged_folder_is_asked_for_and_a_second_pc_stays_out(c, sm):
+    old = token()
+    assert put_zip(c, old, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    assert put_zip(c, old, "live", zip_of({"X @SV08 MAX 0.4.json": "{}"}), "?target=orca").status_code == 200
+    assert put_zip(c, old, "system", orca_system_zip(), "?target=orca").status_code == 200
+    built(c, old, sm)
+    st = c.get("/api/sync/state", headers=auth(old)).json()
+    assert all(st[k] for k in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash")), st
+    assert pairing.revoke(device_of(old))
+    new, second = token(), token()
+    st = c.get("/api/sync/state", headers=auth(new)).json()
+    assert st["owner"] is None
+    assert [st[k] for k in ("live_hash", "system_hash", "orca_live_hash", "orca_system_hash")] == [None] * 4
+    h = put_zip(c, new, "live", zip_of({"base/x.json": "{}"})).json()["live_hash"]
+    st = c.get("/api/sync/state", headers=auth(second)).json()
+    assert st["owner"] == device_of(new) and st["live_hash"] == h
+    assert put_zip(c, second, "live", zip_of({"base/y.json": "{}"})).status_code == 409
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_an_install_reported_before_the_first_upload_is_kept(c, sm, forgotten):
+    """An older PC sync on a fresh PC reports its install first; its upload makes it the sync PC afterwards."""
+    old = token()
+    assert put_zip(c, old, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    stamp = built(c, old, sm)
+    if forgotten:
+        assert c.post("/api/sync/installed", json={"stamp": stamp}, headers=auth(old)).status_code == 200
+    assert pairing.revoke(device_of(old))
+    new = token()
+    assert c.post("/api/sync/installed", json={"stamp": stamp}, headers=auth(new)).status_code == 200
+    assert put_zip(c, new, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    assert c.get("/api/sync/state", headers=auth(new)).json()["installed"]["stamp"] == stamp
+
+
+def test_a_new_pc_does_not_inherit_a_forgotten_pcs_install(c, sm):
+    old = token()
+    assert put_zip(c, old, "live", zip_of({"base/x.json": "{}"})).status_code == 200
+    stamp = built(c, old, sm)
+    (config.paths().state / "profiles" / "builds" / stamp / "orca").mkdir()   # "orca" counts for an orca/ tree
+    body = {"stamp": stamp, "trees": ["base", "orca"], "install_id": "a" * 8}
+    assert c.post("/api/sync/installed", json=body, headers=auth(old)).status_code == 200
+    assert pairing.revoke(device_of(old))
+    new = token()
+    body = {"stamp": stamp, "install_id": "b" * 8}                            # a new PC, without Orca Slicer
+    assert c.post("/api/sync/installed", json=body, headers=auth(new)).status_code == 200
+    rec = builds._state_obj(config.paths().state / "profiles" / "installed.json")
+    assert rec["device_id"] == device_of(new) and rec["install_ids"] == ["b" * 8]
+    assert not [k for k in rec if k.startswith("orca_")], rec
 
 
 def test_other_pc_refused_before_the_body_is_read(c, monkeypatch):

@@ -252,7 +252,9 @@ ENTERPRISE_PER_FILE = {
     "enterprise/sessions.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},    # the root helper's unix socket
     "enterprise/auth/helper_client.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},  # the root helper's unix socket
     "enterprise/store/drill.py": {"socket": {"socket", "AF_INET"}},            # binds 127.0.0.1:0 to pick a free port
+    "enterprise/store/restore/stall.py": {"socket": {"socket", "SHUT_RDWR"}},  # shuts a stalled database socket
     "enterprise/siem/formatters.py": {"socket": {"gethostname"}},              # the syslog HOSTNAME field
+    "enterprise/store/inventory_repo/window.py": {"socket": {"gethostname"}},  # names the maintenance window's holder
     "enterprise/siem/transport.py": {"socket": {"create_connection"},          # the test seam (compared, never
                                      "urllib.request": {"urlopen"}},           # called)
     "enterprise/acme_client.py": {"urllib.request": {"urlopen"}},              # the _ORIG_URLOPEN test seam
@@ -262,13 +264,17 @@ ENTERPRISE_PER_FILE = {
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
 # Reviewed network uses outside the Enterprise egress wrapper, with their destination or purpose.
 OUTSIDE = {
+    "progress.py": "the systemd notify socket of its own unit (AF_UNIX): asks for more time while work moves",
     "operations_assurance.py": "opt-in Hub diagnostics for the configured inventory endpoint",
     "webhook_transport.py": "validated HTTPS webhook delivery to a public destination pinned after DNS resolution",
     "webhooks.py": "HTTPException classification for outbound webhook delivery",
     "native_inventory_service.py": "loopback inventory or scoped Moonraker ingress (mTLS or registered private peers)",
+    "inventory/observations.py": "the native inventory service on loopback (127.0.0.1), without environment proxies",
+    "readiness.py": "the native inventory service's readiness on loopback (127.0.0.1), without environment proxies",
     "inventory_migration.py": "read-only capture and identity checks on fixed local inventory ports",
     "moonraker_takeover.py": "resolve registered printer names before validating and pinning one private IPv4 peer",
     "__main__.py": "uvicorn serving the Hub",
+    "datastore_status.py": "asyncio tasks and events for the status sign-in lookups; no connection",
     "_vendor/segno/__init__.py": "vendored QR library",
     "apply/executor.py": "apply-time health checks and resolve()",
     "apply/station_sync.py": "Weigh Station sync checks",
@@ -281,6 +287,7 @@ OUTSIDE = {
     "bridge/klipper/discovery.py": "printers on the LAN",
     "bridge/klipper/moonraker.py": "printers on the LAN",
     "bridge/klipper/usage.py": "printers on the LAN",
+    "reused_usage.py": "resolves the added Klipper printers' names to their addresses; no connection",
     "bridge/tlspin.py": "printers on the LAN",
     "cli/cmd_certs.py": "the command line's local certificate checks",
     "cli/context.py": "the command line's local HTTP checks",
@@ -289,6 +296,7 @@ OUTSIDE = {
     "core/plugins.py": "plugin discovery (importlib)",
     "csv_io.py": "Spoolman export",
     "hostaddr.py": "this machine",
+    "hub_jobs.py": "the Hub's unix socket for the catalog update job",
     "hubport.py": "a free local port",
     "intake.py": "the Claude label reader (Anthropic API)",
     "klipper_cli.py": "Moonraker on the LAN",
@@ -306,9 +314,11 @@ OUTSIDE = {
     "release.py": "the signed release download",
     "report.py": "this machine's name",
     "setup_console/voice_tab.py": "the Hub page's local checks",
+    "helper/_jobs.py": "pinned HTTPS readiness probe to 127.0.0.1 /setup without proxies or redirects",
     "helper/ops_certs.py": "the root helper's ACME/certificate checks",
     "helper/protocol.py": "the root helper's unix socket",
     "helper/server.py": "the root helper's unix socket",
+    "port_handoff.py": "temporary inbound job status on 0.0.0.0 at the old port with private socketpair control",
     "inventory_client.py": "the inventory service",      # the client moved here from spoolman.py
     "setup_page/proxy.py": "this machine",
     "station/__main__.py": "the Weigh Station",
@@ -513,6 +523,10 @@ def test_outbound_network_access_is_only_in_the_egress_wrapper():
 LOOPBACK_PORT_SEAMS = {("enterprise/store/drill.py", "_loopback_port")}
 
 
+# functions that may wrap an already open database socket only to shut it down (a stalled server never answers)
+SHUTDOWN_SEAMS = {("enterprise/store/restore/stall.py", "cut")}
+
+
 def test_the_allowed_seams_hold():
     """The names ENTERPRISE_ALLOWED lets through are harmless only as used: socket.socket with AF_UNIX (the root
     helper) or, in LOOPBACK_PORT_SEAMS only, AF_INET bound to 127.0.0.1 port 0, socket.create_connection never called, urlopen only beside the _ORIG_URLOPEN seam, every wrap_socket and
@@ -535,6 +549,11 @@ def test_the_allowed_seams_hold():
                     assert binds and all(ast.unparse(b.args[0]) == "('127.0.0.1', 0)" for b in binds), (rel, fn.name)
                     assert not any(ast.unparse(b.func).split(".")[-1] in {"connect", "connect_ex", "send",
                                                                           "sendto", "sendall", "listen"}
+                                   for b in calls), (rel, fn.name)
+                elif text == "socket.socket" and (rel, fn.name) in SHUTDOWN_SEAMS:
+                    assert not c.args and [k.arg for k in c.keywords] == ["fileno"], (rel, fn.name)
+                    assert not any(ast.unparse(b.func).split(".")[-1] in {"connect", "connect_ex", "send", "sendto",
+                                                                          "sendall", "recv", "bind", "listen"}
                                    for b in calls), (rel, fn.name)
                 elif text == "socket.socket":
                     assert c.args and ast.unparse(c.args[0]) == "socket.AF_UNIX", (rel, fn.name)

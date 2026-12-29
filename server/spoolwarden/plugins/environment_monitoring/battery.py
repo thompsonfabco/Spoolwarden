@@ -1,10 +1,12 @@
 """Paired detector status; expiration changes freshness without clearing the low latch."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import time
 
-from ... import config, demo, events, event_sink, modules, operational_state
+from ... import config, datastore_mode, demo, events, event_sink, modules, moved_store, operational_state
+from ...enterprise.store.repos import operations_b
 from ...telemetry_history import snapshot_lock
 from ...telemetry_ingress import IngressDenied
 from . import observations
@@ -14,6 +16,24 @@ KIND = "extension.environment_monitoring.battery_low"  # Momentary existing-chan
 
 def _path():
     return demo.where(config.paths().state / "environment/battery.json", "environment/battery.json")
+
+
+def _rows(path):
+    if moved_store.in_database("O11"):
+        with moved_store.read() as tx:
+            return operations_b.batteries(tx)
+    datastore_mode.guard_store("O11", path)
+    return operational_state.read(path, {})
+
+
+def _save(path, rows, device):
+    """Save `rows`, of which only `device`'s entry changed."""
+    if moved_store.in_database("O11"):
+        with moved_store.write() as tx:
+            operations_b.put_battery(tx, device, rows[device])
+        return
+    datastore_mode.guard_store("O11", path)
+    operational_state.write(path, rows)
 
 
 def settings(body):
@@ -32,13 +52,23 @@ def _window(value):
 
 def present(binding, *, now=None):
     now = time.time() if now is None else now
-    state = operational_state.read(_path(), {}).get(binding["device"], {})
+    state = _rows(_path()).get(binding["device"], {})
     policy = binding.get("battery")
     if not policy or state.get("epoch") != binding["epoch"] or state.get("policy") != policy:
         return {"status": "unknown", "reported_at": None, "last_low_at": None}
     current = "reported_low" if state["low"] else "no_low_warning"
     return {"status": current if 0 <= now - state["reported_at"] <= policy["fresh_s"] else "unknown",
             "reported_at": state["reported_at"], "last_low_at": state.get("last_low_at")}
+
+
+def _publish_and_clear(path, rows, device, entry):
+    """Send `entry`'s pending low-battery event and save the entry without it. In the database both commit together
+    (T05-4); in the files the event goes first, and a stop before the save is caught by the look-up in `_publish`."""
+    with (moved_store.write() if moved_store.in_database("O11") else contextlib.nullcontext()):
+        _publish(entry["pending"])
+        entry.pop("pending")
+        rows[device] = entry
+        _save(path, rows, device)
 
 
 def ingest(device, payload, *, now=None):
@@ -63,15 +93,13 @@ def ingest(device, payload, *, now=None):
         if reported < observations.parse_utc(binding["effective_at"]).timestamp():
             raise ValueError("Detector report predates its configuration")
         path = _path()
-        with snapshot_lock(path):
-            rows = operational_state.read(path, {})
+        with snapshot_lock(path, code="O11"):
+            rows = _rows(path)
             row = rows.get(device, {})
             if row.get("epoch") != binding["epoch"] or row.get("policy") != policy:
                 row = {}
             if row.get("pending"):
-                _publish(row["pending"])
-                row.pop("pending")
-                operational_state.write(path, rows)
+                _publish_and_clear(path, rows, device, row)
             if seq <= row.get("sequence", -1) or reported < row.get("reported_at", 0):
                 return 0
             update = {"sequence": seq, "epoch": binding["epoch"], "low": bool(low), "reported_at": reported,
@@ -79,11 +107,9 @@ def ingest(device, payload, *, now=None):
             if low and not row.get("low"):
                 update["pending"] = hashlib.sha256(f"{device}:{binding['epoch']}:{seq}".encode()).hexdigest()[:32]
             rows[device] = update
-            operational_state.write(path, rows)
+            _save(path, rows, device)
             if update.get("pending"):
-                _publish(update["pending"])
-                update.pop("pending")
-                operational_state.write(path, rows)
+                _publish_and_clear(path, rows, device, update)
             return 1
 
 

@@ -17,6 +17,8 @@ def _run_installer_args(args: list[str]) -> subprocess.CompletedProcess[str]:
         wsl = shutil.which("wsl")
         if not wsl:
             pytest.skip("wsl not available")
+        if subprocess.run([wsl, "-d", "Ubuntu", "true"], capture_output=True, timeout=60).returncode != 0:
+            pytest.skip("wsl.exe has no Ubuntu installed to run the Linux installer in")
         drive = INSTALLER.drive.rstrip(":").lower()
         wsl_path = f"/mnt/{drive}{INSTALLER.as_posix()[2:]}"
         return subprocess.run(

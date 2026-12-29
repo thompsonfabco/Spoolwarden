@@ -32,7 +32,7 @@ Chrome may say the file can be harmful. Tap **Download anyway**.
 ## 2. Install it
 
 1. Open the downloaded file: tap the notification, or open **Files** → **Downloads** → `spoolwarden.apk`
-   (`filament-kit.apk` when it came from your Hub).
+   (whether from GitHub or from your Hub).
 2. Android asks to allow apps from this source. Tap **Settings**, turn on **Allow from this source** for Chrome
    (or Files), and go back.
 3. Tap **Install**.

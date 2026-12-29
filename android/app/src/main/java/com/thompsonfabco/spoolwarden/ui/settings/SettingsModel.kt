@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 /** The groups of 05-android-app 12.1, in the order the list shows them. */
-internal enum class SettingsGroup { Appearance, Hub, Alerts, Voice, Updates, Licences, Developer }
+internal enum class SettingsGroup { Appearance, Hub, Security, Alerts, Voice, Updates, Licences, Developer }
 
 /** The paired Hub as the Hub connection group shows it (12.3). */
 internal class SettingsHub(val name: String, val address: String, val fingerprint: String, val version: String?)
@@ -45,6 +45,12 @@ internal class SettingsFacts(
     val alerts: AlertsFacts = AlertsFacts(),
     /** The Weigh Station voice: the group exists only while the Hub says it has a Weigh Station. */
     val voice: VoiceUi = VoiceUi(),
+    /** The stored "skip the fingerprint check", for the Security summary; false (the check is on) by default. */
+    val skipFingerprintCheck: Boolean = false,
+    /** A Forget of the Hub is running: Hub connection's Forget is busy and "Pair again" is off. */
+    val forgetting: Boolean = false,
+    /** The last Forget could not clear the stored pairing. */
+    val forgetFailed: Boolean = false,
 )
 
 /** What the Alerts group shows: the phone's switch, whether the Hub has alerts at all, the local network permission, and the Hub's alert rules. */

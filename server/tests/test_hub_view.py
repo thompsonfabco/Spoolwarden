@@ -122,6 +122,7 @@ def test_devices_have_names_kinds_versions_and_one_is_this():
                "version": "0.0.1"},
               {"id": "d5", "name": "Phone", "paired": 1, "last_seen": None, "type": None, "kind": "phone",
                "version": "1.2", "out_of_date": True}]
+    updates._write_state(latest={"version": "0.8.2"})      # what a build from unstable judges a station and a PC by
     d = {x["name"]: x for x in get(paired=paired, this_device="d1")["devices"]}
     assert d["Pixel"] == {"name": "Pixel", "kind": None, "last_seen": "2027-01-15T08:00:00+00:00",
                           "out_of_date": False, "this": True}
@@ -137,12 +138,12 @@ def test_a_device_that_sends_no_version_is_never_out_of_date():
 
 
 def test_the_tag_readers_are_devices():
-    rows = [{"id": "r1", "name": "bench", "created": "x", "build": 100, "last_seen": "2027-01-15T08:00:00+00:00",
+    rows = [{"id": "r1", "name": "bench", "created": "x", "build": 100, "last_seen": "2026-11-15T08:00:00+00:00",
              "out_of_date": True},
             {"id": "r2", "name": "never", "created": "x", "build": None, "last_seen": None, "out_of_date": False}]
     d = {x["name"]: x for x in get(readers=rows)["devices"]}
     assert d["bench"] == {"name": "bench", "kind": "reader", "version": "100",
-                          "last_seen": "2027-01-15T08:00:00+00:00", "out_of_date": True, "this": False}
+                          "last_seen": "2026-11-15T08:00:00+00:00", "out_of_date": True, "this": False}
     assert d["never"]["kind"] == "reader" and "version" not in d["never"]
 
 
@@ -216,3 +217,22 @@ def test_every_time_is_iso_8601_with_an_offset_and_null_stays_null(monkeypatch):
     times = [r["newest"]["checked_at"], r["devices"][0]["last_seen"]]
     assert all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d", t) for t in times)
     assert r["devices"][1]["last_seen"] is None
+
+
+def test_a_service_that_runs_again_offers_no_start_command(monkeypatch):
+    """The start command goes with the stopped service only, as in the Overview and `spoolwarden status`."""
+    from types import SimpleNamespace
+
+    from spoolwarden import cli
+    answer = {"active": "inactive"}
+    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli, "services_for", lambda on: ["sample.service"])
+    monkeypatch.setattr(status, "subprocess", SimpleNamespace(
+        run=lambda cmd, **kw: SimpleNamespace(stdout=answer["active"]), SubprocessError=OSError))
+    monkeypatch.setattr(status, "collect", lambda cfg, cf=None, sp=None: [next(status.rows(cfg))])
+    stopped, = hub_view.checks(config.load())
+    assert stopped["state"] == "look" and stopped["fix"] == "sudo systemctl start sample.service"
+    answer["active"] = "active"
+    running, = hub_view.checks(config.load())
+    assert running["state"] == "ok" and "fix" not in running
+    assert running["text"] == stopped["text"]

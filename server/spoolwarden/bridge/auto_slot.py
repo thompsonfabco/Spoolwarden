@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .. import event_sink, storage
+from .. import datastore_mode, event_sink, storage
 from . import family, layout, loading, mapping, pending, registry, status
 from .connection import PrinterOffline, UnknownPrinter
 
@@ -170,7 +170,10 @@ def _adapter_for(manager, serial: str, p: registry.Printer | None) -> str | None
         if kf is not None and hasattr(kf, "model"):
             try:
                 return kf.model(serial)[2].name
-            except Exception:  # noqa: BLE001 - best-effort adapter check
+            except Exception as exc:  # noqa: BLE001 - best-effort adapter check
+                refused = datastore_mode.refusal_from(exc)
+                if refused is not None:
+                    raise refused from None
                 return None
     return None
 
@@ -180,7 +183,10 @@ def _sealed(sealed_location: str | None) -> str:
         return sealed_location
     try:
         return storage.current().sealed_location().name
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            raise refused from None
         return loading.SEALED
 
 
@@ -466,7 +472,14 @@ class Store:
             try:
                 self._process(serial, job)
             except Exception as e:  # noqa: BLE001 - one bad job must not stop the others; it expires
-                self._wait(serial, job, type(e).__name__, f"{type(e).__name__}: {e}")
+                self._wait_error(serial, job, e)
+
+    def _wait_error(self, serial: str, job: AutoJob, exc: Exception) -> None:
+        refused = datastore_mode.refusal_from(exc)
+        if refused is not None:
+            self._wait(serial, job, refused.reason, f"{refused.reason}. {refused.action}")
+        else:
+            self._wait(serial, job, type(exc).__name__, f"{type(exc).__name__}: {exc}")
 
     def _wait(self, serial: str, job: AutoJob, reason: str, text: str) -> None:
         if job.waiting != reason:
@@ -536,7 +549,7 @@ class Store:
             except FINAL as e:
                 return self._end(serial, job, f"refused: {e}")
             except Exception as e:  # noqa: BLE001 - SlotInUse while printing, offline, mapping running: retry
-                return self._wait(serial, job, type(e).__name__, f"{type(e).__name__}: {e}")
+                return self._wait_error(serial, job, e)
             spool_placed(job.spool_id)
             p = (r or {}).get("preset") or {}
             log.info("auto applied %s %s spool %s: %s%s", serial, label, job.spool_id, p.get("name"),

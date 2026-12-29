@@ -186,9 +186,28 @@ def test_fields_list_and_set(capsys, inv):
 
 
 def test_fields_set_reports_a_refusal(capsys, inv):
-    inv.error = ni6_fakes.refusal("POST", "field/spool/x", 400, "type change")
+    inv.error = ni6_fakes.refusal("POST", "field/spool/x", 400, {"message": "type change"})
     rc, _, err = run(capsys, ["inventory", "fields", "set", "spool", "x", "--name", "X"])
     assert rc == 1 and "not saved" in err
+
+
+@pytest.mark.parametrize("argv, cmd, where", [
+    (["inventory", "fields", "set", "spool", "x", "--name", "X"], "spoolwarden inventory fields list spool", "field list"),
+    (["inventory", "set", "currency", "eur"], None, "Currency"),
+    (["inventory", "vendor", "edit", "4", "--name", "Acme 2"], None, "vendor")])
+def test_a_save_whose_answer_was_lost_says_the_result_is_unknown_and_how_to_look(capsys, inv, argv, cmd, where):
+    inv.error = ni6_fakes.ClientError("no answer", status=None, unsure=True)
+    rc, _, err = run(capsys, argv)
+    assert rc == 1 and "The result is unknown" in err and "may have been stored" in err and where in err
+    assert "not saved" not in err and "not changed" not in err
+    assert cmd is None or cmd in err
+
+
+def test_a_delete_whose_answer_was_lost_says_the_result_is_unknown_and_how_to_look(capsys, inv):
+    inv.error = ni6_fakes.ClientError("no answer", status=None, unsure=True)
+    rc, _, err = run(capsys, ["inventory", "delete", "vendor", "1", "--yes"])
+    assert rc == 1 and "The result is unknown" in err and "may have been stored" in err and "vendor list" in err
+    assert "was not deleted" not in err
 
 
 def test_set_currency(capsys, inv):
@@ -243,11 +262,19 @@ def _status(capsys, monkeypatch, *, has_spools, fail=None):
 
 
 def test_status_of_a_fresh_hub_prints_the_ways_to_start(capsys, monkeypatch):
+    monkeypatch.setattr(demo, "MOUNTABLE", True)
     out = _status(capsys, monkeypatch, has_spools=False)
-    assert "Add your first spool: spoolwarden add" in out
+    assert "Add your first spool: sudo spoolwarden add" in out
     assert "Try with sample data: sudo spoolwarden demo start" in out
     assert not ni6_fakes.names_the_old_backend(out.split("\nHub\n")[0])          # the Getting started block names no old backend and offers no import
     assert "inventory import" not in out
+
+
+def test_status_offers_no_sample_data_while_the_demo_cannot_start(capsys, monkeypatch):
+    monkeypatch.setattr(demo, "MOUNTABLE", False)
+    out = _status(capsys, monkeypatch, has_spools=False)
+    assert "Add your first spool: sudo spoolwarden add" in out
+    assert "demo start" not in out and "sample data" not in out
 
 
 def test_the_first_run_texts_name_no_old_backend_in_any_language():
@@ -391,3 +418,45 @@ def test_x0277_a_refused_delete_leaves_the_fake_answering():
     with pytest.raises(Exception):
         inv.delete("vendor/1")
     assert inv.get("vendor") == [{"id": 1, "name": "Acme", "comment": ""}]
+
+
+def _readers(monkeypatch):
+    """A Hub whose listener holds a tag reader; the policy rewrites the save asks for are recorded."""
+    from spoolwarden import apply, moonraker_takeover
+    rewrites = []
+    monkeypatch.setattr(moonraker_takeover, "printer_edits_action", lambda cfg: ("policy", moonraker_takeover.reader_only(cfg)))
+    monkeypatch.setattr(moonraker_takeover, "reader_switch_differs", lambda cfg: False)
+    monkeypatch.setattr(apply, "execute", lambda actions, **k: rewrites.extend(actions))
+    cfg = config.load()
+    cfg.update(inventory_backend="native", native_moonraker={"bind": "0.0.0.0", "clients": ["192.168.50.18"],
+                                                             "nfc_readers": ["192.168.50.18"]})
+    cfg.pop("inventory_reader_only", None)
+    config.save(cfg)
+    return rewrites
+
+
+def _rows(capsys):
+    out = run(capsys, ["config", "show", "--json"])[1]
+    return [i["value"] for g in json.loads(out)["groups"] for i in g["items"] if i["key"] == "inventory_reader_only"]
+
+
+def test_the_reader_switch_is_listed_only_with_a_reader(capsys, monkeypatch):
+    _d7(monkeypatch)
+    assert _rows(capsys) == []
+    _readers(monkeypatch)
+    assert _rows(capsys) == [True]
+
+
+def test_config_set_and_the_menu_take_the_reader_switch_to_the_policy(capsys, monkeypatch):
+    from spoolwarden import moonraker_takeover
+    from spoolwarden.cli import config_menu
+    rewrites = _readers(monkeypatch)
+    assert run(capsys, ["config", "set", "inventory_reader_only", "off"])[0] == 0
+    assert config.load()["inventory_reader_only"] is False and rewrites == [("policy", False)]
+    monkeypatch.setattr(moonraker_takeover, "reader_switch_differs", lambda cfg: True)      # that rewrite did not happen
+    assert run(capsys, ["config", "set", "inventory_reader_only", "off"])[1].startswith("Unchanged")
+    assert rewrites == [("policy", False)] * 2
+    menu = config_menu._ConfigMenu(config.load(), _MenuUi())
+    menu.staged["reader_only"] = True
+    menu.save()
+    assert config.load()["inventory_reader_only"] is True and rewrites[-1] == ("policy", True)

@@ -12,6 +12,7 @@ import logging
 import anyio
 
 from .. import demo, station_requests
+from ..enterprise.store.errors import StoreError
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,8 @@ def routes(page) -> list[tuple]:
     async def listing(request, body):
         try:
             return {"requests": await anyio.to_thread.run_sync(station_requests.pending)}
+        except StoreError:     # a moved store's "does not answer" is also an OSError: the page's guard tells it
+            raise
         except OSError as e:
             log.warning("Weigh Station requests: cannot read the Hub certificate (%s: %s)", type(e).__name__, e)
             raise Refused(503, "cannot read the Hub certificate") from None

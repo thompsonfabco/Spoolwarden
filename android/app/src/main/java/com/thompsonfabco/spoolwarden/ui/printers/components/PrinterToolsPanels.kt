@@ -54,6 +54,7 @@ import com.thompsonfabco.spoolwarden.ui.printers.mainButton
 import com.thompsonfabco.spoolwarden.ui.printers.mapShapeLook
 import com.thompsonfabco.spoolwarden.ui.printers.problemText
 import com.thompsonfabco.spoolwarden.ui.printers.sayText
+import com.thompsonfabco.spoolwarden.ui.printers.usageNotCounted
 import com.thompsonfabco.spoolwarden.ui.printers.usageNote
 import com.thompsonfabco.spoolwarden.ui.theme.SpoolwardenTheme
 import java.time.OffsetDateTime
@@ -226,8 +227,8 @@ private fun UsageList(s: ToolsUiState, tools: PrinterToolsViewModel) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(sayText(UsageHelp.headline(e)), style = SpoolwardenTheme.type.data)
-                val note = usageNote(e)
-                Text(listOfNotNull(formatWhen(e.at), note?.let { sayText(it) }).joinToString(SEPARATOR), color = colors.muted, style = SpoolwardenTheme.type.dataSmall)
+                val notes = listOfNotNull(usageNote(e), usageNotCounted(e))
+                Text(listOfNotNull(formatWhen(e.at), *notes.map { sayText(it) }.toTypedArray()).joinToString(SEPARATOR), color = colors.muted, style = SpoolwardenTheme.type.dataSmall)
             }
             if (UsageHelp.canUndo(e)) SwButton(stringResource(R.string.common_undo), { tools.askUndo(e) }, kind = SwButtonKind.Quiet, enabled = !s.undoBusy)
         }

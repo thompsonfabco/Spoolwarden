@@ -18,6 +18,7 @@ Printers routes have them.
         with `code` (slot_in_use, printer_busy, no_preset, needs_developer_mode ...) and its sentence in `error`
     GET  printers/{serial}/usage[?days=7]       no code: {entries}, each with `spool`
     POST usage/{entry_id}/undo {code}           {entry}
+    POST usage/{entry_id}/settle {code, taken_off, attempt}   {entry}: the owner's word on an uncertain deduction
     POST printers/{serial}/camera/ticket {code} {ticket, expires_in: 60}: for a computer that is not trusted (camera_ticket.py keeps the
                                                 tickets). The FIRST camera request with ?ticket=<ticket> (the stream or the HLS playlist) spends it
                                                 and sets the camera session's cookie (`camera_ticket.COOKIE_NAME`; path /setup/api/printers/<id>/camera, HttpOnly,
@@ -42,9 +43,10 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .. import camera_ticket, config, inventory, storage
+from .. import camera_ticket, config, datastore_mode, inventory, storage, trusted
 from ..bridge import camera, family, loading, mapping, pending, registry, usage
 from ..bridge.connection import ACTIONS, DEVELOPER_MODE_REASON, NoReply, PrinterOffline, UnknownPrinter
+from ..enterprise import sessions
 from .texts import say
 from ..bridge.slottest import NoStatus, PrinterBusy
 from ..spoolman import Spoolman, SpoolmanError
@@ -124,8 +126,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if isinstance(e, family.NotSupported):
             return r(409, "not_supported", str(e) or "this printer does not support that")
         if isinstance(e, family.RecordedByMoonraker):
-            return r(409, "recorded_by_moonraker", "Moonraker recorded this usage in Spoolman; correct it in Spoolman "
-                     "(Spoolwarden cannot undo it)")
+            return r(409, "recorded_by_moonraker", family.recorded_by_moonraker_text(config.load()))
         if isinstance(e, NoReply):
             return r(504, "no_reply", "the printer did not answer in time")
         if isinstance(e, SpoolmanError):
@@ -137,6 +138,8 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         try:
             return await anyio.to_thread.run_sync(fn, *args)
         except Exception as e:  # noqa: BLE001 - mapped, or raised again as it was
+            if datastore_mode.refusal_from(e) is not None:
+                raise  # Keep native 503 details for the shared setup guard.
             mapped = refused(e)
             if mapped is None:
                 raise
@@ -173,7 +176,9 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             state = "offline"
         try:
             summary = printers.summary(serial)
-        except Exception:  # noqa: BLE001 - one odd report must not fail the view
+        except Exception as exc:  # noqa: BLE001 - one odd report must not fail the view
+            if datastore_mode.refusal_from(exc) is not None:
+                raise
             summary = None
         try:
             raw_status = printers.status(serial)
@@ -209,7 +214,9 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if kf is not None:
             try:
                 light = bool(kf.model(serial)[0].light_on)
-            except Exception:  # noqa: BLE001 - a printer that cannot say has no light control to show
+            except Exception as exc:  # noqa: BLE001 - a printer that cannot say has no light control to show
+                if datastore_mode.refusal_from(exc) is not None:
+                    raise
                 light = False
         elif status is not None:
             light = status.get("light") is not None
@@ -430,18 +437,31 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         def run() -> list[dict]:
             known(serial)
             kf = klipper_of(serial)
-            got = kf.usage(serial, days) if kf is not None else usage.entries(serial, days)
+            got = (kf.usage(serial, days, evidence=True) if kf is not None else
+                   usage.entries(serial, days, evidence=True))
             return inventory.with_spools(got, spoolman())
         return {"entries": await call(run)}
+
+    async def change_entry(change, entry_id, *answer):
+        return {"entry": await call(change, entry_id, *answer, spoolman())}
 
     async def usage_undo(request, body):
         entry_id = request.path_params["entry_id"]
         if family.is_klipper_entry(entry_id):
-            raise Refused(409, "Moonraker recorded this usage in Spoolman; correct it in Spoolman (Spoolwarden cannot undo it)",
-                          code="recorded_by_moonraker")
-        e = await call(usage.undo, entry_id, spoolman())
+            raise Refused(409, family.recorded_by_moonraker_text(config.load()), code="recorded_by_moonraker")
+        done = await change_entry(usage.undo, entry_id)
         page.audit(request, f"usage {entry_id} undone")
-        return {"entry": e}
+        return done
+
+    async def usage_settle(request, body):
+        entry_id, taken_off, attempt = request.path_params["entry_id"], body.get("taken_off"), body.get("attempt")
+        if not isinstance(taken_off, bool):
+            raise Refused(400, "taken_off must be true or false", field="taken_off")
+        if type(attempt) is not int:
+            raise Refused(400, "attempt must be the entry's attempt", field="attempt")
+        done = await change_entry(usage.settle_entry, entry_id, taken_off, attempt)
+        page.audit(request, f"usage {entry_id} settled as {'taken off' if taken_off else 'not taken off'}")
+        return done
 
     # ---- the camera (camera_ticket.py keeps the tickets and the sessions) ----
     async def ticket(request, body):
@@ -470,7 +490,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if camera_ticket.verify_session(serial, camera_ticket.session_id_from(request.cookies)):
             return None
         body: dict = {}
-        if page._trusted_token(request, body) is None:
+        if page._trusted_token(request, body) is None and await page._code_asked():
             raise Refused(403, NEED_CODE, field="code")
         await page._code_ok(request, body)
         return None
@@ -489,9 +509,30 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             res.delete_cookie(name, path=camera_ticket.session_cookie(serial, "")["path"], secure=True, httponly=True, samesite="strict")
         return res
 
-    def stream_of(path: str, serial: str, request: Request):
+    async def still_check(request):
+        """What an open stream asks again: that the sign-in, or else the trust, that opened it still holds. None: neither
+        did (a camera session of its own)."""
+        if getattr(request.state, "enterprise_user", None) is not None:
+            signed = sessions.session_token(request.cookies)
+            return lambda: sessions.validate_session(signed, touch=False) is not None
+        token = trusted.cookie_token(request.cookies)
+        if not token:
+            return None
+
+        def trusted_now() -> bool:
+            r = page.helper({"op": "trust_status", "token": token})
+            if not r.get("ok") and int(r.get("status") or 500) >= 500:
+                raise camera.Unanswered
+            return bool(r.get("trusted"))
+        try:
+            return trusted_now if await anyio.to_thread.run_sync(trusted_now) else None
+        except camera.Unanswered:
+            return None
+
+    def stream_of(path: str, serial: str, request: Request, still=None):
         """The camera module's own handler for `path`, called with the path's parameters as the kit route has them."""
-        found = {r.path: r.endpoint for r in camera.routes(hub(), lambda f: f)}[path]
+        still_of = None if still is None else lambda _request: still
+        found = {r.path: r.endpoint for r in camera.routes(hub(), lambda f: f, still_of)}[path]
         request.scope["path_params"] = {**request.scope.get("path_params", {}), "id": serial}
         return found(request)
 
@@ -501,7 +542,8 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
         if hub() is None:
             raise Refused(409, "the camera is not running on this Hub", code="module_off")
         sid = await allowed(request, serial)
-        return with_session(await stream_of("/api/printers/{id}/camera.mjpeg", serial, request), serial, sid)
+        res = await stream_of("/api/printers/{id}/camera.mjpeg", serial, request, await still_check(request))
+        return with_session(res, serial, sid)
 
     async def hls(request, body):
         serial = page._serial(request)
@@ -518,6 +560,7 @@ def routes(page, sm: Spoolman | None = None, camera_hub=None) -> list[tuple]:
             (one + "/slots/{label}/clear", w(slot_clear), "POST"),
             (one + "/auto/choose", w(auto_choose), "POST"), (one + "/auto/cancel", w(auto_cancel), "POST"),
             (one + "/usage", g(usage_list), "GET"), ("/usage/{entry_id}/undo", w(usage_undo), "POST"),
+            ("/usage/{entry_id}/settle", w(usage_settle), "POST"),
             (one + "/camera/ticket", w(ticket), "POST"), (one + "/camera/close", g(close), "POST"),
             (one + "/camera.mjpeg", g(mjpeg), "GET"), (one + "/camera/{name:path}", g(hls), "GET")]
 

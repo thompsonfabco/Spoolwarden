@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from spoolwarden import cli, reader_flash as rf, reader_setup as rs, reader_tokens
+from spoolwarden import cli, hostlayout, output, reader_flash as rf, reader_setup as rs, reader_tokens
 from spoolwarden.cli import reader_usb
 from step_lines import sentences
 
@@ -243,7 +243,7 @@ def _run():
 
     def run(cmd, **kw):
         calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 3, b"", b"")       # the station service is not running
+        return subprocess.CompletedProcess(cmd, 3 if cmd[1] == "is-active" else 0, b"", b"")    # the station is not running
     return run, calls
 
 
@@ -320,7 +320,7 @@ def test_the_station_service_is_stopped_and_started_again(usb):
         return subprocess.CompletedProcess(cmd, 0, b"", b"")     # it runs
     assert reader_usb._reader_setup_usb(_args(ssid="Home", buzzer="high"), _answers(), _answers("password1", "password1"), run=run) == 0
     assert ["systemctl", "stop", "filament-kit-station.service"] in calls
-    assert calls[-1] == ["systemctl", "start", "filament-kit-station.service"]
+    assert [c[1] for c in calls[-2:]] == ["start", "is-active"]     # started, then seen to run
 
 
 def test_different_passwords_change_nothing(usb):
@@ -425,7 +425,9 @@ def test_the_reader_command_writes_five_numbered_steps(env, monkeypatch, capsys)
     monkeypatch.setattr(rf, "setup", lambda port, settings, **kw: real(port, settings, device=_device(board, clock), **kw))
 
     def run(cmd, **kw):         # the station service is not running; esptool is the fake flasher
-        return subprocess.CompletedProcess(cmd, 3, "", "") if cmd[0] == "systemctl" else flasher(cmd, **kw)
+        if cmd[0] != "systemctl":
+            return flasher(cmd, **kw)
+        return subprocess.CompletedProcess(cmd, 3 if cmd[1] == "is-active" else 0, "", "")
     a = argparse.Namespace(source=None, out=None, secrets=None, pending=False, ssid="Home", port=None, buzzer="high",
                            name=None, base=BASE, ota_pubkey=None, token_file=None, reflash=False, yes=True)
     assert reader_usb._reader_setup_usb(a, lambda q: "", lambda q: "password1", run=run) == 0
@@ -550,3 +552,75 @@ def test_an_explicit_port_piped_without_yes_exits_2_with_yes_writes(usb, monkeyp
     assert rc == 2 and "settings" not in usb and "--yes" in capsys.readouterr().err
     assert reader_usb._reader_setup_usb(_args(ssid="Home", buzzer="high", port="/dev/ttyACM0", yes=True), input,
                                  _answers("password1", "password1"), run=run) == 0 and usb["port"] == "/dev/ttyACM0"
+
+
+@pytest.mark.parametrize("start_rc,code", [(0, 0), (1, output.FAILED)])
+def test_the_bundled_flash_starts_a_waiting_station_again(usb, monkeypatch, capsys, start_rc: int, code: int):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    log: list[str] = []                 # the systemctl verbs
+    def run(cmd, **kw):
+        log.append(cmd[1])
+        if cmd[1] in ("start", "stop"):
+            return subprocess.CompletedProcess(cmd, start_rc if cmd[1] == "start" else 0)
+        if cmd[1] == "list-jobs":
+            return subprocess.CompletedProcess(cmd, 0, f"12 {hostlayout.STATION_UNIT} start waiting\n")
+        state = "active" if log[-2:-1] == ["start"] else "inactive"
+        return subprocess.CompletedProcess(cmd, 0 if state == "active" else 3, state)
+    rc = reader_usb._reader_setup_usb(_args(), _answers("Home", "l"), _answers("wifi-pass", "wifi-pass"), run=run)
+    err = capsys.readouterr().err
+    assert rc == code, err
+    assert log.count("start") == 2 and (f"sudo systemctl start {hostlayout.STATION_UNIT}" in err) is bool(start_rc)
+
+
+def test_the_bundled_flash_removes_the_new_token_when_the_station_will_not_stop_for_it(usb, monkeypatch, capsys):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    stops: list[int] = []               # the second stop, the one before the write, fails
+    def run(cmd, **kw):
+        if cmd[1] == "stop":
+            stops.append(1)
+            return subprocess.CompletedProcess(cmd, int(len(stops) > 1))
+        return subprocess.CompletedProcess(cmd, 3 if cmd[1] == "is-active" else 0, "")
+    assert reader_usb._reader_setup_usb(_args(), _answers("Home", "l"), _answers("wifi-pass", "wifi-pass"), run=run) == 1
+    assert len(stops) == 2 and "settings" not in usb and reader_tokens.TokenStore().list() == []
+    assert "The new token was removed." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_the_pages_job_marks_a_flash_whose_station_did_not_start(usb, monkeypatch, capsys, pending: bool):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(rf, "take_pending", lambda: {"ssid": "Home", "pass": "password1", "buzzer": "high"})
+    log: list[str] = []                 # the systemctl verbs; the unit is up until the last start, which fails
+    def run(cmd, **kw):
+        log.append(cmd[1])
+        if cmd[1] == "is-active":
+            up = "stop" not in log
+            return subprocess.CompletedProcess(cmd, 0 if up else 3, "active" if up else "failed")
+        return subprocess.CompletedProcess(cmd, 1 if cmd[1] == "start" else 0, "")
+    args = _args(pending=True) if pending else _args(ssid="Home", buzzer="high")
+    rc = reader_usb._reader_setup_usb(args, _answers("y"), _answers("password1", "password1"), run=run)
+    out = capsys.readouterr().out
+    assert rc == output.FAILED and "Reader token " in out and "tag-reader revoke " in out
+    assert (f"==> station not started {hostlayout.STATION_UNIT}\n" in out) is pending
+
+
+@pytest.mark.parametrize("board,flash,marker", [
+    (0, 0, None), (1, 0, "==> reader flashed"),
+    (0, 1, "==> station not started "), (1, 1, "==> station not started "),
+])
+def test_the_pages_marker_follows_what_runs_at_the_end(usb, monkeypatch, capsys, board: int, flash: int, marker):
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(rf, "take_pending", lambda: {"ssid": "Home", "pass": "password1", "buzzer": "high"})
+    codes = [board, flash]              # the exit codes of the start after the board question and after the flash
+    states = ["active"]
+    def run(cmd, **kw):
+        if cmd[1] == "start":
+            code = codes.pop(0)
+            states.append("active" if code == 0 else "failed")
+            return subprocess.CompletedProcess(cmd, code)
+        up = states[-1] == "active"
+        return subprocess.CompletedProcess(cmd, 0 if cmd[1] != "is-active" or up else 3, states[-1] if cmd[1] == "is-active" else "")
+    rc = reader_usb._reader_setup_usb(_args(pending=True), _answers("y"), _answers("password1", "password1"), run=run)
+    marked = [line for line in capsys.readouterr().out.splitlines() if line.startswith("==> reader") or line.startswith("==> station")]
+    assert not codes and rc == (output.FAILED if board or flash else 0)
+    want = [] if marker is None else [marker if marker.endswith("flashed") else marker + hostlayout.STATION_UNIT]
+    assert marked == want

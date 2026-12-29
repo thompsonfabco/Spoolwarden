@@ -64,9 +64,11 @@ import threading
 import time
 
 from .. import event_sink, inventory, profiles
+from ..profiles import builds
 from ..inventory_client import InventoryError
 from . import ams, hardware, layout, mapping, registry, slottest, snapshot, status
 from .connection import PrinterOffline, UnknownPrinter
+from .models import model_name
 
 log = logging.getLogger(__name__)
 
@@ -438,8 +440,9 @@ def load(manager, sm, serial: str, label: str, spool_id, dry: bool, *, preset_fo
     preset = preset_for(fil, p.model, nozzle)
     if preset is None:
         what = f"{status._s((fil.get('vendor') or {}).get('name'))} {status._s(fil.get('name'))}".strip()
-        raise NoPreset(f"no preset of yours for Spoolman filament {fil.get('id')} ({what}) on {p.model or name} "
-                       f"with a {nozzle:g} mm nozzle; slot left unchanged")
+        why = f". {builds.SLOT_NEEDS_STUDIO}" if builds.without_studio() else ""
+        raise NoPreset(f"no preset of yours for Spoolman filament {fil.get('id')} ({what}) on {model_name(p.model) or name} "
+                       f"with a {nozzle:g} mm nozzle; slot left unchanged{why}")
     setting = {"tray_info_idx": preset.filament_id, "tray_color": _colour(fil),
                "tray_type": preset.filament_type, "tray_sub_brands": "", "setting_id": preset.setting_id,
                "nozzle_temp_min": preset.nozzle_temp_min, "nozzle_temp_max": preset.nozzle_temp_max}

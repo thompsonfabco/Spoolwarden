@@ -232,6 +232,8 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .pused__what { min-width: 0; overflow-wrap: anywhere; }
 .pused__when, .pused__from { grid-column: 2; }
 .pused__row > .btn { grid-column: 3; grid-row: 1 / span 2; min-height: var(--ctl); }
+.pused__settle { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: var(--s2); }
+.pused__settle > .btn { min-height: var(--ctl); }
 .pused__row > .result { grid-column: 1 / -1; margin: 0; }
 .pused__row[data-state="undone"] > :not(.btn, .result) { color: var(--muted); text-decoration: line-through; }
 .pused__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s2); }
@@ -263,8 +265,8 @@ main.standalone { width: min(calc(var(--s7) * 10), calc(100vw - 2 * var(--s4)));
 .add > * { min-width: 0; }
 .add .group + .group { margin-top: 0; }
 .add .group__title { margin: 0; }
-.add__notes, .add__draft, .add__added { display: grid; gap: var(--s2); }
-.add__notes:empty, .add__draft:empty, .add__added:empty { display: none; }
+.add__notes, .add__draft, .add__open, .add__added { display: grid; gap: var(--s2); }
+.add__notes:empty, .add__draft:empty, .add__open:empty, .add__added:empty { display: none; }
 .add__inputs { display: grid; gap: var(--s4); }
 @media (min-width: 601px) { .add__inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; } }
 .add__line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); font-size: var(--fs-m); color: var(--text); }

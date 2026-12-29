@@ -22,7 +22,11 @@ from .. import (
     __version__,
     address_cli,
     alerts_cli,
+    cli_credentials,
     config,
+    database_ask,
+    datastore_mode,
+    datastore_status,
     demo,
     event_sink,
     history_cli,
@@ -30,6 +34,7 @@ from .. import (
     library,
     locations_cli,
     modules,
+    moved_store,
     output,
     pairing,
     safe_fs,
@@ -38,11 +43,13 @@ from .. import (
 from ..core.plugins import discover_plugins
 from ..spoolman import Spoolman, SpoolmanError
 from ..station_client import StationClient, StationUnreachable
+from ..station.page import catalogue_text
 from . import (
     cmd_backup,
     cmd_certs,
     cmd_config,
     cmd_core,
+    cmd_datastore,
     cmd_devices,
     cmd_enterprise,
     cmd_intake,
@@ -53,7 +60,9 @@ from . import (
     cmd_spools,
     cmd_station,
     cmd_update_migrate,
+    demo_gate,
     context,
+    event_handover,
     help_text,
     registry,
 )
@@ -271,6 +280,7 @@ def _all_specs() -> tuple[CommandSpec, ...]:
         *cmd_inventory.COMMANDS,
         *cmd_inventory_api_clients.COMMANDS,
         *cmd_update_migrate.COMMANDS,
+        *cmd_datastore.COMMANDS,
         CommandSpec(
             path=("help",),
             help="help for a command; help aliases lists the old spellings; help --markdown the command table",
@@ -423,6 +433,10 @@ def _dispatch_external(args, *, sm_factory=None) -> int | None:
     return None
 
 
+# what an ordinary user may run on a Hub: a station computer's commands, which keep their own settings
+_WITHOUT_HUB_DATA = frozenset({"station", "weigh-station"})
+
+
 def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:
     ap, sub, _handlers = _build_parser()
     args = ap.parse_args(argv)
@@ -436,9 +450,19 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
         refused = _json_refusal(args)
         if refused is not None:
             return refused
+    if args.cmd not in _WITHOUT_HUB_DATA and not context._reads_files_only(args.cmd) and context._hub_unreadable():
+        output.error("this reads the Hub's data, which needs administrator rights.", "Put `sudo` before it:",
+                     cmd=context._sudo_command())
+        return output.NEEDS_SUDO
+    demo_gate.stop(*_cmd_and_sub(args), args)    # root in the demo does no more than an ordinary user
     before = event_sink.sink()
+    handover = None
     if context._is_root() or context._no_systemd():
         event_sink.set_sink(event_sink.StoreSink())
+    elif hasattr(os, "geteuid"):
+        # as the service user (the wrapper's usual way): the store is not this process's to write; the Hub takes the events
+        handover = event_handover.HandoverSink()
+        event_sink.set_sink(handover)
     try:
         with event_sink.acting(context._cli_actor(args)), output.muted() if _reports_results(args) else contextlib.nullcontext():
             rc = registry.dispatch_spec(args, client_factory=client_factory, manager_factory=manager_factory, sm_factory=sm_factory)
@@ -450,6 +474,56 @@ def _main(argv: list[str] | None = None, *, client_factory=None, manager_factory
             ap.error("a subcommand is required")
     finally:
         event_sink.set_sink(before)
+        if handover is not None:
+            event_handover.finish(handover, context._server_api)
+
+
+def _datastore_error(exc: datastore_mode.DatastoreRefused) -> int:
+    """Keep the recovery action in both CLI formats without exposing local paths."""
+    fields = datastore_status.refusal_fields(exc)
+    message = f"{fields['message']} ({exc.reason})"
+    mode = f"; database mode: {exc.mode}" if context._invoked[:1] == ["status"] else ""
+    output.error(message + mode, fields["action"])
+    output.emit({"ok": False, "error": message, "fix": fields["action"], **fields})
+    return output.FAILED
+
+
+def _remote_database() -> bool:
+    try:
+        from ..enterprise.store import conninfo
+        return conninfo.load_config().mode == "remote"
+    except Exception:  # noqa: BLE001 - no configured database: the Hub's own
+        return False
+
+
+def _database_unreachable(exc: BaseException) -> int:
+    """A command needed something the Hub keeps in its database, and it was not read (D465). "Start PostgreSQL" is
+    said only of a database that does not answer; a restore, a schema or a full pool is named with its own advice."""
+    message = catalogue_text("cli_database_unreachable", "database unreachable: what the Hub keeps in it was not read")
+    fix = catalogue_text("cli_database_unreachable_fix", "start PostgreSQL, then run the command again")
+    if _remote_database():      # a server elsewhere is not one to start here
+        fix = catalogue_text("cli_database_unreachable_fix_remote",
+                             "check that the database server is running and can be reached from this Hub, then run "
+                             "the command again")
+    try:
+        from ..enterprise.store import errors as store_errors, refused
+        rights = store_errors.role_refusal(exc)
+    except ImportError:
+        rights = None
+    if rights is not None:      # it answers: the role and the right, and what helps
+        message, fix = refused.what_of(str(rights)), refused.fix_of(rights.check)
+        output.error(message, fix)
+        output.emit({"ok": False, "error": message, "fix": fix})
+        return output.FAILED
+    reason = str(getattr(exc, "reason", "") or "")
+    if os.environ.get(cli_credentials.FILE_MISSING_ENV):     # the server may well be running
+        reason = "credential_unreadable"
+    if reason not in ("", "connect_failed", "no_answer"):
+        why, fix = database_ask.say_unread(reason)
+        message = f"{why}: what the Hub keeps in the database was not read"
+    output.error(message, fix)
+    output.emit({"ok": False, "error": message, "fix": fix})
+    return output.FAILED
 
 
 def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=None, sm_factory=None) -> int:
@@ -470,6 +544,8 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
             return output.USAGE
         try:
             return _main(args, client_factory=client_factory, manager_factory=manager_factory, sm_factory=sm_factory)
+        except datastore_mode.DatastoreRefused as exc:
+            return _datastore_error(exc)
         except PermissionError as e:
             where = f"{e.filename}: " if e.filename else ""
             output.error(f"{where}permission denied.", "run it with sudo:", cmd=context._sudo_command("sudo spoolwarden"))
@@ -486,6 +562,14 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
         except KeyboardInterrupt:
             output.out("Stopped.")
             return output.INTERRUPTED
+        except ValueError as e:
+            if type(e).__name__ != "SecretsError":      # by name: its module loads the cryptography
+                raise
+            output.error(f"{str(e).rstrip('.')}.", "run sudo spoolwarden modules apply, which hands the Hub's keys out "
+                                                   "again, then run the command again.")
+            return output.FAILED
+        except moved_store.Unreachable as exc:     # last: the name is looked up only when nothing above matched
+            return _database_unreachable(exc)
 
     with output.children_to_stderr():
         follow = args[:1] == ["events"] and "--follow" in args

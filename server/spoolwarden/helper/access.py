@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import secrets
 
-from spoolwarden import setup_code, trusted
+from spoolwarden import security_limits, setup_code, trusted
 from spoolwarden.core.hooks import DefaultAuthorizationProvider, get_providers
 from spoolwarden.core.plugins import AccessRule
 
@@ -18,6 +18,8 @@ from ._access_floors import (
     _drops_enterprise,
     _enterprise_subset_violation,
     _floor_refusal,
+    job_read,
+    job_starters,
     _fresh_or_code,
     _manage_floor_violation,
     _needs_admin_function_floor,
@@ -59,6 +61,11 @@ from .tx import (
 WRONG = "wrong setup code"
 TRUST_GONE = "this computer is no longer trusted: type the setup code"
 TRUST_OFF = "trusted computers are turned off (Devices)"
+TYPE_THE_CODE = "type the setup code: a trusted computer does not stand in for this"   # refusal of a trusted cookie
+# what needs the typed setup code also while the code is not asked: a computer trusted without it would keep its access
+# after the switch is on again (the operation that makes a new code belongs here too)
+_TYPED_CODE_OPS = frozenset({"trust_add", "setup_code_new", "setup_code_use"})
+REQUIRE_CODE_KEY = "security.require_code"    # the switch; turning it off needs the typed code like the operations above
 LOCKED = ("too many wrong setup codes: wait 10 minutes (longer after many from everywhere), or make a new code "
           "at the Hub, which also lifts the lock: sudo spoolwarden setup-code --new")
 NO_CODE = "no setup code is set on this Hub yet; make one at the Hub: sudo spoolwarden setup-code"
@@ -69,7 +76,7 @@ _BREAK_GLASS_OPS = frozenset({
     "trust_add", "trust_enabled", "trust_revoke", "trust_revoke_all",
     "key_set", "key_remove", "passphrase_set",
     "restore_pin", "restore_password", "restore_forget", "inventory_file_upload", "inventory_source_probe",
-    "inventory_api_clients",
+    "inventory_api_clients", "setup_code_new", "setup_code_use",
 })
 # Operations that require a fresh setup code even when the session already grants access.
 _CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open", "backup_assurance",
@@ -114,7 +121,8 @@ _BUILTIN_ADMIN_OPS = frozenset({
 
 def _check_code(text, client) -> None:
     client = client if isinstance(client, str) else "?"
-    lock = setup_code.Lockout(setup_code.lockout_file())
+    tries = security_limits.code_tries()
+    lock = setup_code.Lockout(setup_code.lockout_file(), max_fails=tries)
     ticket = lock.attempt(client)
     if ticket is None:
         _, again = lock.standing(client)
@@ -125,7 +133,7 @@ def _check_code(text, client) -> None:
         raise Refused(503, NO_CODE)
     if not ok:
         left, again = lock.standing(client)
-        raise Refused(403, WRONG, tries_left=left, field="code", **({"retry_at": setup_code.local_minute(again)} if again else {}))
+        raise Refused(403, WRONG, **({"tries_left": left} if tries else {}), field="code", **({"retry_at": setup_code.local_minute(again)} if again else {}))
     lock.release(ticket, ok=True)
 
 
@@ -385,7 +393,18 @@ def _access_enterprise_mapped(op: str, req: dict, ent_tok, code, toggles: dict) 
     return False
 
 
+def may_start(name: str, role_id: str, allows) -> bool:
+    """Whether this role may start the job `name`; `allows(role, right, level)` answers for one right. A restore counts as the
+    built-in administrator's: on an Enterprise Hub only a backup made without Enterprise would not be, and that one is refused
+    because it would switch Enterprise off."""
+    if name in (*_INVENTORY_JOBS, "restore", "restore_host_files") and not _is_builtin_administrator(role_id):
+        return False
+    return any(all(allows(role_id, fn, level) for fn, level in need) for need in job_starters(name))
+
+
 def _check_mapped_role(op: str, req: dict, row, toggles: dict | None = None) -> str | None:
+    if job := job_read(op, req):
+        return None if may_start(job, row.role_id, _pg_role_allows) else f"role {row.role_id!r} is not permitted to read this log"
     fn_key, need_level = (
         _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
         if op == "job" else _ENTERPRISE_OP_PERMS[op]
@@ -408,6 +427,13 @@ def _delegate_provider_access(op: str, req: dict, ent_on: bool) -> None:
             raise Refused(403, reason)
 
 
+def _turns_code_off(op, req: dict) -> bool:
+    if op == "general":
+        return req.get("key") == REQUIRE_CODE_KEY and req.get("value") is not True
+    values = req.get("values") if op == "general_group" else None
+    return isinstance(values, dict) and values.get(REQUIRE_CODE_KEY, True) is not True
+
+
 def _access(req: dict, rule: AccessRule | None = None) -> None:
     """Enterprise session, or the code, or a trusted computer's token in its place."""
     op = req.get("op")
@@ -421,6 +447,8 @@ def _access(req: dict, rule: AccessRule | None = None) -> None:
         raise Refused(401, "enterprise session required")
     ent_on = _is_enterprise_request()
     _delegate_provider_access(str(op), req, ent_on)
+    if op == "klipper_listener" and req.get("change") == "remove" and not code and not ent_tok:
+        return      # following a removal only takes a gone printer's address off the listener: no proof is asked
     multiuser = False
     toggles: dict = {}
     if ent_on:
@@ -451,6 +479,11 @@ def _access(req: dict, rule: AccessRule | None = None) -> None:
             return
         if not isinstance(code, str) or not code.strip():
             raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
+    if _turns_code_off(op, req):
+        if isinstance(code, str) and code.startswith(trusted.PREFIX):
+            raise Refused(403, TYPE_THE_CODE, field="code")
+    elif op not in _TYPED_CODE_OPS and not security_limits.code_asked(ent_on):
+        return      # the switch is off: what was sent is neither checked, counted nor used
     if isinstance(code, str) and code.startswith(trusted.PREFIX):
         d = trusted.use(code[len(trusted.PREFIX):], req["client"] if isinstance(req.get("client"), str) else "?")
         if d is None:

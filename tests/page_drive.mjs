@@ -9,10 +9,10 @@
 // --font-dir (or AUT5_FONT_DIR) loads the DejaVu files of that folder as the page's fonts, as tests/aut5_run.mjs does: the
 // wider letters of a Linux machine, on any machine.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "./aut5_profile.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Also: --scheme light|dark (the emulated colour scheme), --shot <file.png> (a screenshot of the page as the script left it),
@@ -55,7 +55,7 @@ async function main() {
   const exe = directPort ? "" : findBrowser();
   if (!directPort && !exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); return 2; }
   const script = readFileSync(args.script, "utf8");
-  const profile = directPort ? null : mkdtempSync(join(tmpdir(), "aut5-"));
+  const profile = directPort ? null : makeProfile();
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = directPort ? null : spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });
@@ -67,18 +67,14 @@ async function main() {
   }
   const cleanup = () => {
     if (proc) endOwnBrowser(proc);
-    if (profile) try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* still held */ }
+    if (profile) removeProfile(profile);
   };
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+  if (proc) markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
   try {
     const startMs = Number(args["start-timeout"] || process.env.AUT5_START_MS || 30000);
-    let port = directPort;
-    const portDeadline = performance.now() + startMs;
-    while (!port && performance.now() < portDeadline && browserExit === null) {
-      await sleep(50);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
+    const port = directPort || await announcedPort(proc, startMs);
     if (!port) {
       console.error(`AUT-5: the browser could not start (${exe}; ${browserExit === null ? `no DevTools port after ${startMs} ms` : "it exited: " + browserExit})\n${browserErr.trim().split("\n").slice(-8).join("\n")}`);
       return 3;
@@ -111,10 +107,17 @@ async function main() {
       ws.send(JSON.stringify({ id: n, method, params }));
     });
     // the script may ask for what only the browser can do: a real pointer click at viewport x, y, or a change of the colour
-    // scheme (the phone's light/dark switch); it calls __drive(JSON.stringify({click: [x, y]})) or ({scheme: "light"}) and
+    // scheme (the phone's light/dark switch), or real key presses in the focused field; it calls
+    // __drive(JSON.stringify({click: [x, y]})), ({keys: ["4", "Enter"]}) or ({scheme: "light"}) and
     // waits for the effect it expects
     const drive = async (o) => {
       if (o.click) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: o.click[0], y: o.click[1], button: "left", clickCount: 1 });
+      for (const key of o.keys || []) {
+        const text = key === "Enter" ? "\r" : key.length === 1 ? key : undefined;
+        const windowsVirtualKeyCode = { Enter: 13, Tab: 9 }[key] || key.charCodeAt(0);
+        await send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, text, windowsVirtualKeyCode });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode });
+      }
       if (o.scheme || o.reducedMotion) {
         const features = [];
         if (o.scheme) features.push({ name: "prefers-color-scheme", value: o.scheme });
@@ -164,4 +167,4 @@ async function main() {
   }
 }
 
-main().then((code) => { process.exitCode = code; }, (e) => { console.error("AUT-5:", e.message); process.exitCode = 2; });
+main().then(endRun, (e) => { console.error("AUT-5:", e.message); endRun(2); });

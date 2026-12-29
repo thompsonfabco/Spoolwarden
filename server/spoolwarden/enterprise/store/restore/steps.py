@@ -1,6 +1,7 @@
 """6-step crash-safe in-place Enterprise PostgreSQL restore orchestration."""
 from __future__ import annotations
 
+import contextlib
 import hmac
 import logging
 import os
@@ -8,21 +9,27 @@ import secrets
 import shutil
 import stat
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .... import config, safe_fs
+from ....station.page import catalogue_text
 from .. import migrate, render
 from ..errors import RestorePendingError, StoreError, StoreUnavailable
 from ..types import DumpManifest, RestoreResult
 from .live_state import (
     _capture_live_state,
     _file_store_last_id,
+    _identity_values,
+    _raise_saved_ids,
     _read_live_state,
     _write_disaster_live_state,
 )
+from . import locks
 from .models import (
+    DATASTORE_SINGLETON,
     _ISO_YM_RE,
     _MONTH_PART_RE,
     _SEEDED_TABLES,
@@ -47,6 +54,7 @@ from .models import (
     read_dump_manifest,
 )
 from .never_wider import (
+    _EMPTY_LIVE_BOUND,
     _EMPTY_LIVE_REFUSAL,
     _EMPTY_LIVE_RESUMED,
     _NO_ADMIN_LEFT,
@@ -72,9 +80,10 @@ from .pg_dump_restore import (
     _schema_only_tables,
     _secret_table_cols,
     _take_pre_restore_dump,
+    refuse_bound_archive,
 )
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(__name__)    # restore events
 
 
 def _month_bounds(year: int, month: int) -> tuple[str, str]:
@@ -173,17 +182,26 @@ def _ensure_restore_state_table(cur: Any) -> None:
     )
 
 
-def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) -> None:
-    """Delete migration-seeded rows right before step 3's data-only pg_restore.
+_ROLE_TABLES = {("policy", "role"), ("policy", "role_grant")}     # the tables of the built-in roles
+_ENABLE = {"O": "ENABLE", "R": "ENABLE REPLICA", "A": "ENABLE ALWAYS"}    # pg_trigger.tgenabled -> how it is set back
+# the triggers of ours on the tables named (two arrays: schemas, names) and on their partitions, with how each is set;
+# PostgreSQL's own (foreign keys) are internal, and a constraint trigger has a constraint
+_TRIGGERS_SQL = """WITH RECURSIVE loaded(relid) AS (
+    SELECT pg_catalog.to_regclass(pg_catalog.format('%%I.%%I', s, t))::oid
+    FROM unnest(%s::text[], %s::text[]) AS named(s, t)
+  UNION
+    SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN loaded l ON i.inhparent = l.relid
+)
+SELECT n.nspname::text, c.relname::text, g.tgname::text, g.tgenabled::text
+FROM loaded l
+JOIN pg_catalog.pg_trigger g ON g.tgrelid = l.relid AND NOT g.tgisinternal AND g.tgconstraint = 0
+JOIN pg_catalog.pg_class c ON c.oid = l.relid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+ORDER BY 1, 2, 3"""
 
-    Disables user triggers on ``policy.role_grant`` and ``policy.role`` so built-in
-    rows can be removed and reloaded by COPY without tripping ``role_builtin_immutable``
-    or ``role_admin_class_guard``. Step 4 re-enables them before applying never-wider rules.
-    """
+
+def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) -> None:
+    """Delete migration-seeded rows right before step 3's data-only pg_restore. The caller has the triggers off."""
     _psycopg_mod, sql, _ts = _psycopg()
-    if ("policy", "role_grant") in toc_tables or ("policy", "role") in toc_tables:
-        cur.execute("ALTER TABLE policy.role_grant DISABLE TRIGGER USER")
-        cur.execute("ALTER TABLE policy.role DISABLE TRIGGER USER")
     for sch, tbl in _SEEDED_TABLES:
         if (sch, tbl) not in toc_tables:
             continue
@@ -195,31 +213,86 @@ def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) ->
         )
 
 
-def _sync_identity_sequences(cur: Any) -> None:
-    """Advance identity sequences past max(col) after data-only pg_restore."""
+# identity columns of the tables a dump carries (and helper_attempt); their sequences follow the loaded rows
+_IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("policy", "document", "version"),
+    ("audit", "prune_log", "id"),
+    ("identity", "helper_attempt", "id"),
+    ("inventory", "vendor", "id"),
+    ("inventory", "filament", "id"),
+    ("inventory", "spool", "id"),
+    ("inventory", "import_report", "id"),
+    ("inventory", "rating_v1", "added"),
+    ("ops", "follow_queue", "id"),
+    ("ops", "rule_intent", "seq"),
+    ("monitoring", "sample", "id"),
+    ("delivery", "push_subscription", "seq"),
+    ("delivery", "webhook_rule", "seq"),
+    ("delivery", "webhook_delivery", "seq"),
+    ("delivery", "pm_webhook_delivery", "seq"),
+    ("printer", "registry", "seq"),
+    ("printer", "care_entry", "seq"),
+    ("devices", "station_request", "row_id"),
+    ("intake", "read_stamp", "id"),
+    ("intake", "order_line", "seq"),
+    ("profiles", "line", "seq"),
+)
+
+
+ID_GAP = 1000  # how far new ids jump when the live database's own could not be read
+
+
+def _ids_gap(live: dict[str, Any]) -> int:
+    """The gap new ids leave: always in disaster mode, and whenever the live database's ids were not read."""
+    return ID_GAP if live.get("mode") != "same_host" or live.get("identity_values") is None else 0
+
+
+def _sync_identity_sequences(cur: Any, live_ids: dict[tuple[str, str, str], int] | None, gap: int) -> None:
+    """After a data-only pg_restore: every identity sequence goes past the rows, its restored value and the value the
+    live database had before the restore (`live_ids`), plus `gap`."""
     _psycopg_mod, sql, _ts = _psycopg()
-    for sch, tbl, col in (
-        ("policy", "document", "version"),
-        ("audit", "prune_log", "id"),
-        ("identity", "helper_attempt", "id"),
-    ):
-        cur.execute("SELECT to_regclass(%s)", (f"{sch}.{tbl}",))
-        if cur.fetchone()[0] is None:
-            continue
-        cur.execute(
-            sql.SQL(
-                "SELECT pg_catalog.setval("
-                "pg_catalog.pg_get_serial_sequence({fq}, {col}), "
-                "coalesce((SELECT max({cid}) FROM {sch}.{tbl}), 1), "
-                "(SELECT count(*) > 0 FROM {sch}.{tbl}))"
-            ).format(
-                fq=sql.Literal(f"{sch}.{tbl}"),
-                col=sql.Literal(col),
-                cid=sql.Identifier(col),
-                sch=sql.Identifier(sch),
-                tbl=sql.Identifier(tbl),
-            )
-        )
+    for sch, tbl, col, restored in _identity_values(cur):
+        cur.execute(sql.SQL("SELECT max({}) FROM {}.{}").format(*map(sql.Identifier, (col, sch, tbl))))
+        top = max(restored, int(cur.fetchone()[0] or 0), (live_ids or {}).get((sch, tbl, col), 0)) + gap
+        if top > 0:
+            cur.execute("SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence(format('%%I.%%I', %s::text, "
+                        "%s::text), %s), %s, true)", (sch, tbl, col, top))
+
+
+def _raise_selection_generations(cur: Any, live: dict[str, int] | None, gap: int) -> None:
+    """The built-in inventory's selection, whose data a restore brings back, goes one past the higher of the restored
+    and the live generation; with no live value (None) only the restored one counts. `gap` is added. Another inventory's
+    server was not restored (D472): it keeps the higher of the two, so that no rotation is taken back."""
+    cur.execute("SELECT to_regclass('ops.inventory_selection') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return
+    cur.execute("SELECT selection_key, generation FROM ops.inventory_selection")
+    restored = {str(key): int(generation) for key, generation in cur.fetchall()}
+    from ....inventory_backends import NATIVE_URL
+    from ....inventory_identity import selection_key     # not at the top: it reaches back into the store package
+    built_in = selection_key("native", NATIVE_URL, False)
+    for key in sorted(restored.keys() | (live or {}).keys()):
+        generation = max(restored.get(key, 0), (live or {}).get(key, 0))
+        if key == built_in:
+            generation += 1 + gap
+        elif restored.get(key) == generation:
+            continue        # nothing to take forward
+        cur.execute("INSERT INTO ops.inventory_selection (selection_key, generation) VALUES (%s, %s) "
+                    "ON CONFLICT (selection_key) DO UPDATE SET generation = excluded.generation", (key, generation))
+
+
+def _ids_gap_text(live: dict[str, Any]) -> str:
+    """What a restore's result says when it left a gap in the ids, else ""."""
+    if not _ids_gap(live):
+        return ""
+    return catalogue_text(
+        "ent_db_restore_id_gap",
+        "The ids the database had given out could not all be read, so new ids start {gap} higher than the highest "
+        "known.", gap=str(ID_GAP))
+
+
+def _with_note(details: str, note: str) -> str:
+    return f"{details}. {note}" if note else details
 
 
 def _read_builtin_roles(cur: Any) -> tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]]:
@@ -485,6 +558,111 @@ def _restored_chain_values(
     return vals
 
 
+class DestinationRefused(StoreError):
+    """The current dump format cannot safely replace this datastore."""
+
+
+# Current archives do not carry a verified datastore identity.
+_REVERSE_EXPORT = (
+    "Current dumps have no trusted datastore mode, cutover ID or epoch. "
+    "Use the reverse export to return to a legacy datastore before restoring."
+)
+
+
+def _mode_refusal() -> str:
+    from .... import datastore_mode
+
+    state = datastore_mode.read_mode()
+    if state.mode == datastore_mode.ENTERPRISE_PG:
+        return f"Restore refused for ENTERPRISE_PG. {_REVERSE_EXPORT}"
+    if not state.ok or state.mode not in datastore_mode.FILE_MODES:
+        return (f"Restore refused in {state.mode} ({state.reason or 'transition pending'}). "
+                f"{state.action or 'Complete datastore migration or recovery before restoring.'}")
+    return ""
+
+
+def _cutover_refusal(cur: Any, *, lock: bool = False) -> str:
+    cur.execute("SELECT pg_catalog.to_regclass('sw_meta.datastore_singleton')")
+    if cur.fetchone()[0] is None:
+        return ""
+    if lock:
+        # Keep even an empty table empty through the schema drop. Do not wait on a concurrent cutover.
+        cur.execute("LOCK TABLE sw_meta.datastore_singleton IN ACCESS EXCLUSIVE MODE NOWAIT")
+    cur.execute("SELECT EXISTS (SELECT 1 FROM sw_meta.datastore_singleton)")
+    if cur.fetchone()[0] is False:
+        return ""
+    return f"The restore destination has a datastore cutover row. {_REVERSE_EXPORT}"
+
+
+def _guard_restore_transaction(cur: Any) -> None:
+    """Recheck on the connection that will drop schemas, after dump preparation."""
+    try:
+        refusal = _mode_refusal() or _cutover_refusal(cur, lock=True)
+    except Exception:  # noqa: BLE001 - do not expose connection or driver details
+        raise DestinationRefused(
+            "Cannot verify or lock the restore destination. Check owner permissions and retry when idle."
+        ) from None
+    if refusal:
+        raise DestinationRefused(refusal)
+
+
+def destination_refusal(archive_database_xml: bytes | None = None, *, target_conninfo: str | None = None) -> str:
+    """Check the destination before swapping files and again before applying a dump.
+
+    An explicit owner connection is the actual target of a direct restore or drill.
+    An archive may describe the configured destination but never supply credentials.
+    """
+    from .. import conninfo
+
+    try:
+        refusal = _mode_refusal()
+        if refusal:
+            return refusal
+        if target_conninfo is None:
+            live = conninfo.load_config()
+            if archive_database_xml is not None:
+                proposed = conninfo.parse_database_xml(archive_database_xml.decode("utf-8"))
+                if proposed != live:
+                    return ("The archived database.xml differs from the live configuration. "
+                            "Restore without --with-host-files or verify and configure the destination first.")
+            target_conninfo = conninfo.build_conninfo(live, "owner")
+        elif archive_database_xml is not None:
+            return "Cannot verify archived database.xml against an explicit target. Restore without --with-host-files."
+
+        conn = _connect(target_conninfo, autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                return _cutover_refusal(cur)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - configuration and driver errors may contain secrets
+        return ("Cannot verify the restore destination. Check datastore mode, database.xml, "
+                "connectivity and the live owner's read permissions before retrying.")
+
+
+def lock_refusal(*, target_conninfo: str | None = None) -> str:
+    """Why the destination server's lock limit stops a restore, or "". A limit that cannot be read is not judged here:
+    `destination_refusal` already refuses a destination that cannot be read."""
+    try:
+        if target_conninfo is None:
+            from .. import conninfo
+            target_conninfo = conninfo.build_conninfo(conninfo.load_config(), "owner")
+        conn = _connect(target_conninfo, autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                return locks.refusal(locks.lock_limit(cur))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - configuration and driver errors may contain secrets
+        return ""
+
+
+def _require_destination(target_conninfo: str) -> None:
+    refusal = destination_refusal(target_conninfo=target_conninfo) or lock_refusal(target_conninfo=target_conninfo)
+    if refusal:
+        raise DestinationRefused(refusal)
+
+
 def _restore_pending_row_state(conninfo_str: str) -> bool | None:
     """True when ``restore_state.restore_pending`` holds a row, False when it does not, None when unreadable."""
     try:
@@ -566,6 +744,214 @@ def _call_capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
     return live_state._capture_live_state(live_conninfo, live_xml_path)
 
 
+@contextlib.contextmanager
+def _triggers_off(cur: Any, tables: set[tuple[str, str]]) -> Iterator[None]:
+    """No trigger of ours fires on `tables` or their partitions: what is loaded is what was dumped. Found from the
+    catalogue, and each is set back as it was and checked. Constraint triggers and foreign keys stay on.
+
+    All in the caller's transaction, which must not commit inside: a failure or a kill rolls the switches back."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    names = sorted(tables)
+
+    def read() -> list[tuple[str, str, str, str]]:
+        cur.execute(_TRIGGERS_SQL, ([schema for schema, _ in names], [table for _, table in names]))
+        return [tuple(row) for row in cur.fetchall()]
+
+    def switch(schema: str, table: str, trigger: str, how: str) -> None:
+        cur.execute(sql.SQL("ALTER TABLE ONLY {} " + how + " TRIGGER {}").format(
+            sql.Identifier(schema, table), sql.Identifier(trigger)))
+
+    before = read()
+    on = [row for row in before if row[3] != "D"]     # one that was off stays off
+    for schema, table, trigger, _state in on:
+        switch(schema, table, trigger, "DISABLE")
+    yield
+    cur.execute("SET CONSTRAINTS ALL IMMEDIATE")      # a table with a deferred check waiting cannot be altered
+    for schema, table, trigger, state in on:
+        switch(schema, table, trigger, _ENABLE[state])
+    cur.execute("SET CONSTRAINTS ALL DEFERRED")       # as the schema declares its deferrable ones (all deferred)
+    if read() != before:
+        raise StoreError("the triggers of the loaded tables are not as they were before the load")
+
+
+def _load_data(conn: Any, pg_restore_bin: Path, dump_file: Path, list_path: Path, toc_tables: set[tuple[str, str]],
+               *, bound: bool) -> None:
+    """Step 3 into a schema at the dump's version, in the caller's transaction: the rows the migrations seeded are
+    removed and the dump's loaded, with no trigger of ours firing. `bound`: the archive of this PostgreSQL dataset,
+    whose identity row is loaded with it."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    # COPY cannot write a table whose owner is held to row security. The table is empty or the dump is refused.
+    restore_singleton = DATASTORE_SINGLETON in toc_tables
+    singleton_table = sql.SQL("{}.{}").format(*map(sql.Identifier, DATASTORE_SINGLETON))
+    with conn.cursor() as cur, _triggers_off(cur, toc_tables):
+        _delete_migration_seeded_rows(cur, toc_tables)
+        if restore_singleton:
+            cur.execute(sql.SQL("ALTER TABLE {} NO FORCE ROW LEVEL SECURITY").format(singleton_table))
+        _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
+        if restore_singleton:
+            cur.execute(sql.SQL("SELECT count(*) FROM {}").format(singleton_table))
+            rows = int(cur.fetchone()[0])
+            if not bound:
+                refuse_bound_archive(rows)
+            cur.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(singleton_table))
+
+
+def _clear_gateway_reviews(cur: Any) -> None:
+    """Endpoints and their bindings are off until reviewed again."""
+    # A binding review describes the installation before the backup. Require a fresh review here.
+    cur.execute("SELECT to_regclass('production.gateway_endpoint') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute(
+            "WITH cleared AS (UPDATE production.gateway_endpoint "
+            "SET enabled=false, binding_digest=NULL, revision=revision+1 "
+            "WHERE enabled OR binding_digest IS NOT NULL RETURNING endpoint_id, revision) "
+            "UPDATE production.endpoint_binding b SET enabled=false, revision=c.revision "
+            "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
+        )
+        cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
+
+
+def _apply_live_rules(conn: Any, cur: Any, live: dict[str, Any], *, allow_wider: bool, serving_host: bool,
+                      artifacts_dir: Path | None, keep_admin: bool, dump_accounts: list, restore_id: str,
+                      dump_sha256: str, mode_label: str, removed_accounts: list[str], role_changes: list[str],
+                      kept_live_keys: list[str]) -> tuple[tuple, bool]:
+    """Step 4's rules for what was restored, in the caller's transaction as the owner: nothing comes back wider than
+    `live` had it, then the privileges, the audit chain and the audit event. Shared by the ordinary restore and the
+    bound one. The three lists are filled; (held payload blobs, whether the live policy was carried)."""
+    live_mode = "disaster" if live["mode"] != "same_host" else "same_host"
+    policy_carried = False
+    # Restored guards cannot account for work admitted after the snapshot. Keep
+    # drain clearance closed until a trusted reconciliation of the live installation.
+    from ....plugins.print_management import admission_anchor
+    # Rebuild derived spool totals from the restored commitments before classifying uncertain work.
+    cur.execute("UPDATE production.spool_guard g SET (outstanding_g,uncertain_count)=(SELECT "
+                "coalesce(sum(r.reserved_g-r.reconciled_g),0),count(*) FILTER(WHERE r.state='uncertain') "
+                "FROM production.material_reservation r WHERE r.state IN ('held','uncertain') AND "
+                "(r.authority_id,r.spool_id,r.registration_marker)=(g.authority_id,g.spool_id,g.registration_marker))")
+    admission_anchor.restored(cur, serving_host=serving_host)
+    if live_mode == "same_host":
+        live_floors = live.get("production_printer_floors") or {}
+        if live_floors:
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='production.printer_profile'::regclass "
+                "AND attname='configuration_floor' AND NOT attisdropped)"
+            )
+            if cur.fetchone()[0]:
+                for printer_id, live_floor in live_floors.items():
+                    cur.execute(
+                        "UPDATE production.printer_profile "
+                        "SET configuration_floor = greatest(configuration_floor, %s) "
+                        "WHERE printer_id = %s AND configuration_floor < %s",
+                        (int(live_floor), printer_id, int(live_floor)),
+                    )
+    from ....plugins.print_management import artifact_snapshot
+    target_artifacts_dir = (
+        Path(artifacts_dir)
+        if artifacts_dir is not None
+        else (config.paths().state / "production" / "artifacts")
+    )
+    held_artifact_blobs = tuple(artifact_snapshot.reconcile_restored_blobs(cur, target_artifacts_dir))
+    # A dump cannot authorize membership. Previously scoped sites, unknown live states
+    # and backups with a scoped deployment need a new explicit local policy decision.
+    inventory = live.get("production_inventory")
+    if inventory:
+        cur.execute("INSERT INTO production.inventory_authority(authority_id,backend,generation,snapshot_digest,verified) "
+                    "VALUES(%s,%s,%s,%s,false) ON CONFLICT(singleton) DO UPDATE SET verified=false,"
+                    "generation=greatest(production.inventory_authority.generation+1,excluded.generation)",
+                    (inventory["authority"],inventory["backend"],int(inventory["generation"])+1,inventory["digest"]))
+    else:
+        cur.execute("UPDATE production.inventory_authority SET verified=false,generation=generation+1")
+    live_revision = live.get("production_scope_revision", -1)
+    cur.execute("SELECT revision FROM production.scope_deployment WHERE singleton")
+    scoped = cur.fetchone()
+    if scoped or live_revision != 0:
+        cur.execute("INSERT INTO production.scope_deployment (enabled,revision) VALUES (false,%s) "
+                    "ON CONFLICT (singleton) DO UPDATE SET enabled=false,revision=excluded.revision",
+                    (max(0, live_revision, scoped[0] if scoped else 0) + 1,))
+
+    _clear_gateway_reviews(cur)
+    _sync_identity_sequences(cur, live.get("identity_values"), _ids_gap(live))
+    _raise_selection_generations(cur, live.get("selection_generations"), _ids_gap(live))
+
+    if live_mode == "same_host":
+        removed, nw_role_changes, kept, policy_carried = _apply_never_wider(
+            cur, live, allow_wider=allow_wider
+        )
+        removed_accounts[:] = removed
+        role_changes.extend(nw_role_changes)
+        kept_live_keys[:] = kept + _carry_live_sets(cur, live)
+        from . import never_wider as _never_wider
+        if keep_admin and _takes_admin_sign_in_to_zero(
+            live, _never_wider._accounts_after_never_wider(dump_accounts, live, allow_wider=allow_wider)
+        ):
+            raise StoreError(_NO_ADMIN_LEFT_STEP_4)
+    else:
+        kept_live_keys[:] = _apply_disaster_invalidation(cur)
+    _revoke_all_restored_sessions(cur)
+
+    cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head WHERE singleton FOR UPDATE")
+    row = cur.fetchone()
+    dump_last_id = int(row[0]) if row is not None else 0
+    dump_chain_id = int(row[1]) if row is not None else 0
+    dump_chain_hash = (_to_bytes(row[2]) or bytes(32)) if row is not None else bytes(32)
+    live_ch = live.get("chain_head") or {}
+    live_last_id = int(live_ch.get("last_id") or 0)
+    file_last_id = max(int(live.get("file_last_id") or 0), _file_store_last_id())
+    high_id = max(dump_last_id, live_last_id, file_last_id)
+    if row is None:
+        cur.execute(
+            "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
+            "VALUES (true, %s, 0, decode(repeat('00', 32), 'hex'))",
+            (high_id,),
+        )
+    elif high_id > dump_last_id:
+        cur.execute("UPDATE audit.chain_head SET last_id = %s WHERE singleton", (high_id,))
+
+    # A restore never runs a planned rule action: pending intents are denied and planning starts at the event head.
+    # Claimed and denied intents stay as evidence.
+    cur.execute("SELECT to_regclass('ops.rule_intent') IS NOT NULL AND to_regclass('ops.rule_cursor') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute("UPDATE ops.rule_intent SET status = 'denied', reason = 'restored' WHERE status = 'pending'")
+        cur.execute("UPDATE ops.rule_cursor SET event_id = %s", (high_id,))
+
+    _write_fresh_ctx_key(cur)
+    render.apply_manifest(conn, additive=False)
+    render.check_rls_gate(conn)
+    render.ensure_partitions(conn)
+
+    cur.execute("SELECT coalesce(max(version), 0) FROM policy.document")
+    active_policy_ver = int(cur.fetchone()[0])
+
+    _append_owner_security_event(
+        cur,
+        kind="audit.restored",
+        severity="high",
+        subject=("database", restore_id, "enterprise"),
+        actor=("cli", "restore", "restore"),
+        values={
+            "mode": mode_label,
+            "restore_id": restore_id,
+            "dump_sha256": dump_sha256,
+            "allow_wider": "true" if allow_wider else "false",
+            "policy_carried": "true" if policy_carried else "false",
+            "policy_version": str(active_policy_ver),
+            "removed_accounts": ",".join(removed_accounts),
+            "role_changes": ",".join(role_changes),
+            "kept_live_keys": ",".join(kept_live_keys),
+            "held_artifact_blobs": ",".join(f"{d}:{r}" for d, r in held_artifact_blobs),
+            **_restored_chain_values(dump_last_id, dump_chain_id, dump_chain_hash, live.get("chain_head")),
+        },
+    )
+    return held_artifact_blobs, policy_carried
+
+
+def _refuse_without_manifest(said: object, src_dump: Path) -> None:
+    """The refusal `said` of a dump that has no manifest beside it, with that told; nothing when it has one."""
+    sidecar = manifest_sidecar_path(src_dump)
+    if not sidecar.is_file():
+        raise StoreError(f"{said}. The dump's manifest is missing: put {sidecar.name} beside the dump")
+
+
 def _execute_steps_2_to_5(
     *,
     restore_id: str,
@@ -585,6 +971,7 @@ def _execute_steps_2_to_5(
     keep_admin: bool = False,
     resumed: bool = False,
     artifacts_dir: Path | None = None,
+    source_dump: Path | None = None,       # the file a fresh restore was given, to name its missing manifest
 ) -> RestoreResult:
     """Steps 2 to 5 of the 6-step crash-safe restore."""
     _psycopg_mod, sql, _ts = _psycopg()
@@ -592,6 +979,7 @@ def _execute_steps_2_to_5(
     list_path, toc_tables = _prepare_restore_load(pg_restore_bin, dump_file, work_dir)
     dump_ver, dump_manifest = _infer_dump_version(dump_file, pg_restore_bin)
     keep_admin = keep_admin and not disaster and result_mode_override is None
+    dump_accounts: list = []
     if keep_admin:
         live_before = _read_live_state(live_xml)
         from . import never_wider as _never_wider
@@ -625,6 +1013,7 @@ def _execute_steps_2_to_5(
     conn = _connect(target_conninfo, autocommit=False)
     try:
         with conn.cursor() as cur:
+            _guard_restore_transaction(cur)
             _ensure_restore_state_table(cur)
             cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
             row_before = bool(cur.fetchone()[0])
@@ -654,42 +1043,21 @@ def _execute_steps_2_to_5(
                 "ORDER BY n.nspname",
                 (known_drop,),
             )
-            for (nsp,) in cur.fetchall():
+            schemas = cur.fetchall()
+            # Ids given out since step 1 are read once more, under locks, before anything is dropped. A restore that
+            # was already pending has the reading made before its first drop.
+            if not row_before and not disaster and live_xml.is_file():
+                _raise_saved_ids(cur, live_xml)
+            # A new sw_meta schema could have appeared after the initial lookup found no table to lock.
+            if any(nsp == "sw_meta" for (nsp,) in schemas):
+                _guard_restore_transaction(cur)
+            for (nsp,) in schemas:
                 cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(str(nsp))))
 
             migrate.run_migrations(conn, to_version=dump_ver, render=False, pre_dump=False)
             _ensure_restore_partitions(cur, toc_tables, dump_manifest)
             builtin_seed = _read_builtin_roles(cur)
-            _delete_migration_seeded_rows(cur, toc_tables)
-
-        # COPY preserves original private cursors and delivery receipts. Replaying the insert
-        # triggers here would renumber history and enqueue effects already recorded by the dump.
-        if ("production", "private_event") in toc_tables:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_sequence")
-                cur.execute("ALTER TABLE production.private_event DISABLE TRIGGER production_event_outbox")
-        # Profile COPY restores historical rows. Only subsequent live edits should advance
-        # this installation's endpoint review generations. Older dumps lack the trigger.
-        restore_gateway_profiles = dump_ver >= 13 and ("production", "printer_profile") in toc_tables
-        if restore_gateway_profiles:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.printer_profile DISABLE TRIGGER invalidate_endpoint_reviews")
-        # Validate live allocations on admission. A fenced historical restore can contain terminal or paused attempts.
-        restore_attempts = dump_ver >= 18 and ("production", "attempt") in toc_tables
-        if restore_attempts:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.attempt DISABLE TRIGGER attempt_allocation_guard")
-        _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
-        if restore_attempts:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.attempt ENABLE TRIGGER attempt_allocation_guard")
-        if restore_gateway_profiles:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.printer_profile ENABLE TRIGGER invalidate_endpoint_reviews")
-        if ("production", "private_event") in toc_tables:
-            with conn.cursor() as cur:
-                cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_sequence")
-                cur.execute("ALTER TABLE production.private_event ENABLE TRIGGER production_event_outbox")
+        _load_data(conn, pg_restore_bin, dump_file, list_path, toc_tables, bound=False)
         with conn.cursor() as cur:
             cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
         committing = True
@@ -702,7 +1070,9 @@ def _execute_steps_2_to_5(
         refused = isinstance(exc, (StoreError, _psycopg_mod.Error))
         commit_unknown = committing and not (
             isinstance(exc, _psycopg_mod.Error) and not isinstance(exc, _psycopg_mod.OperationalError))
-        if row_before is False and not isinstance(exc, _psycopg_mod.OperationalError) and not commit_unknown:
+        fresh_refusal = isinstance(exc, DestinationRefused) and not resumed and result_mode_override is None
+        if fresh_refusal or (row_before is False and not isinstance(exc, _psycopg_mod.OperationalError)
+                             and not commit_unknown):
             try:
                 _unlink_path(marker_path)
             except OSError:
@@ -715,6 +1085,8 @@ def _execute_steps_2_to_5(
                 else f"the database refused the dump's data: {exc}"
             )
             _record_refused_restore(reason, dump_sha256)
+            if source_dump is not None and not isinstance(exc, DestinationRefused):
+                _refuse_without_manifest(reason if isinstance(exc, _psycopg_mod.Error) else exc, source_dump)
             if isinstance(exc, _psycopg_mod.Error):
                 raise StoreError(reason) from exc
         raise
@@ -748,137 +1120,18 @@ def _execute_steps_2_to_5(
     conn = _connect(target_conninfo, autocommit=False)
     try:
         with conn.cursor() as cur:
-            role_changes.extend(_reset_builtin_roles(cur, builtin_seed))
+            with _triggers_off(cur, _ROLE_TABLES):     # the built-in rows refuse every change
+                role_changes.extend(_reset_builtin_roles(cur, builtin_seed))
 
-            cur.execute("ALTER TABLE policy.role ENABLE TRIGGER USER")
-            cur.execute("ALTER TABLE policy.role_grant ENABLE TRIGGER USER")
             cur.execute("DELETE FROM policy.role_grant WHERE false")
 
             _refuse_schema_only_rows(cur)
             migrate.run_migrations(conn, to_version=None, render=False, pre_dump=False)
-            # Restored guards cannot account for work admitted after the snapshot. Keep
-            # drain clearance closed until a trusted reconciliation of the live installation.
-            from ....plugins.print_management import admission_anchor
-            # Rebuild derived spool totals from the restored commitments before classifying uncertain work.
-            cur.execute("UPDATE production.spool_guard g SET (outstanding_g,uncertain_count)=(SELECT "
-                        "coalesce(sum(r.reserved_g-r.reconciled_g),0),count(*) FILTER(WHERE r.state='uncertain') "
-                        "FROM production.material_reservation r WHERE r.state IN ('held','uncertain') AND "
-                        "(r.authority_id,r.spool_id,r.registration_marker)=(g.authority_id,g.spool_id,g.registration_marker))")
-            admission_anchor.restored(cur, serving_host=serving_host)
-            if live_mode == "same_host":
-                live_floors = live.get("production_printer_floors") or {}
-                if live_floors:
-                    cur.execute(
-                        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='production.printer_profile'::regclass "
-                        "AND attname='configuration_floor' AND NOT attisdropped)"
-                    )
-                    if cur.fetchone()[0]:
-                        for printer_id, live_floor in live_floors.items():
-                            cur.execute(
-                                "UPDATE production.printer_profile "
-                                "SET configuration_floor = greatest(configuration_floor, %s) "
-                                "WHERE printer_id = %s AND configuration_floor < %s",
-                                (int(live_floor), printer_id, int(live_floor)),
-                            )
-            from ....plugins.print_management import artifact_snapshot
-            target_artifacts_dir = (
-                Path(artifacts_dir)
-                if artifacts_dir is not None
-                else (config.paths().state / "production" / "artifacts")
-            )
-            held_artifact_blobs = tuple(artifact_snapshot.reconcile_restored_blobs(cur, target_artifacts_dir))
-            # A dump cannot authorize membership. Previously scoped sites, unknown live states
-            # and backups with a scoped deployment need a new explicit local policy decision.
-            inventory = live.get("production_inventory")
-            if inventory:
-                cur.execute("INSERT INTO production.inventory_authority(authority_id,backend,generation,snapshot_digest,verified) "
-                            "VALUES(%s,%s,%s,%s,false) ON CONFLICT(singleton) DO UPDATE SET verified=false,"
-                            "generation=greatest(production.inventory_authority.generation+1,excluded.generation)",
-                            (inventory["authority"],inventory["backend"],int(inventory["generation"])+1,inventory["digest"]))
-            else:
-                cur.execute("UPDATE production.inventory_authority SET verified=false,generation=generation+1")
-            live_revision = live.get("production_scope_revision", -1)
-            cur.execute("SELECT revision FROM production.scope_deployment WHERE singleton")
-            scoped = cur.fetchone()
-            if scoped or live_revision != 0:
-                cur.execute("INSERT INTO production.scope_deployment (enabled,revision) VALUES (false,%s) "
-                            "ON CONFLICT (singleton) DO UPDATE SET enabled=false,revision=excluded.revision",
-                            (max(0, live_revision, scoped[0] if scoped else 0) + 1,))
-
-            # A binding review describes the installation before the backup. Require a fresh review here.
-            cur.execute("SELECT to_regclass('production.gateway_endpoint') IS NOT NULL")
-            if cur.fetchone()[0]:
-                cur.execute(
-                    "WITH cleared AS (UPDATE production.gateway_endpoint "
-                    "SET enabled=false, binding_digest=NULL, revision=revision+1 "
-                    "WHERE enabled OR binding_digest IS NOT NULL RETURNING endpoint_id, revision) "
-                    "UPDATE production.endpoint_binding b SET enabled=false, revision=c.revision "
-                    "FROM cleared c WHERE b.endpoint_id=c.endpoint_id"
-                )
-                cur.execute("UPDATE production.endpoint_binding SET enabled=false, revision=revision+1 WHERE enabled")
-            _sync_identity_sequences(cur)
-
-            if live_mode == "same_host":
-                removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
-                    cur, live, allow_wider=allow_wider
-                )
-                role_changes.extend(nw_role_changes)
-                kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
-                from . import never_wider as _never_wider
-                if keep_admin and _takes_admin_sign_in_to_zero(
-                    live, _never_wider._accounts_after_never_wider(dump_accounts, live, allow_wider=allow_wider)
-                ):
-                    raise StoreError(_NO_ADMIN_LEFT_STEP_4)
-            else:
-                kept_live_keys = _apply_disaster_invalidation(cur)
-            _revoke_all_restored_sessions(cur)
-
-            cur.execute("SELECT last_id, chain_id, chain_hash FROM audit.chain_head WHERE singleton FOR UPDATE")
-            row = cur.fetchone()
-            dump_last_id = int(row[0]) if row is not None else 0
-            dump_chain_id = int(row[1]) if row is not None else 0
-            dump_chain_hash = (_to_bytes(row[2]) or bytes(32)) if row is not None else bytes(32)
-            live_ch = live.get("chain_head") or {}
-            live_last_id = int(live_ch.get("last_id") or 0)
-            file_last_id = max(int(live.get("file_last_id") or 0), _file_store_last_id())
-            high_id = max(dump_last_id, live_last_id, file_last_id)
-            if row is None:
-                cur.execute(
-                    "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
-                    "VALUES (true, %s, 0, decode(repeat('00', 32), 'hex'))",
-                    (high_id,),
-                )
-            elif high_id > dump_last_id:
-                cur.execute("UPDATE audit.chain_head SET last_id = %s WHERE singleton", (high_id,))
-
-            _write_fresh_ctx_key(cur)
-            render.apply_manifest(conn, additive=False)
-            render.check_rls_gate(conn)
-            render.ensure_partitions(conn)
-
-            cur.execute("SELECT coalesce(max(version), 0) FROM policy.document")
-            active_policy_ver = int(cur.fetchone()[0])
-
-            _append_owner_security_event(
-                cur,
-                kind="audit.restored",
-                severity="high",
-                subject=("database", restore_id, "enterprise"),
-                actor=("cli", "restore", "restore"),
-                values={
-                    "mode": result_mode_override or live_mode,
-                    "restore_id": restore_id,
-                    "dump_sha256": dump_sha256,
-                    "allow_wider": "true" if allow_wider else "false",
-                    "policy_carried": "true" if policy_carried else "false",
-                    "policy_version": str(active_policy_ver),
-                    "removed_accounts": ",".join(removed_accounts),
-                    "role_changes": ",".join(role_changes),
-                    "kept_live_keys": ",".join(kept_live_keys),
-                    "held_artifact_blobs": ",".join(f"{d}:{r}" for d, r in held_artifact_blobs),
-                    **_restored_chain_values(dump_last_id, dump_chain_id, dump_chain_hash, live.get("chain_head")),
-                },
-            )
+            held_artifact_blobs, policy_carried = _apply_live_rules(
+                conn, cur, live, allow_wider=allow_wider, serving_host=serving_host, artifacts_dir=artifacts_dir,
+                keep_admin=keep_admin, dump_accounts=dump_accounts, restore_id=restore_id, dump_sha256=dump_sha256,
+                mode_label=result_mode_override or live_mode, removed_accounts=removed_accounts,
+                role_changes=role_changes, kept_live_keys=kept_live_keys)
 
             cur.execute("DELETE FROM restore_state.restore_pending WHERE singleton")
         conn.commit()
@@ -910,7 +1163,8 @@ def _execute_steps_2_to_5(
         kept_live_keys=tuple(kept_live_keys),
         policy_carried=policy_carried,
         held_artifact_blobs=held_artifact_blobs,
-        details=f"restored ({final_mode})",
+        details=_with_note(f"restored ({final_mode})", _ids_gap_text(live)),
+        note=_ids_gap_text(live),
     )
 
 
@@ -945,6 +1199,10 @@ def run(
         t_conninfo = target_conninfo
         owner_role = _params_from_conninfo(t_conninfo).get("user") or _default_role_name("owner")
 
+    # Abandon may only clear a marker. Check its destination below if it actually replays a dump.
+    if not abandon:
+        _require_destination(t_conninfo)
+
     l_conninfo = live_conninfo if live_conninfo is not None else t_conninfo
     from_config = target_conninfo is None and live_conninfo is None
 
@@ -952,7 +1210,7 @@ def run(
     # including drills, remain closed until activated on their own host.
     serving_host = False
     if target_conninfo is None:
-        flags = config.load().get("modules")
+        flags = config.load_bootstrap().get("modules")     # no database read: its store refuses to open here
         serving_host = (os.path.lexists(config.paths().etc / config.PRINT_ADMISSION_ANCHOR)
                         or (isinstance(flags, dict) and flags.get("print_management") is True))
 
@@ -981,6 +1239,7 @@ def run(
             )
 
         if pre_dump is not None and pre_dump.is_file() and live_xml.is_file():
+            _require_destination(t_conninfo)
             pre_sha = _sha256_file(pre_dump)
             return _execute_steps_2_to_5(
                 restore_id=restore_id,
@@ -1053,15 +1312,19 @@ def run(
             else:
                 _unlink_path(marker)
                 mode_val = "same_host"
+                gap_text = ""  # the result still says so when the live ids were not read
                 if live_xml.is_file():
-                    mode_val = "disaster" if _read_live_state(live_xml)["mode"] != "same_host" else "same_host"
+                    saved = _read_live_state(live_xml)
+                    mode_val = "disaster" if saved["mode"] != "same_host" else "same_host"
+                    gap_text = _ids_gap_text(saved)
                 _remove_work_dir(wdir)
                 _prune_old_work_dirs(wdir.parent, keep=wdir)
                 return RestoreResult(
                     ok=True,
                     mode=mode_val,  # type: ignore[arg-type]
                     restore_id=restore_id,
-                    details="resumed after step 4: verified RLS gate and removed marker",
+                    details=_with_note("resumed after step 4: verified RLS gate and removed marker", gap_text),
+                    note=gap_text,
                 )
             finally:
                 conn.close()
@@ -1074,7 +1337,7 @@ def run(
 
         if step in ("started", "schema") and not row:
             if was_disaster:
-                _write_disaster_live_state(live_xml)
+                _write_disaster_live_state(live_xml, l_conninfo)
             else:
                 _call_capture_live_state(l_conninfo, live_xml)
                 if l_conninfo == t_conninfo and (pre_dump is None or not pre_dump.is_file()):
@@ -1165,6 +1428,7 @@ def run(
         _remove_work_dir(wdir)
         if isinstance(exc, StoreError):
             _record_refused_restore(str(exc), dump_sha256)
+            _refuse_without_manifest(exc, src_dump)
             raise
         if isinstance(exc, (OSError, ValueError, ET.ParseError)):
             refused = StoreError(f"the dump or its manifest cannot be read: {exc}")
@@ -1190,7 +1454,7 @@ def run(
     pre_dump: Path | None = None
     try:
         if disaster:
-            _write_disaster_live_state(live_xml)
+            _write_disaster_live_state(live_xml, l_conninfo)
         elif live_state_xml is not None:
             if l_conninfo == t_conninfo:
                 raise StoreError("a saved live state is only for a drill onto another database")
@@ -1234,4 +1498,5 @@ def run(
         disaster=disaster,
         keep_admin=l_conninfo == t_conninfo,
         artifacts_dir=artifacts_dir,
+        source_dump=src_dump,
     )

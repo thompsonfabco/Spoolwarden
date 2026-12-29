@@ -34,5 +34,7 @@
               "repo": "thompsonfabco/Spoolwarden", "api": "https://api.github.com"},
   "setup": {"hosts": ["hub.example.lan"]},
   "slot_service": {"token_file": "/etc/filament-kit/slot_token"},
+  "security": {"require_code": true, "code_tries": 5, "passphrase_required": true, "login_tries": 5, "connector_days": 60},
+  "trusted": {"days": 90},
   "modules": {"server": true, "spoolman": true, "printers": true, "station": false, "ai_intake": true}
 }

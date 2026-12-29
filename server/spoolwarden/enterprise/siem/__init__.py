@@ -45,13 +45,16 @@ from .formatters import (
     EXPORT_COLUMNS,
     FORMATTERS,
     OUTSIDE_CHAIN,
+    UNEXPLAINED_PARTITION,
     anchor_time,
     chain_hash_v2,
     export_cells,
+    failing_rows,
     payload_v2,
     policy_changes,
     usable_anchor_times,
     verify_chain,
+    word_records,
 )
 
 

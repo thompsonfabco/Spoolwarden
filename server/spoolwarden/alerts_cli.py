@@ -10,15 +10,25 @@ Every text comes from `alerts_api.say`, which the catalogue equals (test_alerts_
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import shlex
 import sys
 from datetime import datetime, timezone
 
-from . import alerts, alerts_api, demo, events, iso_time, output
+from . import alerts, alerts_api, datastore_mode, demo, events, hostlayout, iso_time, moved_store, output
 from .alerts_api import say
+from .enterprise.store.errors import RightMissing
 from .inventory_client import InventoryError
 
 SET_WORDS = ("running-low", "storage-warning")
+_RULE_REASONS = {  # a rule intent's reason code -> the key of its words
+    "rule_changed": "settings_rule_reason_rule_changed", "event_gone": "settings_rule_reason_event_gone",
+    "too_old": "settings_rule_reason_too_old", "not_allowed": "settings_rule_reason_not_allowed",
+    "owner_missing": "settings_rule_reason_owner_missing", "restored": "settings_rule_reason_restored",
+    "failed": "settings_rule_reason_failed", "too_many": "settings_rule_reason_too_many",
+    "uncertain": "settings_rule_reason_uncertain"}
 
 
 def _sep(text: str) -> str:
@@ -43,7 +53,12 @@ def add_parsers(sub) -> None:
     st.add_argument("value", metavar="on|off|number", help="on or off for a type; grams for running-low; "
                     "percent used for storage-warning")
     als.add_parser("test", help="send one test alert to every device that asks within a minute (root)")
-    als.add_parser("rules", help="show pending, claimed and denied rule actions (root)")
+    ru = als.add_parser("rules", help="show pending, claimed and denied rule actions; discard one (root)")
+    rus = ru.add_subparsers(dest="rules_cmd")
+    di = rus.add_parser("discard", help="remove one claimed or denied entry; it is not run again (root; asks)")
+    di.add_argument("event", type=int, help="the event number, column EVENT of alerts rules")
+    di.add_argument("rule", help="the rule, column RULE of alerts rules")
+    di.add_argument("-y", "--yes", action="store_true", help="do not ask")
     ev = sub.add_parser("events", help="what happened on the Hub: the events, newest last; --follow keeps printing")
     ev.add_argument("--since", metavar="ID|TIME", help="an event number (everything after it) or a time such as "
                     "'2026-11-17 04:00'; without it the newest 50")
@@ -64,8 +79,25 @@ def run_alerts(args) -> int:
     if which == "test":
         return cmd_test()
     if which == "rules":
+        if getattr(args, "rules_cmd", None) == "discard":
+            return cmd_rule_discard(args.event, args.rule, args.yes)
         return cmd_rule_queue()
     return cmd_list()
+
+
+def _rule_reason(row: dict) -> str:
+    """The words for why an intent is denied or unfinished; a claimed one without a code may have run too."""
+    code = row.get("reason") or ("failed" if row["status"] == "claimed" else None)
+    return say(_RULE_REASONS[code]) if code else ""
+
+
+def _right_missing(exc: RightMissing) -> int:
+    """The database answers and a right is gone: said in words."""
+    from .station.page import catalogue_text
+
+    output.error(catalogue_text("ent_db_rights_refused",
+                                "The Enterprise database answers, but a rights check refused: {why}").replace("{why}", str(exc)))
+    return output.FAILED
 
 
 def cmd_rule_queue() -> int:
@@ -76,6 +108,11 @@ def cmd_rule_queue() -> int:
         return stop
     try:
         view = RuleJournal().overview()
+    except datastore_mode.DatastoreRefused as exc:
+        from . import cli
+        return cli._datastore_error(exc)
+    except RightMissing as exc:
+        return _right_missing(exc)
     except (OSError, ValueError, events.EventError):
         output.error("The rule queue could not be read.")
         return output.FAILED
@@ -85,13 +122,93 @@ def cmd_rule_queue() -> int:
     elif not view["pending"]:
         output.out("The rule queue is empty.")
     else:
-        rows = [[row["event_id"], row["rule"], row["action"], row["status"]] for row in view["pending"]]
-        output.out_lines(output.table(["EVENT", "RULE", "ACTION", "STATE"], rows, long=2))
+        rows = [[row["event_id"], row["rule"], row["action"], row["status"], _rule_reason(row)]
+                for row in view["pending"]]
+        # whole: a reason that does not fit makes blocks, it is never cut
+        output.out_lines(output.table(["EVENT", "RULE", "ACTION", "STATE", "REASON"], rows, long=4, whole=True))
+    return 0
+
+
+@contextlib.contextmanager
+def _hub_account():
+    """Root takes the Hub service's ids for a module's audit: a local database takes it from the Hub's role only, and
+    peer authentication reads the effective ids when the connection is made. Its socket folder opens to the database's
+    group, which the Hub's units are given and its account is not a member of. A remote database's login files are
+    root's alone, so root keeps its ids there."""
+    from .enterprise.store import cluster, conninfo
+
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or conninfo.load_config().mode != "local":
+        yield
+        return
+    import grp
+    import pwd
+
+    account, uid, gid = pwd.getpwnam(hostlayout.HUB_USER), os.geteuid(), os.getegid()
+    groups = os.getgroups()     # root's, put back afterwards
+    theirs = set(os.getgrouplist(account.pw_name, account.pw_gid))
+    with contextlib.suppress(KeyError):
+        theirs.add(grp.getgrnam(cluster.DB_GROUP).gr_gid)
+    try:
+        os.setgroups(sorted(theirs))
+        os.setegid(account.pw_gid)
+        os.seteuid(account.pw_uid)
+        yield
+    finally:
+        os.seteuid(uid)
+        os.setegid(gid)
+        os.setgroups(groups)
+
+
+def cmd_rule_discard(event_id: int, rule: str, yes: bool) -> int:
+    """`alerts rules discard EVENT RULE`: remove one claimed or denied entry after a yes; nothing is run."""
+    from . import cli, rule_execution
+    from .rule_journal import RuleJournal
+
+    command = f"rules discard {event_id} {shlex.quote(rule)}"
+    stop = _need_root(command + (" --yes" if yes else ""))
+    if stop is not None:
+        return stop
+    try:
+        if not moved_store.in_database("O06"):
+            # the queue is a file, and only the Hub's own process may write it
+            output.error(say("cli_rule_discard_file"))
+            return output.FAILED
+        journal = RuleJournal()
+        view = journal.overview()
+        row = next((r for r in view["pending"] if r["event_id"] == event_id and r["rule"] == rule), None)
+        if not view["available"]:
+            output.error("The rule queue is unavailable in demo mode.")
+            return output.FAILED
+        if row is None or row["status"] == "pending":
+            output.error(say("cli_rule_discard_missing" if row is None else alerts_api.DISCARD_REFUSALS["waiting"]))
+            return output.FAILED
+        stop = output.confirm(say(alerts_api.DISCARD_QUESTIONS[row["status"]], event=event_id, rule=rule), yes=yes,
+                              doing="discarding a rule entry", rerun=f"spoolwarden alerts {command} --yes")
+        if stop is not None:
+            return stop
+        outcome = rule_execution.discard(journal, rule, event_id, second_process=True, as_account=_hub_account)
+    except datastore_mode.DatastoreRefused as exc:
+        return cli._datastore_error(exc)
+    except RightMissing as exc:
+        return _right_missing(exc)
+    except (OSError, ValueError, events.EventError):
+        output.error("The rule queue could not be read or changed.")
+        return output.FAILED
+    if outcome != "discarded":
+        output.error(say("cli_rule_discard_missing" if outcome == "missing" else alerts_api.DISCARD_REFUSALS[outcome]))
+        return output.FAILED
+    cli._hub_audit(f"rule entry discarded, rule {rule}, event {event_id}")
+    output.emit({"ok": True, "event_id": event_id, "rule": rule})
+    output.result(say("cli_rule_discarded", event=event_id, rule=rule))
     return 0
 
 
 def cmd_list() -> int:
-    view = alerts_api.alerts_view()
+    try:
+        view = alerts_api.alerts_view()
+    except datastore_mode.DatastoreRefused as exc:
+        from . import cli
+        return cli._datastore_error(exc)
     output.emit(view)
     on = sum(1 for t in view["types"] if t["on"])
     heads = say("cli_alerts_columns").split("|")
@@ -217,11 +334,15 @@ def run_events(args) -> int:
         except ValueError:
             output.error(say("cli_events_bad_since", value=args.since), say("cli_events_bad_since_fix"))
             return output.USAGE
+    from .enterprise.store.errors import StoreUnavailable, role_refusal
     try:
         if args.follow:
             return follow(since, since_at, kinds)
         return show(since, since_at, kinds)
-    except (OSError, events.EventError) as e:
+    except (OSError, events.EventError, StoreUnavailable) as e:
+        if isinstance(e, StoreUnavailable) and (not isinstance(e, OSError) or role_refusal(e)):
+            from . import cli    # a database that refused or gave no answer is said in the CLI's words
+            return cli._database_unreachable(e)
         return _unreadable(e)
 
 

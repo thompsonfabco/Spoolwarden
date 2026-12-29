@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import csv
 import hashlib
 import io
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,10 +23,10 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from test_backup import native_inventory
-from spoolwarden import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
+from spoolwarden import (backup, cli, config, datastore_mode, enterprise_removal, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
                           status, watch)
 from spoolwarden import secret_input
-from spoolwarden.cli import enterprise_ops
+from spoolwarden.cli import cmd_enterprise, enterprise_ops
 from spoolwarden.helper import _jobs as helper_jobs, tx as helper_tx
 from spoolwarden.enterprise import policy, scheduler, sessions, siem, users
 from spoolwarden.enterprise.siem import (config as siem_config, formatters as siem_formatters,
@@ -359,6 +361,9 @@ CLUSTER = "db "
 CHANGING_FORM = {"devices": ["--legacy", "block"]}
 # positional values where the first choice is not one this test's Hub can take (no local administrator here)
 POSITIONAL = {"policy set": ["admins_local_only", "off"]}
+# commands that write nothing while the policy reads (this test's policy does): test_enterprise_policy_repair_pg.py
+# drives the one that repairs a damaged policy and checks its event
+NOTHING_TO_DO = {"policy repair"}
 
 
 def _enterprise_subcommands():
@@ -376,8 +381,34 @@ def _enterprise_subcommands():
     return out
 
 
-def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
+def _stand_in_removal(m, tmp_path):
+    """`enterprise remove` with the split Hub, its cluster, its backup and the mode write stood in for."""
+    folder = tmp_path / "removal"
+    folder.mkdir()
+    db_xml = folder / "database.xml"
+    db_xml.write_text("<enterprise-database/>", encoding="utf-8")
+    state = datastore_mode.ModeState(datastore_mode.LEGACY_SPLIT,
+                                     record=datastore_mode.Record(mode=datastore_mode.LEGACY_SPLIT, generation=1))
+    archive = folder / "backup.zip.enc"
+    archive.write_bytes(b"backup")
+    m.setattr(cmd_enterprise, "_remove_journal_path", lambda: folder / "journal.xml")
+    m.setattr(cmd_enterprise, "_remove_enterprise_check_eligible", lambda: (state, db_xml, db_xml.read_bytes()))
+    m.setattr(cmd_enterprise, "_remove_enterprise_prepare_cluster", lambda *_a: (None, False))
+    m.setattr(cmd_enterprise, "_stop_and_disable_enterprise_units", lambda run=None: [])
+    m.setattr(cmd_enterprise, "_verify_encrypted_db_backup", lambda _p, _pw: "ab" * 32)
+    m.setattr(enterprise_removal, "unit_state", lambda run=None: ([], []))
+    m.setattr(backup, "read_password", lambda: "StrongBackupPass-99")
+    m.setattr(backup, "backups_dir", lambda: folder)
+    m.setattr(backup, "create", lambda **_kw: archive)
+    m.setattr(datastore_mode, "transition_lock", contextlib.nullcontext)
+    m.setattr(datastore_mode, "write_record", lambda *_a, **_kw: None)
+    if os.name == "nt":    # the record lock is a flock: stood in for, so the other commands stay covered on Windows
+        m.setattr(datastore_mode, "record_lock", lambda **_kw: contextlib.nullcontext())
+
+
+def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path, capsys):
     from spoolwarden.enterprise import store as ent_store
+    from spoolwarden.enterprise.store import break_glass
     from spoolwarden.enterprise.store.repos import credentials as cred_repo
 
     monkeypatch.setattr(cli.context, "_is_root", lambda: True)
@@ -412,18 +443,50 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
     pol["ldap"]["url"] = "ldaps://dir.example.test"
     policy.save_policy(pol)
     commands = _enterprise_subcommands()
-    assert READ_ONLY <= set(commands)
+    assert READ_ONLY | NOTHING_TO_DO <= set(commands)
     missing = {}
     for name, parser in commands.items():
-        if name in READ_ONLY or name.startswith(CLUSTER):
+        if name in READ_ONLY or name in NOTHING_TO_DO or name.startswith(CLUSTER):
             continue
         positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
         flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
         flags += forms.get(name, [])
+        if name == "break-glass clear":
+            # Only older installations leave this override. Exclude its creation from the clear command's audit.
+            break_glass.set_login_off(reason="legacy override", actor="fixture")
+            assert break_glass.break_glass_path().is_file()
         before = events.last_id()
-        rc = None
-        for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
-            # a positional with fixed choices (setup-code-fallback on|off) takes its first choice
+        # Retired login overrides must refuse before writing policy, a marker or an audit event.
+        if name in ("disable-login", "setup-code-fallback"):
+            from spoolwarden.enterprise.policy.break_glass import _setup_code_fallback_path
+            marker = break_glass.break_glass_path() if name == "disable-login" else _setup_code_fallback_path()
+            assert not marker.exists()
+            original_policy = policy.load_policy()
+            capsys.readouterr()
+            extra = ["on"] if name == "setup-code-fallback" else []
+            assert cli._main(["enterprise", name, *extra, *flags]) == 1
+            assert "reset-password" in capsys.readouterr().err
+            assert policy.load_policy() == original_policy and not marker.exists()
+            assert events.last_id() == before
+            if name == "disable-login":
+                continue
+            positional_overrides[name] = ["off"]
+        if name == "remove":
+            # this Hub is not a saved-off split one: the removal's steps are stood in for, its event is real
+            with monkeypatch.context() as m:
+                _stand_in_removal(m, tmp_path)
+                assert cli._main(["enterprise", name, *flags]) == 0
+        if name == "key-start-anew":
+            # only a Hub without its master key starts anew, and the word is typed
+            from spoolwarden import output
+            from spoolwarden.enterprise import secrets_store
+            with monkeypatch.context() as m:
+                secrets_store._master_key_path().unlink()
+                m.setattr(output, "confirm", lambda *_a, **_kw: None)
+                assert cli._main(["enterprise", name, *flags]) == 0
+        rc = 0 if name in ("remove", "key-start-anew") else None
+        for who in [] if rc == 0 else ("alice_g7", f"new_{name.replace('-', '_')}"):
+            # Use the first supported choice unless the command needs a particular state.
             values = positional_overrides.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
             argv = ["enterprise", *name.split(" ")] + list(values) + flags
             rc = cli._main(argv)
@@ -432,6 +495,9 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
         assert rc == 0, f"enterprise {name} failed ({rc})"
         evs = [e for e in events.read(since=before, limit=1000, **_EXPORT_AUDIT)["events"] if e["kind"].startswith("enterprise.")]
         ok = [e for e in evs if e["actor"]["type"] == "cli" and e["actor"]["name"] == "opsadmin"]
+        if name == "break-glass clear":
+            assert not break_glass.break_glass_path().exists()
+            assert any(e["kind"] == "enterprise.break_glass" for e in ok)
         if not ok:
             missing[name] = [e["kind"] for e in evs]
     assert not missing, f"break-glass commands without an audit event: {missing}"
@@ -599,7 +665,7 @@ def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collecto
 # ---------------------------------------------------------------- F-025
 
 def test_f025_audit_retention_is_applied_by_the_daily_prune(pg_role_conn):
-    """D-07: the Enterprise retention is the smaller of events.keep_days and siem.retention_days, at least 365 days;
+    """D-07, F104: siem.retention_days decides the Enterprise retention when set (here shorter than events.keep_days), at least 365 days;
     the retention run drops a monthly audit.event partition wholly older than it (storage design 6.3; the month
     files of the base install are not used with Enterprise on)."""
     pol = policy.load_policy()
@@ -829,31 +895,6 @@ def test_f007_r2_redaction_names_secret_fields_only():
     assert "ldap.bind_pw: (redacted) -> (redacted)" in text
     assert "siem.webhook_url: https://a.example -> https://b.example" in text
     assert "s3" not in text and "pw@" not in text and "token=1" not in text
-
-
-def _drop_events(ids):
-    f = _month_file()
-    text = f.read_bytes().decode("utf-8")
-    for m in list(re.finditer(r"<event\b.*?</event>\n?", text, re.S)):
-        if int(re.search(r' id="(\d+)"', m.group(0)).group(1)) in ids:
-            text = text.replace(m.group(0), "")
-    f.write_bytes(text.encode("utf-8"))
-
-
-def _rechain():
-    import xml.etree.ElementTree as ET
-    f = _month_file()
-    text = f.read_bytes().decode("utf-8")
-    prev = events.ZERO_HASH
-    for m in re.finditer(r"<event\b.*?</event>", text, re.S):
-        el = ET.fromstring(m.group(0))
-        if not el.get("hash"):
-            continue
-        new_hash = events.chain_hash(prev, events.chain_payload(events_schema._event(el)))
-        text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
-                            f'prev-hash="{prev}" hash="{new_hash}"')
-        prev = new_hash
-    f.write_bytes(text.encode("utf-8"))
 
 
 @pytest.mark.parametrize("drop", [{3, 4}, {3}], ids=["truncated", "anchored-event-deleted"])

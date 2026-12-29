@@ -1,7 +1,9 @@
 """Short-lived read-only inventory status grants for a separate display browser."""
 from __future__ import annotations
 
+from functools import wraps
 import hashlib
+from html import escape
 import secrets
 import threading
 import time
@@ -10,7 +12,7 @@ import anyio
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
-from .. import config, demo, enterprise, languages, trusted
+from .. import config, datastore_mode, demo, enterprise, languages, trusted
 from ..enterprise import sessions
 from ..inventory_backends import configured_client
 from ..inventory_identity import authority_id
@@ -61,7 +63,7 @@ def _digest(raw):
 
 
 def _scope(cfg):
-    return authority_id(cfg), enterprise.is_enabled(), demo.is_on()
+    return authority_id(cfg), enterprise.auth_enabled(), demo.is_on()
 
 
 def _issuer(request):
@@ -118,17 +120,55 @@ def control_routes(page):
 
 
 def display_routes(page):
+    from ..setup_page.auth_gate import (
+        _is_store_unavailable,
+        _root_recovery_hint,
+        db_unavailable_body,
+        db_unavailable_headers,
+        db_unavailable_page_text,
+    )
+    from ..setup_page.proxy import auth_settings
+    from ..setup_page.refusal_log import log_refusal
+    from ..setup_page.shell_html import come_back
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
+    def with_refusal_response(handler, *, html=False):
+        @datastore_mode.one_settings_reading
+        @wraps(handler)
+        async def route(request):
+            try:
+                response = await handler(request)
+                log_refusal(request, response)
+                return response
+            except Exception as exc:
+                refused = datastore_mode.refusal_from(exc)
+                reply_headers = headers  # the headers of the 503; a database outage or busy answer adds its own
+                if refused is not None:
+                    fields = datastore_mode.refusal_fields(refused)
+                    hint = _root_recovery_hint(exc)
+                    fields["error"] = fields["message"] + hint
+                    text = f"{fields['message']} {fields['action']}{hint}"
+                elif _is_store_unavailable(exc):
+                    text, fields = db_unavailable_page_text(exc), db_unavailable_body(exc)
+                    reply_headers = {**headers, **db_unavailable_headers(exc)}
+                else:
+                    raise
+                response = (HTMLResponse(f"<!doctype html>{come_back(request.url.query)}<p>{escape(text)}</p>", 503, headers=reply_headers) if html
+                            else JSONResponse(fields, 503, headers=reply_headers))
+                log_refusal(request, response, fields["code"])
+                return response
+        return route
+
     def plain_display(request):
-        return (page._lan(request) and page._host_ok(request) and
-                not (sessions.session_token(request.cookies) or trusted.cookie_token(request.cookies)) and
+        if not (page._lan(request) and page._host_ok(request)):
+            return False
+        auth_settings()     # a display has no session to check, so damaged settings refuse here
+        return (not (sessions.session_token(request.cookies) or trusted.cookie_token(request.cookies)) and
                 not any(k in request.headers for k in ("authorization", "x-setup-code")))
     async def view(request):
-        if not plain_display(request):
+        if not await anyio.to_thread.run_sync(plain_display, request):
             return HTMLResponse("Open this display in a separate signed-out browser.", 403, headers=headers)
         lang = await anyio.to_thread.run_sync(languages.language_for, request)
-        from html import escape
         lang = escape(lang, quote=True)
         override = f'<script src="/setup/api/strings/{lang}.js"></script>' if lang != "en" else ""
         return HTMLResponse(f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" '
@@ -138,11 +178,11 @@ def display_routes(page):
                             'src="/setup/setup_display.js"></script></body></html>', headers=headers)
     async def api(request):
         denied = JSONResponse({"expired": True}, 401, headers=headers)
-        if not plain_display(request):
+        if not await anyio.to_thread.run_sync(plain_display, request):
             return denied
         grants = page.display_grants
         if request.method == "POST":
-            if await anyio.to_thread.run_sync(enterprise.is_enabled):
+            if await anyio.to_thread.run_sync(enterprise.auth_enabled):
                 from ..setup_page.auth_gate import check_admin_allowlist
                 refusal = await check_admin_allowlist(page, request)
                 if refusal is not None:
@@ -158,4 +198,5 @@ def display_routes(page):
             return denied
         value = await anyio.to_thread.run_sync(_status, entry, page)
         return JSONResponse(value, headers=headers) if value is not None and grants.lookup(token) else denied
-    return [Route("/setup/display", view, methods=["GET"]), Route("/setup/api/display/status", api, methods=["GET", "POST"])]
+    return [Route("/setup/display", with_refusal_response(view, html=True), methods=["GET"]),
+            Route("/setup/api/display/status", with_refusal_response(api), methods=["GET", "POST"])]

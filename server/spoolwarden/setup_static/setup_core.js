@@ -4,7 +4,29 @@ const SW_LOCK = globalThis.SW_LOCK;
 
 export let S = null;
 export const getState = () => S;
-export const setState = (next) => { S = next; return S; };
+// An unlocked follow-up can complete the same refresh with a second state object.
+const supplementalStates = new WeakSet();
+let applyUntil = 0;         // an Apply was sent: no "cannot reach" banner until its restart is told or this time passes
+const APPLY_QUIET_MS = 30000;   // how long that lasts: the Apply's first answers do not end it
+const applying = () => Date.now() < applyUntil;
+document.addEventListener("sw:applied", () => { applyUntil = Date.now() + APPLY_QUIET_MS; });
+document.addEventListener("sw:restart", () => { applyUntil = 0; });
+export let stateRevision = 0; // counts page refreshes: a refresh with its follow-up is one
+// A hidden address and a local station both have a blank Network field.
+export function stationAddress() {
+  const enterprise = S?.enterprise;
+  if (!S?.station || enterprise?.restricted || enterprise?.login_required ||
+      (enterprise?.permissions && !(enterprise.permissions["system.settings"] >= 1))) return null;
+  return S.station.url || "";
+}
+export const setState = (next) => {
+  const previous = stationAddress();
+  if (!supplementalStates.has(next)) stateRevision++;
+  S = next;
+  if (typeof next?.code_asked === "boolean") SW.setCodeOff(!next.code_asked);   // the switch may have changed elsewhere
+  if (stationAddress() !== previous) document.dispatchEvent(new Event("sw:station-changed"));
+  return S;
+};
 Object.defineProperty(globalThis, "S", { get: () => S, set: (v) => { setState(v); }, configurable: true });
 
 const hooks = {
@@ -33,25 +55,32 @@ export function h(tag, props, ...kids) {
   return el;
 }
 
-function _hubErrorImpl(status, data) {
-  if (data.trust_gone) hooks.trustGone();
+// `sent` is the grant the request was sent under: a trust loss or a call for the code closes only that one. Without it they count
+// for the current one.
+function _hubErrorImpl(status, data, sent) {
+  const trustLost = !!data.trust_gone && SW.isHeldGrant(sent);
+  if (trustLost) hooks.trustGone(); else if (data.trust_gone) SW.doubtTrust();
   const msg = data.error === "bad origin" ? SW.t("hub_bad_origin")
+    : data.error === "admin_ip_denied" && !data.code ? SW.t("hub_admin_ip_denied")
     : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
+    : data.code === "settings_busy" ? SW.t("hub_settings_busy")
+    : SW.isUnconfirmed(data) ? SW.unconfirmedText(data)
     : data.code === "ent_db_unavailable" && data.message ? data.message
     : data.error || `HTTP ${status}`;
   const e = new Error(msg);
   Object.assign(e, {
     data,
     status,
-    locked: !!data.trust_gone || ((status === 401 || status === 403 || status === 429) && data.field === "code"),
+    locked: trustLost || (SW.isHeldGrant(sent) && (status === 401 || status === 403 || status === 429) && data.field === "code"),
   });
   return e;
 }
 
 async function _apiImpl(path, body, steppedUp = false) {
+  const sent = SW.heldGrant();
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
-  const protectedRead = body === undefined && (path === "webhooks" || path === "operations/assurance" || path === "operations/enterprise-capacity" || path.startsWith("workbench/search?"));
+  const protectedRead = body === undefined && (path === "webhooks" || path === "operations/assurance" || path === "operations/enterprise-capacity" || path === "operations/devices" || path === "presets" || path.startsWith("workbench/search?"));
   const printerObservation = path === "spools/advice/printers" || (path === "spools/advice/coverage" && body?.printer);
   if ((path.startsWith("enterprise/") || protectedRead || printerObservation) && SW.lock && SW.lock.state !== "locked" && theCode()) {
     init.headers["X-Setup-Code"] = theCode();
@@ -62,7 +91,7 @@ async function _apiImpl(path, body, steppedUp = false) {
   let r;
   try { r = await fetch("/setup/api/" + path, init); } catch (e) {
     clearTimeout(timer);
-    hooks.hubJobs().down();
+    if (!applying()) hooks.hubJobs().down();
     if (e && (e.name === "AbortError" || e.name === "TimeoutError") || ctrl.signal.aborted) {
       throw Object.assign(new Error(SW.t("common_timeout")), { timeout: true });
     }
@@ -79,13 +108,14 @@ async function _apiImpl(path, body, steppedUp = false) {
     data = { error: `HTTP ${r.status}` };
   }
   clearTimeout(timer);
-  if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) hooks.hubJobs().down();
+  if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) { if (!applying()) hooks.hubJobs().down(); }
   else hooks.hubJobs().up();
   if (r.status === 403 && data && data.code === "step_up_required" && !steppedUp && path !== "auth/step-up/verify"
       && typeof hooks.entStepUpDialog === "function" && await hooks.entStepUpDialog(data)) {
     return api(path, body, true);
   }
-  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data), { path });
+  if (!r.ok || data.error) throw Object.assign(hubError(r.status, data, sent), { path, unreadable: !hubAnswered });
+  if (path === "state" && body !== undefined && hubAnswered) supplementalStates.add(data);
   return data;
 }
 
@@ -94,13 +124,27 @@ globalThis.hubError = _hubErrorImpl;
 export function api(...args) { return globalThis.api(...args); }
 export function hubError(...args) { return globalThis.hubError(...args); }
 
+// The queue's and the work orders' windows: the bare word "conflict" says neither what is in the way nor what to do.
+export async function productionApi(...args) {
+  try {
+    return await api(...args);
+  } catch (e) {
+    if (e.message === "conflict") {
+      e.conflict = true;
+      e.message = SW.t("prod_conflict");
+    }
+    throw e;
+  }
+}
+
 export const theCode = () => SW.lock.code || "";
 globalThis.theCode = theCode;
 
 export function asked() {
   const b = document.activeElement;
   // a busy button reads "Working…": the change asked for is the label it has again when it is idle (SW.busy keeps its children)
-  const w = b && b.matches("main button, .dialog__foot button") ? (b._kept ? b._kept.kids.map((k) => k.textContent).join("") : b.textContent).trim() : "";
+  // a menu's button (the ⋯ of a list) names its menu, not the change picked from it: the window then asks in general words
+  const w = b && b.matches("main button:not([aria-haspopup]), .dialog__foot button") ? (b._kept ? b._kept.kids.map((k) => k.textContent).join("") : b.textContent).trim() : "";
   return w ? w[0].toLowerCase() + w.slice(1) : null;
 }
 
@@ -184,6 +228,9 @@ export function gone(box) {
 }
 
 export const secret = (placeholder) => h("input", { type: "password", autocomplete: "new-password", placeholder });
+// The request may have reached the Hub, but its answer did not reach the page: nobody knows here what it did.
+// `unreadable`: the answer was cut off, or something else than the Hub answered.
+export const lostAnswer = (e) => !e.locked && !!(e.unreachable || e.timeout || e.unreadable);
 export const sentWith = (ctl) => (ctl && ctl.closest ? ctl.closest("[data-group], .row") : null);
 
 export const slot = () => h("div", { class: "result result--block", role: "status" });
@@ -195,6 +242,18 @@ export const hubText = (m) => {
   const s = String(m || "").trim();
   return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?…]$/.test(s) ? "" : ".") : s;
 };
+
+const DB_AWAY_EN = "Enterprise database is unavailable. Sign-in and changes are paused until it returns.";  // the server's
+const DB_HINT_EN = "Emergency access requires a root terminal on the Hub.";  // how the server's recovery sentences begin
+
+// The server answers an outage in English: say its two known sentences in the page's language. Other text is kept.
+export function dbAwayText(message) {
+  let text = typeof message === "string" ? message.trim() : "";
+  if (!text.startsWith(DB_AWAY_EN)) return text;
+  text = text.slice(DB_AWAY_EN.length).trim();
+  if (text.startsWith(DB_HINT_EN)) text = SW.t("ent_db_recovery_hint");
+  return [SW.t("ent_db_unavailable_banner"), text].filter(Boolean).join(" ");
+}
 
 export const switchedOff = (section) => SW.empty({
   shape: "s-hollow",

@@ -10,7 +10,7 @@ route `GET start` serves (calls `view()`; the route adds nothing but the HTTP).
 
     {show, hidden, finished, restore_offer, done, total, steps: [{id, state: done|next|open, line, target}], first_run}
 
-`first_run` is null while the inventory holds a spool (or cannot be asked), and while it is empty the two ways to start:
+`first_run` is null while the inventory holds a spool (or cannot be asked), and while it is empty the ways to start:
 `{options: [{id: add|sample, line, target, command}]}`. `target` is where the console's button goes (`web:add` is the
 phone web app); `command` is what the command line does.
 
@@ -121,9 +121,15 @@ def _step(sid: str, cfg: dict, fr: firstrun.FirstRun, backup_done: bool | None =
     if sid == "key":
         if "ai_intake" not in on:
             return None
-        from . import cli
+        from . import cli, moved_store
         try:
-            has = (config.paths().etc / cli.KEY_FILE).stat().st_size > 0
+            if moved_store.in_database("S08"):
+                from .cli import context
+                has = context.key_stored()
+            else:
+                has = (config.paths().etc / cli.KEY_FILE).stat().st_size > 0
+        except moved_store.Unreachable:
+            return None                                 # not known, so the step is not shown
         except OSError:
             has = False
         return has, say("start_line_key_done" if has else "start_line_key_open")
@@ -203,16 +209,19 @@ def _spools(cfg: dict) -> bool | None:
 
 
 def first_run(cfg: dict) -> dict | None:
-    """The empty-inventory first run (plan 5.1(5)): the two ways to start, or None while the inventory holds a spool or
-    cannot be asked. The console shows them as buttons, the command line as lines under the Next step."""
+    """The empty-inventory first run (plan 5.1(5)): the ways to start, or None while the inventory holds a spool or
+    cannot be asked. The console shows them as buttons, the command line as lines under the Next step. The sample data
+    is named only where the demo can be switched on (`demo.MOUNTABLE`)."""
+    from . import demo
+
     if _spools(cfg) is not False:
         return None
-    return {"options": [
-        {"id": "add", "line": catalogue_text("first_run_add", "Add your first spool"), "target": "web:add",
-         "command": "{command} add"},
-        {"id": "sample", "line": catalogue_text("first_run_sample", "Try with sample data"), "target": "#start/sample",
-         "command": "sudo {command} demo start"},
-    ]}
+    options = [{"id": "add", "line": catalogue_text("first_run_add", "Add your first spool"), "target": "web:add",
+                "command": "sudo {command} add"}]
+    if demo.MOUNTABLE:
+        options.append({"id": "sample", "line": catalogue_text("first_run_sample", "Try with sample data"),
+                        "target": "#start/sample", "command": "sudo {command} demo start"})
+    return {"options": options}
 
 
 def view(cfg: dict | None = None, *, backup_done: bool | None = None) -> dict:

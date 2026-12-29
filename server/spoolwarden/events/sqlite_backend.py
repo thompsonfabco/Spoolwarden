@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config, demo, event_kinds, nofollow, safe_fs
+from .. import config, datastore_mode, demo, event_kinds, nofollow, safe_fs
 from ..core.constants import FileMode, Timeouts
 from . import schema
 from .schema import (
@@ -24,6 +24,7 @@ from .schema import (
     LIMIT_DEFAULT,
     LIMIT_MAX,
     POLL,
+    PRUNE_FILE,
     REPLACE_PAUSE,
     REPLACE_TRIES,
     RETRY_REPLACE,
@@ -224,10 +225,12 @@ class _Dir:
 
 class _FileLock:
     """An exclusive lock on events/.lock: flock where there is one, msvcrt byte lock on Windows. `d`: the store's
-    folder the lock file is opened through (by name when None: the web unit's own files)."""
+    folder the lock file is opened through (by name when None: the web unit's own files). Without `wait` a held lock
+    raises BlockingIOError."""
 
-    def __init__(self, path: Path, needed: bool, give=None, d: _Dir | None = None):
+    def __init__(self, path: Path, needed: bool, give=None, d: _Dir | None = None, wait: bool = True):
         self.path, self.needed, self.give, self.fd, self.d = path, needed, give, None, d
+        self.wait = wait  # False: take the lock only if it is free now.
 
     def _open(self, flags: int) -> int:
         return self.d.open_name(self.path.name, flags) if self.d is not None else _open(self.path, flags)
@@ -252,16 +255,26 @@ class _FileLock:
                              f"Remove the extra link.")
         if self.give:
             self.give(self.fd)
-        if fcntl:
-            safe_fs.flock(self.fd, fcntl.LOCK_EX, self.path)     # root gives up after a bound, loudly (F-077, E9)
-        else:
-            while True:
-                try:
-                    os.lseek(self.fd, 0, os.SEEK_SET)
-                    msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.01)
+        try:
+            if fcntl:
+                if self.wait:
+                    safe_fs.flock(self.fd, fcntl.LOCK_EX, self.path)    # root gives up after a bound, loudly (F-077, E9)
+                else:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                while True:
+                    try:
+                        os.lseek(self.fd, 0, os.SEEK_SET)
+                        msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if not self.wait:
+                            raise BlockingIOError from None
+                        time.sleep(0.01)
+        except BlockingIOError:
+            os.close(self.fd)
+            self.fd = None
+            raise
         return self
 
     def __exit__(self, *exc):
@@ -291,18 +304,26 @@ class EventStore:
     """The store under `root` (default: `<state>/events`, found at each call so a changed state folder is followed).
     Each call opens the folder once (_Dir) and does everything through that descriptor."""
 
-    def __init__(self, root: Path | str | None = None):
+    def __init__(self, root: Path | str | None = None, *, holder: datastore_mode.TransitionLock | None = None):
         self._root = Path(root) if root is not None else None
+        self._holder = holder       # the migration's transition lock: only its holder opens the store in MIGRATING
 
     @property
     def root(self) -> Path:
         return self._root if self._root is not None else demo.where(config.paths().state / "events", "events")
 
     # ---- the folder
+    def _check_mode(self, code: str) -> None:
+        """The database mode allows this file store: every open of events/ (read or write) passes here
+        first, at each call, so a seal or a mode change between two calls is seen. Raises DatastoreRefused (its
+        reason and action) before anything is opened; never cached."""
+        datastore_mode.guard_store(code, self.root, backend="file", holder=self._holder)
+
     @contextlib.contextmanager
-    def _reader(self):
+    def _reader(self, code: str = "O01"):
         """The folder to read through (a _Dir), None when there is no store yet; a link at events/ or a folder of
-        another user raises EventError."""
+        another user raises EventError. `code`: the guard-list store the caller reads (O01 the month files)."""
+        self._check_mode(code)
         try:
             d = _Dir(self.root)
         except FileNotFoundError:
@@ -315,9 +336,11 @@ class EventStore:
         with self._reader():
             pass
 
-    def _ensure_root(self) -> _Dir:
+    def _ensure_root(self, code: str = "O01") -> _Dir:
         """events/ exists, is no link, has the state folder's mode bits (at most DIR_MODE_MAX) and, as root, its
-        owner: set through the folder's descriptor, which is returned (the caller closes it)."""
+        owner: set through the folder's descriptor, which is returned (the caller closes it). The mode is checked
+        first (`code`: the store the caller writes), before the folder is made."""
+        self._check_mode(code)
         d = _Dir(self.root, create=True)
         try:
             st = d.own_stat()
@@ -609,7 +632,7 @@ class EventStore:
             raise EventError("chain head hash must be 64 lowercase hex characters")
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._ensure_root() as d:
+            with self._ensure_root("O02") as d:
                 d.refuse_link(CHAIN_FILE)
                 with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                     el = ET.Element("chain", {"version": VERSION, "id": str(int(head_id)), "hash": str(head_hash)})
@@ -641,10 +664,39 @@ class EventStore:
         if not _NOTE.match(name):
             raise EventError(f"{name!r} is not a note name.")
         try:
-            with self._reader() as d:
+            with self._reader("O04b") as d:
                 return self._read_note(d, name)
         except (OSError, EventError):
             return None
+
+    def _advance_db_high(self, d: _Dir, candidate: ET.Element) -> None:
+        """Serialize comparison and replacement across processes. A stale writer can only advance the note."""
+        name = "db-high.xml"
+        with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+            self._check_mode("O04b")
+            try:
+                prior = ET.fromstring(d.read_name(name))
+            except FileNotFoundError:
+                prior = None
+            # Other read errors must leave the unknown high-water mark alone.
+            result = ET.Element(candidate.tag, candidate.attrib)
+            # `heads`: the note was first written by a version whose switch off records the database's head; a note
+            # without it is older than that, and stays without it
+            mark = "1" if prior is None else prior.get("heads")
+            if mark:
+                result.set("heads", mark)
+            if prior is not None:
+                old_id = int(prior.attrib["id"])
+                old_chain = int(prior.get("chain-id", str(old_id)))
+                old_hash = prior.get("hash", "")
+                result.set("id", str(max(old_id, int(candidate.attrib["id"]))))
+                if (0 < old_chain <= old_id and old_chain >= int(candidate.attrib["chain-id"])
+                        and _HEX64.fullmatch(old_hash) and old_hash != ZERO_HASH):
+                    result.set("chain-id", str(old_chain))
+                    result.set("hash", old_hash)
+                if result.attrib == prior.attrib:
+                    return
+            self._atomic(self.root / name, _dump(result) + b"\n", d)
 
     def write_note(self, name: str, el: ET.Element) -> None:
         """Replace `<name>` atomically (never through a link; the store's owner and mode)."""
@@ -652,7 +704,9 @@ class EventStore:
             raise EventError(f"{name!r} is not a note name.")
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._ensure_root() as d:
+            with self._ensure_root("O04b") as d:
+                if name == "db-high.xml":
+                    return self._advance_db_high(d, el)
                 self._atomic(self.root / name, _dump(el) + b"\n", d)
 
     @staticmethod
@@ -840,7 +894,7 @@ class EventStore:
         high = int(high)
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._ensure_root() as d:
+            with self._ensure_root("M11") as d:
                 with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                     if high > self._high_water(d):
                         self._atomic(self.root / "high-water", f"{high}".encode("ascii") + b"\n", d)
@@ -849,7 +903,7 @@ class EventStore:
         """The conditions raised now: the event that raised each, oldest first."""
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._reader() as d:
+            with self._reader("O03") as d:
                 if d is not None and d.has("conditions-stale"):
                     try:
                         with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
@@ -862,6 +916,65 @@ class EventStore:
         return key in {e["condition"]["key"] for e in self.conditions()}
 
     # ---- retention
+    def _note_removal(self, d: _Dir, old: list[str], keep_days: int, at: datetime) -> None:
+        """Write `pruned.xml` before the month files `old` go: per month the last chained event it holds, so the note
+        fits wherever a stop leaves the deletion. Earlier entries all stay: a wrong clock removes a month between
+        kept ones, and only its entry explains that gap."""
+        removed, first = [], 0       # the entries of this removal; the oldest chained id still in the files
+        for name in self._months(d):
+            if first and name not in old:
+                continue
+            try:
+                chained = [e for e in _read_file(d, name) if e.get("entry_hash")]
+            except (OSError, EventError, ValueError, ET.ParseError):
+                log.warning("%s cannot be read; the removal note leaves it out", name, exc_info=True)
+                continue
+            if not chained:
+                continue
+            first = first or min(e["id"] for e in chained)
+            if name in old:
+                last = max(chained, key=lambda e: e["id"])
+                removed.append({"id": str(last["id"]), "hash": last["entry_hash"], "keep-days": str(keep_days),
+                                "at": _iso(at)})
+        if not removed:
+            return
+        prior = self._read_note(d, PRUNE_FILE)
+        entries = [e for e in (prior if prior is not None else ()) if e.get("id", "").isdigit()]
+        new = {e["id"] for e in removed}
+        before = sorted((e for e in entries if e.tag == "removal" and e.get("id") not in new),
+                        key=lambda e: int(e.get("id")))
+        el = ET.Element("pruned", {"version": VERSION})
+        for entry in before:        # ~150 bytes each, one per removed month
+            ET.SubElement(el, "removal", entry.attrib)
+        for entry in removed:
+            ET.SubElement(el, "removal", entry)
+        for head in entries:        # every head a switch off wrote stays: kept events may follow any of them (~100 bytes each)
+            if head.tag == "database":
+                ET.SubElement(el, "database", head.attrib)
+        self._atomic(self.root / PRUNE_FILE, _dump(el) + b"\n", d)
+        d.sync()
+
+    def note_database_head(self, head_id: int, head_hash: str) -> None:
+        """Add the database's newest chained event (id, hash) to `pruned.xml`, before the switch off lets a file event
+        follow it: a database made anew does not know that hash, and the files must still say where it came from. A
+        note that is there and cannot be read is left as it is."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root("M11") as d:
+                with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                    el = self._read_note(d, PRUNE_FILE)
+                    if el is None:
+                        if d.has(PRUNE_FILE):
+                            log.warning("%s cannot be read; the database's head is not added to it", PRUNE_FILE)
+                            return
+                        el = ET.Element("pruned", {"version": VERSION})
+                    for old in el.findall("database"):
+                        if old.get("id") == str(int(head_id)):
+                            el.remove(old)
+                    ET.SubElement(el, "database", {"id": str(int(head_id)), "hash": str(head_hash)})
+                    self._atomic(self.root / PRUNE_FILE, _dump(el) + b"\n", d)
+                    d.sync()
+
     def prune(self, keep_days: int = KEEP_DAYS, now: datetime | None = None) -> list[str]:
         """Delete whole month files that ended more than `keep_days` ago (30 to 3650; out of range is clamped),
         nothing else. Returns the file names deleted. The daily job calls it with the setting events.keep_days."""
@@ -870,7 +983,7 @@ class EventStore:
         gone = []
         tlock, _ = _shared_for(self.root)
         with tlock:
-            with self._reader() as d:
+            with self._reader("M11") as d:
                 old = []
                 for name in self._months(d):
                     if 1 <= int(name[5:7]) <= 12 and _month_end(Path(name)) <= cutoff:
@@ -878,6 +991,7 @@ class EventStore:
                 if old:
                     with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                         self._atomic(self.root / "high-water", f"{self._counter(d) - 1}\n".encode("ascii"), d)
+                        self._note_removal(d, old, keep_days, _utc(now))
                         for name in old:                     # the highest id is recorded first: ids are never reused
                             d.unlink_name(name)
                             _cache.pop(str(d.path / name), None)

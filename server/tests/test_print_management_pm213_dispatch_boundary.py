@@ -177,6 +177,7 @@ class _MockMoonrakerServer:
                 path = urlparse(self.path).path
                 state.requests.append(("DELETE", path))
                 state.delete_requests.append(("DELETE", path))
+                self._read_body()
                 if path.startswith("/server/job_queue/"):
                     state.queue_mutations.append(("DELETE", path))
                 self._send_json(500, {"error": {"message": "delete forbidden"}})
@@ -608,6 +609,7 @@ class _TrapHTTPServer:
                 return
 
             def _handle(self, method: str) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))      # the whole body before any answer
                 headers = {k.lower(): v for k, v in self.headers.items()}
                 parent.requests.append((method, urlparse(self.path).path, headers))
                 self.send_response(parent.status_code)

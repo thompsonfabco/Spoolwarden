@@ -90,11 +90,12 @@ def _slot_rows(units: list) -> list[list]:
         for s in u.get("slots") or []:
             spool = s.get("spool") or {}
             filament = spool.get("name") or s.get("type") or ""
-            if not s.get("present", True) and not filament:
+            if s.get("present") is False and not filament:
                 rows.append([s.get("label", ""), "empty", "", ""])
                 continue
             weight = spool.get("remaining_weight")
-            rows.append([s.get("label", ""), filament or "unknown", "#" + s["color_hex"].upper() if s.get("color_hex") else "", f"{round(weight)} g" if isinstance(weight, (int, float)) else ""])
+            what = (filament or "unknown") + (" (sensor reads empty)" if s.get("sensor_empty") else "")
+            rows.append([s.get("label", ""), what, "#" + s["color_hex"].upper() if s.get("color_hex") else "", f"{round(weight)} g" if isinstance(weight, (int, float)) else ""])
     return rows
 
 
@@ -137,6 +138,8 @@ def cmd_printer_show(arg: str) -> int:
         output.out("No slot data while offline." if hub.up else "No slot data while the Hub is not running.")
     else:
         output.out_lines(output.table(["Slot", "Filament", "Colour", "Left"], _slot_rows(slots), long=1, right=(3,)))
+        for text in hub.reused(row["serial"]) if klipper else []:
+            output.out(f"Note: {text}")
     return 0
 
 

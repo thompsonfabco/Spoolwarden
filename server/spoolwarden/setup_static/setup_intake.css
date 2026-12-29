@@ -1,8 +1,8 @@
 /* recently added (S2.7) */
-/* the list: photo, filament, added, state, spool, confidence, open (the design, components; the spool column goes below 1025 px) */
-.coll--recent { grid-template-columns: auto minmax(0, 2.4fr) minmax(0, 1.2fr) max-content minmax(0, 1fr) minmax(0, 1.8fr) auto; }
+/* the list: select, photo, filament, added, state, spool, confidence, open (the design, components; the spool column goes below 1025 px) */
+.coll--recent { grid-template-columns: auto auto minmax(0, 2.4fr) minmax(0, 1.2fr) max-content minmax(0, 1fr) minmax(0, 1.8fr) auto; }
 @media (max-width: 1024px) {
-  .coll--recent { grid-template-columns: auto minmax(0, 2fr) minmax(0, 1.2fr) max-content minmax(0, 1.6fr) auto; }
+  .coll--recent { grid-template-columns: auto auto minmax(0, 2fr) minmax(0, 1.2fr) max-content minmax(0, 1.6fr) auto; }
 }
 @media (max-width: 600px) {
   .coll--recent .coll__cell[data-col="visual"] { width: auto; }

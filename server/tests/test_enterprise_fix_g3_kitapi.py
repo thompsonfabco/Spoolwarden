@@ -120,11 +120,26 @@ def test_legacy_device_tokens_are_blocked_by_default_under_multi_user_login(sm):
     r = c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500})
     assert r.status_code == 403 and r.json()["error"] == "legacy_tokens_disabled", r.text
     assert c.get("/api/auth/me", headers=_h(dev)).status_code == 403
+    r = c.delete("/api/pair", headers=_h(dev))
+    assert r.status_code == 403 and r.json()["error"] == "legacy_tokens_disabled", r.text
+    assert pairing.check(dev)
+
+
+def _assert_self_unpair(c, dev, other):
+    other_id = pairing.check(other)
+    assert other_id and other_id != pairing.check(dev)
+    target = {"id": other_id, "device_id": other_id}
+    r = c.request("DELETE", "/api/pair", headers=_h(dev), params=target, json=target)
+    assert r.status_code == 200 and r.json() == {"revoked": True}, r.text
+    assert c.get("/api/spools", headers=_h(dev)).status_code == 401
+    assert pairing.check(other) == other_id
+    assert c.get("/api/spools", headers=_h(other)).status_code == 200
 
 
 def test_an_allowed_legacy_device_gets_the_policy_role_least_by_default(sm):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     dev = _device()
+    other = _device("Other phone")
     _toggles(multiuser_login=True, rbac=True, allow_legacy_device_tokens=True)
     assert policy.load_policy()["devices"]["legacy_role"] == "device"
     cfg = config.load()
@@ -140,19 +155,20 @@ def test_an_allowed_legacy_device_gets_the_policy_role_least_by_default(sm):
     paired_sync = c.get("/api/sync/state", headers={**_h(sync_user), "X-Spoolwarden-PC": pc})
     assert paired_sync.status_code == 200, paired_sync.text
     assert paired_sync.json()["you"] == pairing.check(pc)
-    r = c.delete("/api/pair", headers=_h(dev))                                     # no administration
-    assert r.status_code == 403 and r.json()["message"] == "permission denied: devices.paired required", r.text
+    _assert_self_unpair(c, dev, other)
     _device_roles(legacy_role="viewer")
-    assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 403
+    assert c.patch("/api/spools/1", headers=_h(other), json={"remaining_weight": 500}).status_code == 403
 
 
-def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm, monkeypatch):
+@pytest.mark.parametrize("toggles", [{"rbac": True}, {"multiuser_login": True, "allow_legacy_device_tokens": True}],
+                         ids=["rbac", "multiuser"])
+def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm, monkeypatch, toggles):
     """No device kind may hold an administrator-class role (policy.NO_ADMIN_DEVICE_ROLE_KEYS, all seven): the store
     refuses legacy_role=administrator (policy.device_role_not_admin), and a legacy device whose role reads
     administrator-class anyway is refused at use, before the allow-list."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     dev = _device()
-    _toggles(multiuser_login=True, allow_legacy_device_tokens=True)
+    _toggles(**toggles)
     # save_policy refuses with PolicyError (its callers' one error); the store's trigger is the cause
     with pytest.raises(policy.PolicyError, match="device role cannot be administrator-class") as refused:
         _device_roles(legacy_role="administrator")
@@ -167,12 +183,17 @@ def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     r = c.get("/api/spools", headers=_h(dev))
     assert r.status_code == 403 and r.json()["error"] == "forbidden", r.text
+    r = c.delete("/api/pair", headers=_h(dev))
+    assert r.status_code == 403 and r.json()["error"] == "forbidden", r.text
+    assert "administrator-class" in r.json()["message"], r.text
+    assert pairing.check(dev)
 
 
 def test_rbac_alone_checks_a_paired_phone_against_its_role(sm):
     """With RBAC on (multi-user login off) a paired phone is not blocked: it keeps the phone app's calls under the
     default role and is held to it (the refuter's six phone calls answered 403 under the `sync` default)."""
     dev = _device("Pixel")
+    other = _device("Other phone")
     _toggles(rbac=True)
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     for method, path, body in (("GET", "/api/printers", None), ("PATCH", "/api/spools/1", {"remaining_weight": 1}),
@@ -181,7 +202,10 @@ def test_rbac_alone_checks_a_paired_phone_against_its_role(sm):
                                ("GET", "/api/storage", None)):
         r = c.request(method, path, headers=_h(dev), json=body)
         assert r.status_code not in (401, 403), (method, path, r.status_code, r.text)
-    assert c.delete("/api/pair", headers=_h(dev)).status_code == 403
+    # the Security settings need system.settings, which the phone's role does not hold
+    r = c.get("/api/security", headers=_h(dev))
+    assert r.status_code == 403 and "system.settings required" in r.text, (r.status_code, r.text)
+    _assert_self_unpair(c, dev, other)
 
 
 # ---------- F-009 / I3: web unit, intake, station and command-line tokens; the connector ----------
@@ -198,6 +222,24 @@ def test_a_web_unit_token_is_held_to_its_role(sm):
     _device_roles(web_role="viewer")
     r = c.post("/api/printers/lab1/command", headers=_h(web), json={"action": "pause"})
     assert r.status_code == 403 and r.json()["message"] == "permission denied: printers.control required", r.text
+
+
+def test_a_web_unit_without_the_alerts_right_is_told_the_cure(sm, caplog, monkeypatch):
+    """B9: the 403 on the web unit's own routes and a Hub warning name the missing right and how to put it back."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    _toggles(multiuser_login=True)
+    _device_roles(web_role="operator")
+    monkeypatch.setattr(api, "_web_right_warned", [None])
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    cure = "sudo spoolwarden enterprise devices --role web=device-web"
+    for path in ("/api/push/web/subs", "/api/push/web/recipients", "/api/oauth/web/state", "/api/web/station/info"):
+        r = c.post(path, headers=_h(web), json={})
+        assert r.status_code == 403, (path, r.text)
+        message = r.json()["message"]
+        assert message.startswith("permission denied: devices.alerts required") and cure in message, message
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and cure in r.getMessage()]
+    assert len(warned) == 1 and "devices.alerts" in warned[0], warned     # once, however often the unit asks
 
 
 class _ClientKit(slots.KitApi):
@@ -235,6 +277,30 @@ def test_the_connectors_writes_carry_the_web_units_role(sm):
     assert e.value.http == 403 and "presets.manage" in str(e.value)
 
 
+@pytest.mark.parametrize("path,body", [("/api/web/add", {"items": [], "by": "page"}), ("/api/web/open", {"spool": 1, "by": "page"})])
+def test_with_a_sign_in_the_hub_neither_adds_nor_opens_for_the_web_unit(sm, monkeypatch, path, body):
+    """Through the whole Hub. The gate is told that the mode is HOME, so that the sign-in alone has to refuse."""
+    import sys
+    from spoolwarden import datastore_mode
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    _toggles(multiuser_login=True)
+    real, asked = datastore_mode.read_mode, []  # the mode record, and the gate's questions for it
+
+    def read_mode():
+        if sys._getframe(1).f_code.co_name != "_web_save_may":
+            return real()
+        asked.append(path)
+        return datastore_mode.Record(mode=datastore_mode.HOME)
+    monkeypatch.setattr(datastore_mode, "read_mode", read_mode)
+    cfg = config.load_raw()
+    config.save({**cfg, "modules": {**cfg["modules"], "web": True}, "web": {"public_url": "https://filament.example.test"}})
+    c = TestClient(create_app(sm=sm), client=("127.0.0.1", 50000), raise_server_exceptions=False)
+    r = c.post(path, headers=_h(web), json=body)
+    assert asked and r.status_code == 403, r.text
+    assert r.json()["message"] == "the web unit's token is for the web unit's routes only"
+
+
 def test_station_cli_and_intake_tokens_get_roles_not_exemptions(sm):
     """With legacy tokens off they were exempt and unchecked: a station or the command line could write spools."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
@@ -268,7 +334,9 @@ def test_module_off_devices_never_reach_the_role_decision(sm, monkeypatch):
 
 # ---------- the route table: every non-public route reaches the decision for every caller ----------
 
-PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
+# Routes available before authentication.
+PUBLIC = {("GET", "/api/info"), ("GET", "/api/ready"),
+          ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
           ("POST", "/api/auth/mfa/verify"),             # the second step of a login: no session yet
           # the one sign-in engine's generic steps (any registered provider): login and mfa/verify for every factor
           ("POST", "/api/auth/factor/begin"), ("POST", "/api/auth/factor/verify"),
@@ -725,13 +793,13 @@ def test_every_real_call_of_each_device_passes_its_default_role(sm, toggles):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     config.save({**config.load(), "web": {"printer_changes": True}})
     devices = {
-        "phone": (_device("Pixel"), _calls(PHONE_CALLS) + _calls(PC_SYNC_CALLS), [("DELETE", "/api/pair")]),
+        "phone": (_device("Pixel"), _calls(PHONE_CALLS) + _calls(PC_SYNC_CALLS), [("DELETE", "/api/vendors/1")]),
         "cli": (_device(CLI_DEVICE), _calls(CLI_CALLS), [("POST", "/api/printers/1/command"), ("PATCH", "/api/alerts")]),
         "station": (_device("station", scope="station"), _calls(STATION_CALLS), [("DELETE", "/api/printers/1")]),
         "web": (_device("web (MCP)", role=pairing.WEB_ROLE), _web_calls(False), [("PATCH", "/api/spools/1")]),
         "intake": (_device(INTAKE_DEVICE, role=pairing.WEB_ROLE), _web_calls(True), [("DELETE", "/api/pair")]),
         "ha": (_device("ha", role=pairing.HA_CONTROL_ROLE),
-               [(m, _example(t)) for m, t in sorted(api.HA_CONTROL_ROUTES) if t != "/api/info"],
+               [(m, _example(t)) for m, t in sorted(api.HA_CONTROL_ROUTES) if t not in ("/api/info", "/api/ready")],
                [("DELETE", "/api/printers/1")]),
     }
     _toggles(**toggles)

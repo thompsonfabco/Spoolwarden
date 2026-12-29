@@ -1,15 +1,22 @@
 package com.thompsonfabco.spoolwarden.session
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.data.ServerConfig
+import com.thompsonfabco.spoolwarden.data.Settings
 import com.thompsonfabco.spoolwarden.net.ApiError
 import com.thompsonfabco.spoolwarden.net.FingerprintMismatch
 import com.thompsonfabco.spoolwarden.net.fingerprint
 import com.thompsonfabco.spoolwarden.net.httpsServer
 import com.thompsonfabco.spoolwarden.net.pinnedClient
 import com.thompsonfabco.spoolwarden.net.serverCert
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -24,11 +32,11 @@ import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerSessionTest {
@@ -105,7 +113,7 @@ class ServerSessionTest {
         assertEquals("Bearer new", req.headers["Authorization"])
     }
 
-    private fun <T> await(block: suspend () -> T): T = runBlocking { withTimeout(15_000) { block() } }
+    private fun <T> await(block: suspend () -> T): T = runBlocking { withTimeout(WAIT_MS) { block() } }
 
     @Test fun buildsOneClientPerFingerprint() {
         val configs = MutableStateFlow<ServerConfig?>(config(listOf("127.0.0.9"), 1))
@@ -160,6 +168,7 @@ class ServerSessionTest {
         await { s.connection.first { it is Connection.Online } }
         assertEquals(Connection.Online("127.0.0.3"), s.connection.value)
         assertEquals("https://127.0.0.3:${good.port}", s.baseUrl())
+        await { configs.first { it?.endpoints?.first() == "127.0.0.3" } } // the session is online before the address is saved
         assertEquals(listOf("127.0.0.3", "127.0.0.4"), saved.last().endpoints)
     }
 
@@ -178,6 +187,7 @@ class ServerSessionTest {
 
         await { s.connection.first { it == Connection.Online("127.0.0.6") } }
         assertEquals("https://127.0.0.6:$port", s.baseUrl())
+        await { configs.first { it?.endpoints?.first() == "127.0.0.6" } } // the session is online before the address is saved
         assertEquals("127.0.0.6", saved.last().endpoints.first())
     }
 
@@ -246,9 +256,11 @@ class ServerSessionTest {
     @Test fun trustReReadsStoredConfigWhenCollectorTimesOut() {
         var stored = config(listOf("127.0.0.9"), 1)
         val newFp = "cd".repeat(32)
+        var reads = 0 // how often the stored config was read
         val s = ServerSession(
             scope = scope,
-            configs = kotlinx.coroutines.flow.flow { emit(stored) },
+            // The re-read takes longer in real time than the wait for it, as on a loaded machine.
+            configs = kotlinx.coroutines.flow.flow { if (reads++ > 0) Thread.sleep(80); emit(stored) },
             save = { saved += it; stored = it },
             discover = { emptyList() },
             router = router,
@@ -257,8 +269,10 @@ class ServerSessionTest {
         )
         await { s.config.first { it != null } }
 
-        assertTrue(await { s.trustCertificate(cert.fingerprint(), newFp) })
+        // The session's waits run on a virtual clock here: the machine's load cannot use them up.
+        runTest { assertTrue(s.trustCertificate(cert.fingerprint(), newFp)) }
 
+        assertEquals(2, reads)
         assertEquals(newFp, s.config.value?.fingerprint)
     }
 
@@ -343,6 +357,48 @@ class ServerSessionTest {
         assertEquals(before, good.requestCount)
     }
 
+    @Test fun anAnswerDuringASearchThatFindsNothingLooksAgain() {
+        val good = httpsServer(cert, "127.0.0.3").also { servers += it }
+        val searches = AtomicInteger()
+        var s: ServerSession? = null
+        val made = CountDownLatch(1)
+        s = session(MutableStateFlow(config(listOf("127.0.0.9"), good.port))) {
+            made.await()
+            if (searches.incrementAndGet() > 1) return@session listOf("127.0.0.3")
+            s!!.onServerAnswered() // the Hub is back after this search asked
+            emptyList()
+        }
+        made.countDown()
+        await { s.connection.first { it == Connection.Online("127.0.0.3") } }
+    }
+
+    @Test fun aRecheckRightAfterTheHubIsFoundIsNotDropped() {
+        val good = httpsServer(cert, "127.0.0.3").also { servers += it }
+        val configs = MutableStateFlow<ServerConfig?>(config(listOf("127.0.0.9", "127.0.0.3"), good.port))
+        val storing = CompletableDeferred<Unit>() // done when a search has begun to store the found address
+        val stopped = AtomicInteger() // stores that were cancelled
+        val s = ServerSession(
+            scope = scope,
+            configs = configs,
+            save = {},
+            discover = { emptyList() },
+            router = router,
+            change = { _, _ ->
+                storing.complete(Unit)
+                try { awaitCancellation() } finally { stopped.incrementAndGet() }
+            },
+        )
+        await { s.connection.first { it == Connection.Online("127.0.0.3") } }
+        await { storing.await() } // the result shows and the address is not stored yet
+        good.close()
+        s.recheck()
+        await { s.connection.first { it == Connection.Offline } }
+        configs.value = null // forgetting the pairing still stops the store
+        await { s.connection.first { it == Connection.Unpaired } }
+        drainScope()
+        assertEquals(1, stopped.get())
+    }
+
     @Test fun aRecheckKeepsAChangedCertificateAndDoesNotOpenPair() {
         val other = serverCert("kit.local")
         val answering = httpsServer(other, "127.0.0.3").also { servers += it }
@@ -356,7 +412,7 @@ class ServerSessionTest {
         val recheckDone = CountDownLatch(1)
         onDiscover.set { recheckDone.countDown() }
         s.recheck()
-        assertTrue(recheckDone.await(5, TimeUnit.SECONDS))
+        assertTrue(recheckDone.await(WAIT_MS, TimeUnit.MILLISECONDS))
         drainScope()
         assertTrue(s.connection.value is Connection.CertChanged)
         assertEquals(requests, router.requests.value)
@@ -390,6 +446,104 @@ class ServerSessionTest {
         var req = good.takeRequest()
         while (req.url.encodedPath != "/api/locations") req = good.takeRequest()
         assertNull(req.headers["Authorization"])
+    }
+
+    /** A real store holding the pairing the session still shows: its config flow lags, as for a write already on its way. */
+    private inner class Late(val dir: File = kotlin.io.path.createTempDirectory("late").toFile()) {
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.IO) // the store's own scope
+        val settings = Settings(PreferenceDataStoreFactory.create(scope = io) { File(dir, "s.preferences_pb") })
+        val server = httpsServer(cert, "127.0.0.3").also { servers += it } // the Hub at its found address
+        val old = config(listOf("127.0.0.9"), server.port) // the pairing the session was built on
+        val search = CompletableDeferred<Unit>() // holds the found address back until the test is ready
+        val writes = MutableStateFlow(0) // writes the session has finished
+        val session: ServerSession // the session under test
+
+        init {
+            runBlocking { settings.save(old) }
+            session = ServerSession(
+                scope = scope,
+                configs = MutableStateFlow<ServerConfig?>(old),
+                save = { settings.save(it); writes.value += 1 },
+                discover = { search.await(); listOf("127.0.0.3") },
+                router = router,
+                clientFor = { fp: String -> pinnedClient(fp) },
+                change = { matches, edit -> settings.changeServer(matches, edit).also { writes.value += 1 } },
+            )
+            await { session.config.first { it != null } }
+        }
+
+        fun findAddress(n: Int) {
+            search.complete(Unit)
+            await { writes.first { it >= n } }
+        }
+
+        fun reject(n: Int) {
+            router.unauthorized(old.token)
+            await { writes.first { it >= n } }
+        }
+
+        fun stored(): ServerConfig? = runBlocking { settings.server.first() }
+
+        fun close() {
+            io.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A sign-in, a trusted certificate, a rejected token and a found address, all arriving now. */
+    private fun Late.everythingArrives() {
+        await { session.applyUserToken("late-token") }
+        assertFalse(await { session.trustCertificate(cert.fingerprint(), "cd".repeat(32)) })
+        router.unauthorized(old.token)
+        await { writes.first { it >= 3 } }
+        findAddress(4)
+    }
+
+    @Test fun nothingThatArrivesAfterForgetBringsTheHubBack() {
+        val late = Late()
+        try {
+            runBlocking { late.settings.clear() }
+            late.everythingArrives()
+            assertNull(late.stored())
+        } finally {
+            late.close()
+        }
+    }
+
+    @Test fun nothingThatArrivesLateChangesAnotherHubPairedMeanwhile() {
+        val late = Late()
+        try {
+            val other = ServerConfig(listOf("192.0.2.20"), 8710, "ef".repeat(32), "other-token", "Other")
+            runBlocking { late.settings.save(other) }
+            late.everythingArrives()
+            assertEquals(other, late.stored())
+        } finally {
+            late.close()
+        }
+    }
+
+    @Test fun aFoundAddressThenARejectedTokenBothTakeEffect() {
+        val late = Late()
+        try {
+            late.findAddress(1)
+            late.reject(2)
+            assertEquals("127.0.0.3", late.stored()!!.endpoints.first())
+            assertEquals("", late.stored()!!.token)
+        } finally {
+            late.close()
+        }
+    }
+
+    @Test fun aRejectedTokenThenAFoundAddressBothTakeEffect() {
+        val late = Late()
+        try {
+            late.reject(1)
+            late.findAddress(2)
+            assertEquals("127.0.0.3", late.stored()!!.endpoints.first())
+            assertEquals("", late.stored()!!.token)
+        } finally {
+            late.close()
+        }
     }
 
     @Test fun isPairedNeedsAStoredNonBlankToken() {

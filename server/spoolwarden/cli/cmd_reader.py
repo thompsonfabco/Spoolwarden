@@ -24,11 +24,11 @@ def cmd_reader(action: str, name: str | None = None, ref: str | None = None, yes
     """Manage Tag Reader tokens (``new-token``, ``list``, ``revoke``)."""
     from .. import reader_tokens
 
-    store = reader_tokens.TokenStore()
     if action in ("token", "revoke") and not context._is_root():
         return output.need_sudo(
             context._sudo_command(f"sudo spoolwarden tag-reader {'new-token' if action == 'token' else action}")
         )
+    store = reader_usb._token_store(reader_tokens)
     try:
         if action == "token":
             tid, tok = store.issue(name)
@@ -59,7 +59,7 @@ def cmd_reader(action: str, name: str | None = None, ref: str | None = None, yes
             )
             if stop is not None:
                 return stop
-            if store.revoke(tid):
+            if reader_usb._token_store(reader_tokens).revoke(tid):
                 context._hub_audit(f"reader token {tid} revoked")
                 output.emit({"ok": True, "id": tid})
                 output.result(f"Revoked the token {tid}.")
@@ -121,7 +121,7 @@ def _flash_existing_secrets(a, rs, port: str | None, pio, who) -> int:
         _err_line(f"cannot read {a.secrets} ({e.strerror or e})")
         return 1
     try:
-        with reader_usb._station_stopped():
+        with reader_usb._station_stopped() as late:
             rc = rs.flash(Path(a.source), text, port, pio, who=who)
     except _StationBusy as e:
         _err_line(str(e))
@@ -130,7 +130,7 @@ def _flash_existing_secrets(a, rs, port: str | None, pio, who) -> int:
         _err_line(f"the build or flash failed (PlatformIO exit {rc}){_port_hint(who)}")
         return 1
     output.result("Flashed.")
-    return 0
+    return output.FAILED if late else 0
 
 
 def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, flashing: bool) -> int | None:
@@ -144,7 +144,7 @@ def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, fl
             os.chown(out, int(sudo_uid), int(sudo_gid))
     except OSError as e:
         if tid:
-            reader_tokens.TokenStore().revoke(tid)
+            reader_usb._token_store(reader_tokens).revoke(tid)
         _err_line(f"cannot write {out} ({e.strerror or e})" + ("; the new token was removed" if tid else ""))
         return 1
     print(f"Wrote {out} (mode 600). It holds the token and the Wi-Fi password: delete it once the reader is flashed.")
@@ -156,17 +156,19 @@ def _write_secrets_out(a, rs, reader_tokens, text: str, who, tid: str | None, fl
     return None
 
 
-def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, who, tid: str | None, ssid: str, base: str) -> int:
-    busy = None
+def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, who, tid: str | None, ssid: str,
+                      base: str) -> tuple[int, bool]:
+    """(1 when nothing was flashed, else 0; whether the station is not known to run again)."""
+    busy = late = None
     try:
-        with reader_usb._station_stopped():
+        with reader_usb._station_stopped() as late:
             rc = rs.flash(Path(a.source), text, port, pio, who=who)
     except _StationBusy as e:
         rc, busy = 1, e
     if rc != 0:
         dropped = bool(tid) and not a.out
         if dropped:
-            reader_tokens.TokenStore().revoke(tid)
+            reader_usb._token_store(reader_tokens).revoke(tid)
         _err_line(
             f"{busy}" if busy else f"the build or flash failed (PlatformIO exit {rc})"
             + ("; the new token was removed, since nothing holds it" if dropped else "")
@@ -174,9 +176,9 @@ def _flash_pio_source(a, rs, reader_tokens, text: str, port: str | None, pio, wh
         )
         if busy and dropped:
             output.note("The new token was removed, since nothing holds it.")
-        return 1
+        return 1, bool(late)
     output.result(f"Flashed. The reader joins {ssid} and calls {base}.")
-    return 0
+    return 0, bool(late)
 
 
 def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: bool, low: bool, who, pio, port: str | None) -> int:
@@ -205,7 +207,7 @@ def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: boo
     tid = None
     if token is None:
         try:
-            tid, token = reader_tokens.TokenStore().issue(a.name or "reader")
+            tid, token = reader_usb._token_store(reader_tokens).issue(a.name or "reader")
         except reader_tokens.TokenFileError as e:
             _err_line(f"{e}; nothing was changed")
             return 1
@@ -214,8 +216,9 @@ def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: boo
         err_rc = _write_secrets_out(a, rs, reader_tokens, text, who, tid, flashing)
         if err_rc is not None:
             return err_rc
+    late = False    # a flash that worked, with the station not running again: said in full, exit code not 0
     if flashing:
-        rc = _flash_pio_source(a, rs, reader_tokens, text, port, pio, who, tid, ssid, base)
+        rc, late = _flash_pio_source(a, rs, reader_tokens, text, port, pio, who, tid, ssid, base)
         if rc != 0:
             return rc
     if a.out or flashing:
@@ -227,7 +230,7 @@ def _setup_source_or_out(a, rs, reader_tokens, ask, ask_secret, *, flashing: boo
         output.out(f"Reader token {tid} ({a.name or 'reader'}). Remove it later with: sudo spoolwarden tag-reader revoke {tid}")
     if not real_key:
         print("Note: without --ota-pubkey this reader refuses every update over Wi-Fi until it is flashed again with the key (py tools/ota_publish.py --init-key prints it).")
-    return 0
+    return output.FAILED if late else 0
 
 
 def cmd_reader_setup(a, ask=input, ask_secret=None) -> int:

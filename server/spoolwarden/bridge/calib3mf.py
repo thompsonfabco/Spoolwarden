@@ -87,7 +87,7 @@ import zipfile
 from dataclasses import dataclass, field
 from xml.sax.saxutils import quoteattr
 
-from .. import newnames
+from .. import datastore_mode, newnames
 from . import ftps, hardware, layout, registry, snapshot, tlspin
 from .ams import SlotMap
 from .status import _d, _int, _l, _s, packed
@@ -774,6 +774,7 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
         res.problems.append("interrupted: mapping was stopped before the calibration job")
         res.reason = "interrupted"
         return res
+    snapshot.guarded_path(serial)    # refuse before uploading a job that cannot be recorded
     path = remote_path(serial)
     try:
         with ftps.Client(printer) as c:
@@ -795,6 +796,9 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
             for label, slot in slotmap.slots.items()
             if _key(slot) is not None and _loaded(trays0.get(_key(slot)))
         ])
+    except datastore_mode.DatastoreRefused:
+        _delete(printer, path, res)
+        raise
     except Exception as e:
         log.exception("%s: cannot save the slot snapshot", registry.log_label(serial))
         res.problems.append(f"cannot save the slot snapshot ({type(e).__name__}: {e}); the job was not started")
@@ -804,6 +808,8 @@ def _attempt(manager, serial: str, slotmap: SlotMap, printer, should_stop, hw: h
     try:
         _job(manager, serial, res, labels, sent, snap, should_stop,
              numbering=(hw, mi, candidates, addrs, mapping2, last_print.get("mapping")))
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception as e:
         log.warning("%s: calibration job interrupted (%s)", registry.log_label(serial), type(e).__name__)
         res.consistent = res.retry = False
@@ -1213,6 +1219,8 @@ def delete_leftover(serial: str, printer: registry.Printer | None = None) -> lis
                     if "550" not in str(e):      # 550: no such file, nothing left to delete
                         problems.append(f"could not delete {path}: {e}")
         return problems
+    except datastore_mode.DatastoreRefused as exc:
+        return [f"could not delete {path}: {exc.reason} {exc.action}"]
     except tlspin.CertChanged:
         return [f"could not delete {path}: cert_changed"]
     except Exception as e:

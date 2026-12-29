@@ -58,6 +58,11 @@ internal suspend fun add(api: Api, items: JsonArray, dryRun: Boolean, tag: Strin
     decode(call(request(ApiEndpoints.INTAKE_ADD).post(body.toBody())))
 }
 
+/** The whole request goes inside `save_replay_v1`: an older Hub finds nothing to add there and refuses it. */
+internal suspend fun save(api: Api, request: IntakeSave): AddResult = with(api) {
+    decode(call(request(ApiEndpoints.INTAKE_ADD).post(buildJsonObject { put("save_replay_v1", request.body) }.toBody())))
+}
+
 /** The spool linked to tag [uid] (format `4:77:90:e`), or null. */
 internal suspend fun tag(api: Api, uid: String): JsonObject? = with(api) {
     val spool = call(request(ApiEndpoints.tag(uid)).get()).jsonObject["spool"]
@@ -108,6 +113,11 @@ internal suspend fun spoolById(api: Api, id: Int): JsonObject = with(api) {
     spool(call(request(ApiEndpoints.spool(id)).get()))
 }
 
+/** The spool of a number-only label: the Hub answers 404 for a number that another spool had before. */
+internal suspend fun spoolByLabelNumber(api: Api, id: Int): JsonObject = with(api) {
+    spool(call(request(ApiEndpoints.spool(id)) { addQueryParameter("label", "number") }.get()))
+}
+
 internal suspend fun search(api: Api, q: String, sealedOnly: Boolean): List<JsonObject> = with(api) {
     val req = request(ApiEndpoints.SPOOLS) {
         addQueryParameter("q", q)
@@ -135,6 +145,21 @@ internal suspend fun filamentPage(api: Api, q: String, limit: Int): FilamentPage
 
 internal suspend fun vendors(api: Api): List<VendorChoice> = with(api) {
     call(request(ApiEndpoints.VENDORS).get()).jsonObject["vendors"]?.jsonArray.orEmpty().map { decode(it) }
+}
+
+/** The Vendors editor needs both lists before it can resume editing after a denied read. */
+internal suspend fun Api.inventoryVendors(): List<VendorChoice> = inventoryList(ApiEndpoints.VENDORS, "vendors")
+
+internal suspend fun Api.inventoryFilaments(): List<FilamentChoice> = inventoryList(ApiEndpoints.FILAMENTS, "filaments")
+
+private suspend inline fun <reified T> Api.inventoryList(path: List<String>, key: String): List<T> {
+    val rows = (call(request(path).get()) as? JsonObject)?.get(key) as? JsonArray
+        ?: throw ApiError(200, ApiError.BAD_RESPONSE, apiStandIn(200))
+    return try {
+        rows.map { decode<T>(it) }
+    } catch (_: IllegalArgumentException) {
+        throw ApiError(200, ApiError.BAD_RESPONSE, apiStandIn(200))
+    }
 }
 
 internal suspend fun locations(api: Api): List<String> = with(api) {

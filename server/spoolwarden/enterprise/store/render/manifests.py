@@ -120,6 +120,7 @@ class _Manifest:
     schemas: dict[str, _SchemaEntry]
     tables: dict[tuple[str, str], _TableEntry]
     functions: tuple[_FunctionEntry, ...]
+    optional_roles: frozenset[str] = frozenset()  # role keys a database may lack until its administrator adds them
 
 
 def _split_tokens(raw: str | None) -> tuple[str, ...]:
@@ -171,9 +172,13 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
     schemas: dict[str, _SchemaEntry] = {}
     tables: dict[tuple[str, str], _TableEntry] = {}
     functions: list[_FunctionEntry] = []
+    optional_roles: set[str] = set()
 
     for child in root:
-        if child.tag == "schema":
+        if child.tag == "role":
+            if child.get("optional") == "true":
+                optional_roles.add(_normalize_role_key(child.get("name") or ""))
+        elif child.tag == "schema":
             name = (child.get("name") or "").strip()
             backup = (child.get("backup") or "data").strip()
             if name:
@@ -307,7 +312,8 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
             if raw_schema and raw_name:
                 functions.append(_FunctionEntry(schema=raw_schema, name=raw_name, grantees=grantees))
 
-    return _Manifest(schemas=schemas, tables=tables, functions=tuple(functions))
+    return _Manifest(schemas=schemas, tables=tables, functions=tuple(functions),
+                     optional_roles=frozenset(optional_roles))
 
 
 def backup_spec() -> BackupSpec:
@@ -395,7 +401,11 @@ def _seed_default_process_roles(cur: Any, process_keys: tuple[str, ...]) -> None
     )
     if not cur.fetchone():
         return
+    cur.execute("SELECT name FROM ops.process")
+    known = {str(name) for (name,) in cur.fetchall()}    # an older schema does not hold every process
     for proc in process_keys:
+        if proc not in known:
+            continue
         cur.execute(
             "INSERT INTO ops.process_role (process, role) VALUES (%s, %s) "
             "ON CONFLICT (process) DO NOTHING",

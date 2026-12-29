@@ -74,6 +74,23 @@ def get_work_order(proof, work_order_id: UUID):
         return production_work_orders.get_work_order(tx, work_order_id)
 
 
+def _audit_work_order(tx, user, result, action: str, fields: dict[str, Any]) -> None:
+    """Queue a security event so a failed append rolls back the work order."""
+    if result["outcome"] != "ok":
+        return
+    tx.event(
+        "settings.changed",
+        {"type": "hub", "id": str(result["work_order_id"])},
+        {"type": "user", "id": user.user_id},
+        {
+            "group": f"production.work_order.{action}",
+            "names": ",".join(name for name, value in fields.items() if value is not None),
+            "changes": f"revision={result['revision']}",
+        },
+        has_state_change=True,
+    )
+
+
 def create_work_order(
     proof,
     *,
@@ -89,18 +106,20 @@ def create_work_order(
     """Create a work order."""
     service.require_capability("work_orders")
     token, actor = proof
-    with store.get("service").write.user(token, expected_user_id=actor) as (tx, _):
-        return production_work_orders.create_work_order(
-            tx,
-            title=title,
-            customer_ref=customer_ref,
-            priority=priority,
-            aging_cap_bonus=aging_cap_bonus,
-            due_at=due_at,
-            requested_quantity=requested_quantity,
-            routing_policy=routing_policy,
-            project=project,
-        )
+    fields = {
+        "title": title,
+        "customer_ref": customer_ref,
+        "priority": priority,
+        "aging_cap_bonus": aging_cap_bonus,
+        "due_at": due_at,
+        "requested_quantity": requested_quantity,
+        "routing_policy": routing_policy,
+        "project": project,
+    }
+    with store.get("service").write.user(token, expected_user_id=actor) as (tx, user):
+        result = production_work_orders.create_work_order(tx, **fields)
+        _audit_work_order(tx, user, result, "create", fields)
+        return result
 
 
 def update_work_order(
@@ -118,18 +137,18 @@ def update_work_order(
     """Update mutable work order fields using optimistic revision locking."""
     service.require_capability("work_orders")
     token, actor = proof
-    with store.get("service").write.user(token, expected_user_id=actor) as (tx, _):
-        return production_work_orders.update_work_order(
-            tx,
-            work_order_id,
-            revision=revision,
-            title=title,
-            priority=priority,
-            due_at=due_at,
-            requested_quantity=requested_quantity,
-            routing_policy=routing_policy,
-            state=state,
-        )
+    fields = {
+        "title": title,
+        "priority": priority,
+        "due_at": due_at,
+        "requested_quantity": requested_quantity,
+        "routing_policy": routing_policy,
+        "state": state,
+    }
+    with store.get("service").write.user(token, expected_user_id=actor) as (tx, user):
+        result = production_work_orders.update_work_order(tx, work_order_id, revision=revision, **fields)
+        _audit_work_order(tx, user, result, "update", fields)
+        return result
 
 
 def rework_plate(proof, plate_id: UUID, *, revision: int, reason: str):

@@ -31,6 +31,7 @@ import com.thompsonfabco.spoolwarden.nav.RecentCorrectionsRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsAppearanceRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsDeveloperRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsHubRoute
+import com.thompsonfabco.spoolwarden.nav.SettingsSecurityRoute
 import com.thompsonfabco.spoolwarden.nav.SettingsUpdatesRoute
 import com.thompsonfabco.spoolwarden.nav.SpoolLoadPreviewRoute
 import com.thompsonfabco.spoolwarden.nav.SpoolLoadRoute
@@ -166,6 +167,7 @@ internal fun placeTitle(destination: NavDestination?, entry: NavBackStackEntry?,
             destination.hasRoute(LicencesRoute::class) -> R.string.settings_licences_title
             destination.hasRoute(SettingsAppearanceRoute::class) -> R.string.appearance_title
             destination.hasRoute(SettingsHubRoute::class) -> R.string.hub_sheet_title
+            destination.hasRoute(SettingsSecurityRoute::class) -> R.string.settings_group_security
             destination.hasRoute(SettingsUpdatesRoute::class) -> R.string.settings_updates_title
             destination.hasRoute(SettingsDeveloperRoute::class) -> R.string.settings_developer_title
             destination.tab() == Tab.Recent -> R.string.nav_recently_added

@@ -14,6 +14,7 @@ from .errors import (
     RestorePendingError,
     RoleCheckError,
     SchemaIncompatibleError,
+    StoreBusy,
     StoreError,
     StoreUnavailable,
 )
@@ -54,7 +55,8 @@ from .types import (
 
 _LOCK = threading.Lock()
 _STORES: dict[ProcessName, Store] = {}
-_VALID_PROCESSES: tuple[ProcessName, ...] = ("service", "web", "helper", "owner", "backup")
+# the names get_store accepts; each one gets its own pools
+_VALID_PROCESSES: tuple[ProcessName, ...] = ("service", "web", "helper", "owner", "backup", "inventory")
 
 
 def get(process: ProcessName = "service") -> Store:
@@ -76,6 +78,11 @@ def get(process: ProcessName = "service") -> Store:
         store = open_store(process)
         _STORES[process] = store
         return store
+
+
+def open_stores() -> list[Store]:
+    """The stores this process has open, without opening one and without waiting for one that is being opened."""
+    return [store for store in list(_STORES.values()) if not store.closed]
 
 
 def jsonb(value: object) -> object:
@@ -112,6 +119,7 @@ __all__ = [
     "ReadHandle",
     "WriteHandle",
     "Tx",
+    "StoreBusy",
     "StoreError",
     "StoreUnavailable",
     "RestorePendingError",

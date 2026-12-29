@@ -10,7 +10,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from .. import demo, envnames, event_sink, hostlayout
+from .. import datastore_mode, demo, envnames, event_sink, hostlayout
 from . import acme_client, certs, ldap_auth, policy, rbac, secrets_store, sessions, siem, users
 
 log = logging.getLogger("spoolwarden.enterprise.scheduler")
@@ -786,7 +786,7 @@ def run_once() -> dict:
     if demo.is_on():
         return {"skipped": "demo"}
     from .. import config, modules
-    if "enterprise" not in modules.enabled(config.load()):
+    if not datastore_mode.postgres_bound() and "enterprise" not in modules.enabled(config.load()):
         return {"skipped": "module_off"}       # switched off while running: the store is not opened any more
     pol = policy.load_policy()
     cert_alert = _check_cert_expiry()

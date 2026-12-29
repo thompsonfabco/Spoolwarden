@@ -4,6 +4,7 @@ from math import isfinite
 from uuid import UUID
 
 from .. import jsonb
+from . import production_retention
 
 from ....plugins.print_management import admission_anchor
 
@@ -124,16 +125,27 @@ def detail(tx,job_id):
     for ident,ordinal,state,revision,expected in tx.cur.fetchall():
         counts[state] = counts.get(state,0)+1
         plates.append({"plate_id":str(ident),"ordinal":ordinal,"state":state,"revision":revision,"expected_quantity":expected})
-    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.revision,a.printer_id FROM v_self.production_attempt a "
+    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.revision,a.printer_id,a.run_identity FROM v_self.production_attempt a "
                    "JOIN v_self.production_plate p USING(plate_id) WHERE p.job_id=%s AND a.state NOT IN ('completed','cancelled','failed') "
                    "ORDER BY p.ordinal,a.attempt_id",(job_id,))
-    unresolved = [{"attempt_id": str(a), "plate_id": str(p), "state": state, "revision": revision} for a, p, state, revision, _printer_id in tx.cur.fetchall()]
-    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.no_start_proven,a.revision,a.printer_id FROM v_self.production_attempt a "
+    unresolved = [{"attempt_id": str(a), "plate_id": str(p), "state": state, "revision": revision, "run_identity": run}
+                  for a, p, state, revision, _printer_id, run in tx.cur.fetchall()]
+    tx.cur.execute("SELECT a.attempt_id,a.plate_id,a.state,a.no_start_proven,a.revision,a.printer_id,a.run_identity FROM v_self.production_attempt a "
                    "JOIN v_self.production_plate p USING(plate_id) "
                    "WHERE p.job_id=%s ORDER BY p.ordinal,a.attempt_id LIMIT 101",(job_id,))
     history_rows = tx.cur.fetchall()
     history = [{"attempt_id":str(a),"plate_id":str(p),"state":"not_started" if no_start else "allocated" if state=="not_started" else state,
-                "revision":revision,"printer_id":printer_id} for a,p,state,no_start,revision,printer_id in history_rows[:100]]
+                "revision":revision,"printer_id":printer_id,"run_identity":run}
+               for a,p,state,no_start,revision,printer_id,run in history_rows[:100]]
+    tx.cur.execute("SELECT attempt_id,reservation_id,channel,reserved_g FROM v_self.production_material_reservation "
+                   "WHERE state='uncertain' AND attempt_id=ANY(%s) ORDER BY channel,reservation_id",
+                   ([a for a, *_ in history_rows[:100]],))
+    uncertain = {}  # attempt id -> the material a restore holds for it
+    for a, reservation_id, channel, grams in tx.cur.fetchall():
+        uncertain.setdefault(str(a), []).append({"reservation_id": str(reservation_id), "channel": channel,
+                                                 "reserved_g": float(grams)})
+    for entry in history:
+        entry["uncertain_reservations"] = uncertain.get(entry["attempt_id"], [])
     tx.cur.execute("SELECT i.plate_id,sum(i.accepted),sum(i.rejected) FROM v_self.production_inspection i "
                    "JOIN v_self.production_plate p ON p.plate_id=i.plate_id WHERE p.job_id=%s AND NOT EXISTS "
                    "(SELECT 1 FROM v_self.production_inspection newer WHERE newer.correction_of=i.inspection_id) "
@@ -168,10 +180,11 @@ def detail(tx,job_id):
     if row[5] is not None:
         tx.cur.execute("SELECT ctx.production_artifact_blob_status(%s)", (row[5],))
         blob_hold = tx.cur.fetchone()[0]
+    cleaned = production_retention.cleaned_at(tx, row[5]) if row[5] is not None else None
     hold_reason = review_hold or blob_hold or ("recovery_hold" if row[1] else ("preflight_hold" if counts.get("held", 0) > 0 else None))
     return {"outcome":"ok","job_id":str(job_id),"revision":row[0],"recovery_held":row[1],
             "recovery_disposition":row[2],"destination":row[3],"artifact_digest_suffix":artifact_digest_suffix,
-            "hold_reason":hold_reason,"blob_hold_reason":blob_hold,"work_orders_enabled":False,"approval_required":True,"counts":counts,"plates":plates,
+            "hold_reason":hold_reason,"blob_hold_reason":blob_hold,"file_cleaned_at":cleaned,"work_orders_enabled":False,"approval_required":True,"counts":counts,"plates":plates,
             "requested_quantity":requested,"accepted_quantity":accepted,"rejected_quantity":rejected,
             "pending_quantity":pending,"open_quantity":outstanding,
             "quality_review_required":review_required,"unresolved_attempts":unresolved,

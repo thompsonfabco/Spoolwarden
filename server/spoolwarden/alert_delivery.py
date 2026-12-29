@@ -73,14 +73,19 @@ def eligible(state, event, now):
     until = previous.get("until", 0)
     snoozed = previous.get("ack") or until > now
     expired = bool(until and until <= now)
-    duplicate = bool(previous and not expired and previous.get("severity") == severity)
+    duplicate = bool(previous and not expired and previous.get("severity") == severity and not previous.get("deferred"))
     policy = state.get("schedule", {})
     in_quiet = quiet(policy, now) and not (severity == "bad" and policy.get("urgent"))
-    deliver = not duplicate and not in_quiet and (not snoozed or escalation)
-    if in_quiet and policy.get("digest") and not duplicate and (not snoozed or escalation):
-        state["pending"] = min(9999, state.get("pending", 0) + 1)
+    due = not duplicate and (not snoozed or escalation)
+    deliver = due and not in_quiet
     entries.pop(ref, None)
     entries[ref] = {"id": event["id"], "severity": severity, "sent": deliver or previous.get("sent", False)}
+    if due and in_quiet:
+        if policy.get("digest"):
+            state["pending"] = min(9999, state.get("pending", 0) + 1)
+        elif key:
+            # An earlier severity may have been sent. Allow the next repeat of this one after quiet hours.
+            entries[ref]["deferred"] = True
     if snoozed and not escalation:
         entries[ref].update(until=until, ack=bool(previous.get("ack")))
     while len(entries) > MAX_KEYS:
@@ -108,10 +113,13 @@ def change(state, values, now):
 
 def hub_schedule(user_id, values=None):
     """Store a signed-in user's Hub schedule independently of device/push preferences."""
-    from . import config, demo, events
+    from . import config, datastore_mode, demo, events, moved_store
     ref = hashlib.sha256(user_id.encode()).hexdigest()
+    if moved_store.in_database("O15"):
+        return _database_schedule(ref, values)
     name = f"alert-schedule-{ref}.json"
     path = demo.where(config.paths().state / name, name)
+    datastore_mode.guard_store("O15", path)
     if values is None:
         try:
             saved = json.loads(events._read_bytes(path))
@@ -123,4 +131,19 @@ def hub_schedule(user_id, values=None):
     checked = schedule(values)
     path.parent.mkdir(parents=True, exist_ok=True)
     events.EventStore()._atomic(path, json.dumps({"version": 1, "schedule": checked}).encode())
+    return checked
+
+
+def _database_schedule(ref, values):
+    """`hub_schedule` on `monitoring.alert_schedule`."""
+    from . import moved_store
+    from .enterprise.store.repos import forms
+    table = forms.Records("monitoring.alert_schedule", ("user_ref",), json_columns=("schedule",))
+    if values is None:
+        with moved_store.read() as tx:
+            row = table.get(tx, ref)
+        return schedule({} if row is None else row["schedule"])
+    checked = schedule(values)
+    with moved_store.write() as tx:
+        table.put(tx, {"user_ref": ref, "schedule": checked})
     return checked

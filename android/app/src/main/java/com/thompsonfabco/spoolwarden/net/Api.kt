@@ -100,6 +100,7 @@ class Api(
     suspend fun retry(readId: String): ReadResult = retry(this, readId)
     suspend fun add(items: JsonArray, dryRun: Boolean, tag: String?, readId: String? = null): AddResult =
         add(this, items, dryRun, tag, readId)
+    suspend fun save(request: IntakeSave): AddResult = save(this, request)
     suspend fun tag(uid: String): JsonObject? = tag(this, uid)
     suspend fun link(spoolId: Int, tag: String, force: Boolean, dryRun: Boolean, gross: Double?, location: String?): JsonObject =
         link(this, spoolId, tag, force, dryRun, gross, location)
@@ -108,6 +109,7 @@ class Api(
     suspend fun lookupInventoryLabel(ref: String): InventoryLabelSnapshot = lookupInventoryLabel(this, ref)
 
     suspend fun spoolById(id: Int): JsonObject = spoolById(this, id)
+    suspend fun spoolByLabelNumber(id: Int): JsonObject = spoolByLabelNumber(this, id)
     suspend fun search(q: String, sealedOnly: Boolean): List<JsonObject> = search(this, q, sealedOnly)
     suspend fun filaments(q: String): List<FilamentChoice> = filaments(this, q)
     suspend fun filamentPage(q: String, limit: Int): FilamentPage = filamentPage(this, q, limit)
@@ -174,6 +176,7 @@ class Api(
     suspend fun sendTestAlert() = sendTestAlert(this)
     suspend fun lowSpools(): LowSpools = lowSpools(this)
     suspend fun voice(): VoiceSettings = voice(this)
+    suspend fun hubSecurity(): List<HubSecurityRow>? = hubSecurity(this)
     suspend fun patchVoice(changes: JsonObject): VoiceSettings = patchVoice(this, changes)
     suspend fun testVoice(speaker: Int?, speed: Int?, volume: Int?) = testVoice(this, speaker, speed, volume)
     suspend fun profileStatus(): ProfileStatus = profileStatus(this)
@@ -207,6 +210,7 @@ class Api(
     suspend fun buildPresets(): BuildRequested = buildPresets(this)
     suspend fun addLocalProfile(entry: JsonObject): LocalEntryResult = addLocalProfile(this, entry)
     suspend fun hub(): HubAnswer? = hub(this)
+    suspend fun datastoreStatus(): DatastoreStatus? = datastoreStatus(this)
     suspend fun leaveDemo(): Boolean = leaveDemo(this)
     suspend fun localLibrary(): LocalLibrary = localLibrary(this)
     suspend fun addLocalEntryForm(values: JsonObject): LocalEntry = addLocalEntryForm(this, values)

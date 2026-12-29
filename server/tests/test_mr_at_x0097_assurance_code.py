@@ -22,3 +22,27 @@ return { reads: calls("operations/assurance").filter((c) => c.key.startsWith("GE
 def test_the_assurance_read_carries_the_setup_code(hub, tmp_path):
     out = drive(hub, tmp_path, "x0097", DRIVE)
     assert out["reads"] and all(out["reads"]), "the assurance panel read went without the setup code"
+
+
+def test_the_device_list_read_carries_the_setup_code(hub, tmp_path):
+    script = DRIVE.replace('calls("operations/assurance")', 'calls("operations/devices")')
+    out = drive(hub, tmp_path, "x0097_devices", script)
+    assert out["reads"] and all(out["reads"]), "the device list read went without the setup code"
+
+
+# the page script: opens the panel while locked, presses its button and reads the code dialog
+LOCKED = """
+await pageUp();
+const panel = $$("details.overview__guide").find((d) => d.querySelector("summary")?.textContent.trim() === T("ops_title"));
+panel.open = true;
+const button = await until(() => [...panel.querySelectorAll("button")].find((b) => b.textContent.trim() === T("ops_title")), "the button");
+button.focus();
+button.click();
+const dialog = await until(() => document.querySelector("dialog[open]"), "the code dialog");
+return { text: dialog.textContent };
+"""
+
+
+def test_the_locked_panel_asks_for_the_code_in_a_sentence(hub, tmp_path):
+    out = drive(hub, tmp_path, "x0097_locked", LOCKED)
+    assert T("unlock_text_view") in out["text"] and T("unlock_text_chip") not in out["text"]

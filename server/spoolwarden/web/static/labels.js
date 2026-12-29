@@ -34,7 +34,7 @@ function makeLoader(base, getSize) {
     const [r, view] = await Promise.all([timedFetch(`${base}/api/spools/${id}/label.svg?size=${encodeURIComponent(getSize())}`), viewOf(id)]);
     if (!r.ok) {
       let text = "";
-      try { const j = await r.json(); text = j.message || j.error || ""; } catch (e) { /* not JSON */ }
+      try { const j = await r.json(); text = SW.unconfirmedText(j) || j.message || j.error || ""; } catch (e) { /* not JSON */ }
       return { id, status: r.status, text };
     }
     return { id, url: URL.createObjectURL(await r.blob()), label: ariaOf(id, view) };
@@ -78,7 +78,7 @@ function setupDemoBanner(root, $, base) {
       try {
         const j = await r.json();
         if (r.status === 409 && j.error === "not_in_demo") return true;
-        text = j.message || j.error || "";
+        text = SW.unconfirmedText(j) || j.message || j.error || "";
       } catch (err) { /* not JSON */ }
       throw Object.assign(new Error(text), { text: () => text });
     } });

@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from sw_sync import paths_config, store, studio, sync_io
+from sw_sync import paths_config, store, studio, sync, sync_io
 
 _KIND_LABELS = {
     "bambu": "Bambu Studio",
@@ -191,15 +191,24 @@ class ConfigController:
 def _looks_like_slicer_dir(kind: str, folder: Path) -> bool:
     """Return True if `folder` resembles a valid directory for `kind`."""
     if kind == "orca_install":
-        return (folder / "orca-slicer.exe").is_file() or (folder / "resources").is_dir()
-    return (folder / "user").is_dir() or any(folder.glob("*.json"))
+        return (store.win_long_path(folder / "orca-slicer.exe").is_file()
+                or store.win_long_path(folder / "resources").is_dir())
+    return (store.win_long_path(folder / "user").is_dir()
+            or any(store.win_long_path(folder, tree=True).glob("*.json")))
+
+
+_WIN_OPEN_LIMIT = 259  # longest path Windows viewers take (MAX_PATH less its end mark)
 
 
 def _open_log_file(log_path: Path) -> bool:
-    """Open `log_path` in the OS default viewer if it exists; return True when launched."""
-    if not log_path.exists():
+    """Open `log_path` in the OS default viewer if it exists; return True when launched.
+    OSError, with nothing started, when the path is too long for a Windows viewer."""
+    if not store.win_long_path(log_path).exists():
         return False
     if sys.platform == "win32":
+        length = len(str(log_path).encode("utf-16-le")) // 2  # as Windows counts it
+        if length > _WIN_OPEN_LIMIT:
+            raise OSError(f"The path is {length} characters long; Windows can open at most {_WIN_OPEN_LIMIT}.")
         os.startfile(str(log_path))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
         subprocess.Popen(["open", str(log_path)])
@@ -334,7 +343,16 @@ class ConfigWindow:
         banner = self.ttk.LabelFrame(parent, text="Sync Status", padding=8)
         banner.pack(fill="x", pady=(0, 8))
 
-        banner_info = self.ttk.Frame(banner)
+        # shown only while a refused install report pauses uploads; packed under the rest of the banner
+        self.report_row = self.ttk.Frame(banner)
+        self.report_label = self.ttk.Label(self.report_row, wraplength=620, justify="left")
+        self.report_label.pack(anchor="w", pady=(6, 4))
+        self.retry_btn = self.ttk.Button(self.report_row, text="Send Report Again", command=self.on_retry_report)
+        self.retry_btn.pack(side="left", padx=(0, 6))
+        self.dismiss_btn = self.ttk.Button(self.report_row, text="Dismiss Report", command=self.on_dismiss_report)
+        self.dismiss_btn.pack(side="left")
+
+        self.banner_info = banner_info = self.ttk.Frame(banner)
         banner_info.pack(side="left", fill="x", expand=True)
         for var in (self.hub_var, self.sync_var, self.task_var, self.auth_var):
             self.ttk.Label(banner_info, textvariable=var).pack(anchor="w")
@@ -397,7 +415,7 @@ class ConfigWindow:
         """Enable/disable banner action buttons while a background operation runs."""
         self.busy = val
         state = "disabled" if val else "normal"
-        for btn in (self.sync_btn, self.pair_btn, self.auth_btn):
+        for btn in (self.sync_btn, self.pair_btn, self.auth_btn, self.retry_btn, self.dismiss_btn):
             btn.configure(state=state)
         if msg:
             self.status_var.set(msg)
@@ -413,6 +431,8 @@ class ConfigWindow:
 
     def refresh_status_banner(self, check_task: bool = False) -> None:
         """Refresh Hub pairing, account session, last sync outcome, and optional schedule status."""
+        from sw_sync import client
+
         try:
             cfg = store.load_config(self.controller.dirs)
         except ValueError:
@@ -421,7 +441,7 @@ class ConfigWindow:
         user_sess = store.load_user_session(self.controller.dirs)
         if tok and cfg.get("host"):
             port = cfg.get("port", "")
-            dev = cfg.get("device") or ""
+            dev = client.hub_text(cfg.get("device") or "")  # an older config or session may hold Hub texts as sent
             self.hub_var.set(f"Hub: Paired to {cfg['host']}:{port}" + (f" ({dev})" if dev else ""))
             self.pair_btn.configure(text="Unpair")
         else:
@@ -429,8 +449,8 @@ class ConfigWindow:
             self.pair_btn.configure(text="Pair...")
 
         if user_sess:
-            uname = user_sess.get("username") or "user"
-            urole = user_sess.get("role") or "user"
+            uname = client.hub_text(user_sess.get("username") or "user")
+            urole = client.hub_text(user_sess.get("role") or "user")
             self.auth_var.set(f"Account: Signed in as {uname} ({urole})")
             self.auth_btn.configure(text="Sign Out")
         else:
@@ -438,6 +458,13 @@ class ConfigWindow:
             self.auth_btn.configure(text="Sign In...")
 
         st = sync_io.load_state(self.controller.dirs)
+        self.report_rows = [] if cfg.get("role") == "secondary" else sync_io.held_reports(st)  # the ones shown
+        if self.report_rows:
+            words = sync.paused_words(self.report_rows)
+            self.report_label.configure(text=words[0].upper() + words[1:] + ".")
+            self.report_row.pack(side="bottom", fill="x", before=self.banner_info)
+        else:
+            self.report_row.pack_forget()
         w = st.get("waiting")
         failed = st.get("last_error") if isinstance(st.get("last_error"), dict) else None
         last = st.get("last") or {}
@@ -487,6 +514,37 @@ class ConfigWindow:
         self.set_busy(False, "Sync complete." if rc == 0 else f"Sync finished with code {rc}.")
         self.refresh_status_banner(check_task=False)
 
+    def on_retry_report(self) -> None:
+        """Send the refused install report again, off the UI thread."""
+        if self.busy:
+            return
+        self.set_busy(True, "Sending the install report again...")
+
+        def _work() -> None:
+            rc = _cli().cmd_retry_report(self.controller.dirs, self.controller.appdata, self.controller.layout, quiet=True)
+            paused = sync_io.paused_trees(sync_io.load_state(self.controller.dirs))
+            words = "Not accepted. Uploads stay paused." if paused else "Not accepted yet. Uploads go on."
+            self.root.after(0, self._on_report_done, "Uploads go on." if rc == 0 else words)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def on_dismiss_report(self) -> None:
+        """Give up the refused install report that is shown, after a question."""
+        rows = self.report_rows
+        if self.busy or not rows or not self.messagebox.askyesno(
+            "Dismiss Report",
+            "Dismiss the refused install report? The Slicer presets stay installed, the Hub keeps no record of that install, "
+            "and uploads go on.",
+            parent=self.root, default="no",
+        ):
+            return
+        rc = _cli().cmd_dismiss_report(self.controller.dirs, yes=True, shown=rows)
+        self._on_report_done("Install report dismissed." if rc == 0 else "Not dismissed: a sync is running.")
+
+    def _on_report_done(self, message: str) -> None:
+        self.set_busy(False, message)
+        self.refresh_status_banner(check_task=False)
+
     def on_pair_or_unpair(self) -> None:
         """Pair with a Hub via pasted fkit: link, or unpair if already paired."""
         if self.busy:
@@ -534,7 +592,7 @@ class ConfigWindow:
             else:
                 err_msg = "Please paste an fkit: pairing link."
         except Exception as exc:  # noqa: BLE001
-            err_msg = str(exc)
+            err_msg = store.plain_text(exc)
         self.root.after(0, lambda: self._on_pair_done(rc, err_msg))
 
     def _on_pair_done(self, rc: int, err_msg: str) -> None:
@@ -544,8 +602,13 @@ class ConfigWindow:
 
     def on_open_log(self) -> None:
         """Open the sync log file or inform the user if none exists yet."""
-        if not _open_log_file(self.controller.dirs.log_file):
-            self.messagebox.showinfo("Open Log", f"No log file yet at:\n{self.controller.dirs.log_file}", parent=self.root)
+        log_file = self.controller.dirs.log_file  # the plain path, for the messages
+        try:
+            if not _open_log_file(log_file):
+                self.messagebox.showinfo("Open Log", f"No log file yet at:\n{log_file}", parent=self.root)
+        except OSError as e:  # e.g. a path over the Windows limit (_open_log_file starts nothing then)
+            self.messagebox.showinfo("Open Log", f"Could not open the log file at:\n{log_file}\n\n{store.plain_text(e)}",
+                                     parent=self.root)
 
     def on_sign_in_or_out(self) -> None:
         """Sign out of the active user session, or open the sign-in dialog."""
@@ -553,7 +616,10 @@ class ConfigWindow:
             return
         sess = store.load_user_session(self.controller.dirs)
         if sess:
-            if self.messagebox.askyesno("Sign Out", f"Sign out {sess.get('username') or 'current user'}?", parent=self.root):
+            from sw_sync import client
+
+            who = client.hub_text(sess.get("username") or "current user")
+            if self.messagebox.askyesno("Sign Out", f"Sign out {who}?", parent=self.root):
                 self.set_busy(True, "Signing out...")
                 threading.Thread(target=self._logout_bg, args=(sess,), daemon=True).start()
             return
@@ -778,7 +844,7 @@ class ConfigWindow:
                 self.messagebox.showerror("Invalid Path", "Please enter or browse to a folder path.", parent=dlg)
                 return
             folder = Path(raw_path)
-            if not folder.is_dir():
+            if not store.win_long_path(folder).is_dir():
                 self.messagebox.showerror("Invalid Path", f"Folder does not exist:\n{raw_path}", parent=dlg)
                 return
             kind_key = _LABEL_TO_KIND.get(form_vars["kind"].get(), "bambu")
@@ -823,7 +889,7 @@ class ConfigWindow:
         try:
             self.controller.modify(idx, path, kind=kind, label=label)
         except ValueError as e:
-            self.messagebox.showerror("Modify Path", str(e), parent=self.root)
+            self.messagebox.showerror("Modify Path", store.plain_text(e), parent=self.root)
             return
         self.set_dirty(True)
         self.refresh_list()
@@ -838,7 +904,7 @@ class ConfigWindow:
         try:
             self.controller.add(kind, path, label=label)
         except ValueError as e:
-            self.messagebox.showerror("Add Path", str(e), parent=self.root)
+            self.messagebox.showerror("Add Path", store.plain_text(e), parent=self.root)
             return
         self.selected_idx = len(self.controller.entries) - 1
         self.set_dirty(True)
@@ -863,7 +929,7 @@ class ConfigWindow:
         except store.AlreadyRunning as e:
             self.messagebox.showerror(
                 "Save",
-                f"Cannot save while another sync is running ({e}). Try again in a moment.",
+                f"Cannot save while another sync is running ({store.plain_text(e)}). Try again in a moment.",
                 parent=self.root,
             )
             self.status_var.set("Save skipped: sync is running.")
@@ -978,12 +1044,12 @@ def _run(args: argparse.Namespace, appdata: Path | None, dirs: store.AppDirs, la
     """Do what the parsed `args` ask: apply or list slicer paths, detect them, or open the window."""
 
     if args.apply_paths:
-        raw = json.loads(Path(args.apply_paths).read_text(encoding="utf-8-sig"))
+        raw = json.loads(store.win_long_path(args.apply_paths).read_text(encoding="utf-8-sig"))
         entries = [paths_config.SlicerEntry.from_dict(item) for item in raw]
         try:
             paths_config.save_slicer_paths(dirs, entries)
         except store.AlreadyRunning as e:
-            print(f"error: {e}", file=sys.stderr)
+            print(f"error: {store.plain_text(e)}", file=sys.stderr)
             return 1
         return 0
 

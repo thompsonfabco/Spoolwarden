@@ -11,7 +11,7 @@ from typing import Any
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .... import config, iso_time
+from .... import config, datastore_mode, iso_time
 from .. import audit_spool
 from ..types import DrillResult, MaintenanceReport
 from .probes import _fmt_utc, _last_drill_safe, _measure_disk_percent, _read_database_xml
@@ -24,6 +24,7 @@ CLEANUP_BATCH_LIMIT = 1000
 CLEANUP_MAX_BATCHES = 50
 ANALYZE_INTERVAL_DAYS = 7
 DRILL_INTERVAL_DAYS = 30
+BLOAT_MIN_DEAD_ROWS = 1000  # a table's dead rows count as bloat only above this; a healthy small table keeps fewer
 
 _PART_MONTH_RE = re.compile(r"_y(\d{4})m(\d{2})$")
 _PART_BOUND_TO_RE = re.compile(r"TO\s*\('([^']+)'\)")
@@ -49,14 +50,13 @@ def effective_audit_keep_days(
 ) -> int:
     """Compute effective Enterprise audit retention in days (revision 5 §6.3, D-07).
 
-    Takes the smaller of `events.keep_days` and `siem.retention_days` (when non-zero),
+    Takes `siem.retention_days` when it is non-zero, else `events.keep_days`,
     raising any value below the Enterprise 365-day floor to 365 and capping at 3650.
     """
+    from ... import policy      # the one rule
     base = config.keep_days(config.load()) if events_keep_days is None else int(events_keep_days)
-    days = base
-    if siem_retention_days is not None and int(siem_retention_days) > 0:
-        days = min(base, int(siem_retention_days))
-    return max(AUDIT_KEEP_FLOOR_DAYS, min(AUDIT_KEEP_CAP_DAYS, days))
+    pol = {"siem": {"retention_days": siem_retention_days or 0}}
+    return policy.effective_audit_keep_days(pol, events_keep_days=base)[0]
 
 
 def _manifest_partitioned_tables() -> list[tuple[str, str, int | None]]:
@@ -122,15 +122,19 @@ def _open_owner_conn():
     import psycopg
     from .. import pool
     from ..errors import RestorePendingError, StoreUnavailable
+    from .... import database_ask
 
     pool.check_restore_pending_file()
+    database_ask.check()
     kwargs = _owner_connect_kwargs()    # outside the try: a missing database.xml keeps its own reason
     try:
         conn = psycopg.connect(**kwargs)
     except RestorePendingError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise StoreUnavailable(f"owner database connection failed: {exc}") from exc
+        failed = StoreUnavailable(f"owner database connection failed: {exc}")
+        database_ask.missed(failed)
+        raise failed from exc
 
     try:
         with conn.cursor() as cur:
@@ -187,12 +191,20 @@ def _list_child_partitions(cur: Any, schema: str, table: str) -> list[tuple[str,
     return out
 
 
-def _effective_db_audit_keep_days(cur: Any) -> int:
-    cur.execute("SELECT audit_keep_days FROM policy.document ORDER BY version DESC LIMIT 1")
-    row = cur.fetchone()
-    if row is not None and row[0] is not None:
-        return max(AUDIT_KEEP_FLOOR_DAYS, min(AUDIT_KEEP_CAP_DAYS, int(row[0])))
-    return effective_audit_keep_days()
+def _effective_db_audit_keep_days(cur: Any) -> int | None:
+    """The audit retention by the settings that hold now: the newest policy document and `events.keep_days`, not the
+    `audit_keep_days` column an earlier save wrote. None when either cannot be read: nothing is deleted then."""
+    try:
+        from ... import policy
+        cur.execute("SELECT document FROM policy.document ORDER BY version DESC LIMIT 1")
+        row = cur.fetchone()
+        if row is None:
+            raise LookupError("there is no policy document")
+        return effective_audit_keep_days(config.keep_days(config.load()),
+                                         policy._parse_xml(row[0])["siem"]["retention_days"])
+    except Exception:  # noqa: BLE001
+        log.error("the audit retention could not be read: no audit record is removed", exc_info=True)
+        return None
 
 
 def _siem_active_targets(cur: Any) -> frozenset[str]:
@@ -453,11 +465,33 @@ def _cleanup_expired_rows(owner_conn: Any) -> int:
     return total
 
 
-def _measure_bloat_percent(owner_conn: Any) -> float:
+def _vacuum_bloated(owner_conn: Any) -> None:
+    """VACUUM the tables whose dead rows count as bloat, so the command the Checks row names clears the row."""
+    from psycopg import sql
+
     with owner_conn.cursor() as cur:
         cur.execute(
-            "SELECT COALESCE(SUM(n_dead_tup), 0), COALESCE(SUM(n_live_tup + n_dead_tup), 0) "
-            "FROM pg_catalog.pg_stat_user_tables"
+            "SELECT s.schemaname, s.relname FROM pg_catalog.pg_stat_user_tables s "
+            "JOIN pg_catalog.pg_tables t ON t.schemaname = s.schemaname AND t.tablename = s.relname "
+            "WHERE t.tableowner = current_user AND s.n_dead_tup > %s ORDER BY 1, 2",
+            (BLOAT_MIN_DEAD_ROWS,),
+        )
+        tables = [(str(s), str(t)) for s, t in cur.fetchall()]
+        for schema, table in tables:    # a table another session holds is left for the next pass
+            cur.execute(sql.SQL("VACUUM (SKIP_LOCKED, ANALYZE) {}.{}").format(
+                sql.Identifier(schema), sql.Identifier(table)))
+
+
+def _measure_bloat_percent(owner_conn: Any) -> float:
+    """Dead rows of the tables that have many, against those and every table's live rows. The live count of
+    `pg_class` stands in for statistics a power cut lost."""
+    with owner_conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(SUM(s.n_dead_tup) FILTER (WHERE s.n_dead_tup > %s), 0), "
+            "COALESCE(SUM(GREATEST(s.n_live_tup, c.reltuples::bigint, 0)), 0) "
+            "+ COALESCE(SUM(s.n_dead_tup) FILTER (WHERE s.n_dead_tup > %s), 0) "
+            "FROM pg_catalog.pg_stat_user_tables s JOIN pg_catalog.pg_class c ON c.oid = s.relid",
+            (BLOAT_MIN_DEAD_ROWS, BLOAT_MIN_DEAD_ROWS),
         )
         row = cur.fetchone()
     if not row:
@@ -514,7 +548,11 @@ def _run_weekly_analyze(owner_conn: Any, now: datetime) -> bool:
 
 
 def _monthly_drill_due(owner_conn: Any, now: datetime) -> bool:
-    last_res = _last_drill_safe()
+    try:
+        last_res = _last_drill_safe()
+    except datastore_mode.DatastoreRefused:
+        # The health probe reports the refusal. Keep scheduling from the database note.
+        last_res = None
     if last_res is not None:
         return (now - last_res.at.astimezone(timezone.utc)) >= timedelta(days=DRILL_INTERVAL_DAYS)
     note = _get_ops_note(owner_conn, "db_last_drill")
@@ -602,6 +640,8 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
 
         for schema, table, manifest_ret in _manifest_partitioned_tables():
             if (schema, table) == ("audit", "event"):
+                if audit_keep is None:
+                    continue
                 keep_days = audit_keep
             elif manifest_ret is not None and manifest_ret > 0:
                 keep_days = manifest_ret
@@ -626,10 +666,15 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
         flows_cleaned = _cleanup_expired_rows(owner_conn)
 
         # 5. Bloat & disk checks, persisted in ops.note for non-root readers.
+        _vacuum_bloated(owner_conn)
         bloat_percent = _measure_bloat_percent(owner_conn)
         disk_percent = _measure_disk_percent(db_cfg["mode"]) or 0.0
         _set_ops_note(owner_conn, "db_bloat_percent", f"{bloat_percent:.2f}", now)
         _set_ops_note(owner_conn, "db_disk_percent", f"{disk_percent:.2f}", now)
+        if db_cfg["mode"] == "remote":     # the Hub cannot open a CA file that is root's alone
+            from .. import server_ca
+            differs = server_ca.differs(str(db_cfg["server"].get("sslrootcert") or ""))
+            _set_ops_note(owner_conn, "db_ca_differs", "1" if differs else "0", now)
 
         # 6. Weekly ANALYZE.
         analyzed = _run_weekly_analyze(owner_conn, now)

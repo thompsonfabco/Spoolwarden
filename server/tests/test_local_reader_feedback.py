@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import io
 import json
+import socket
+import threading
+import time
 import zipfile
 
 import pytest
@@ -35,6 +38,11 @@ def code_of(fn, *args, **kw) -> tuple[str, str]:
     with pytest.raises(local_reader.LocalReaderError) as e:
         fn(*args, **kw)
     return e.value.code, str(e.value)
+
+
+def submit(cfg: dict) -> dict:
+    """Send exactly what waits now."""
+    return local_reader.feedback_submit(cfg, local_reader.feedback_list(cfg)["entries"], poll_interval=0.02)
 
 
 # ---------- capabilities ----------
@@ -194,19 +202,20 @@ def test_bundle_over_the_cap_is_refused(rd):
 def test_submit_clears_the_queue_and_sends_no_address(rd):
     cfg, data = rd
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR)
-    out = local_reader.feedback_submit(cfg)
-    assert out["ok"] and out["sent"] == 1 and data["queue"] == []
-    assert data["submits"] == [{"api_version": "1.0"}]
+    out = submit(cfg)
+    assert out["state"] == "completed" and out["submitted_count"] == 1 and data["queue"] == []
+    (body,) = data["submits"]
+    assert sorted(body) == ["api_version", "selection", "send_id"] and [sorted(i) for i in body["selection"]] == [["digest", "id", "revision"]]
 
 
 def test_submit_errors(rd):
     cfg, data = rd
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR)
     data["submit"] = (502, "feedback_upload_failed")
-    code, text = code_of(local_reader.feedback_submit, cfg)
+    code, text = code_of(submit, cfg)
     assert code == "upload_failed" and "still waiting" in text and len(data["queue"]) == 1
     data["opt_in"] = False
-    assert code_of(local_reader.feedback_submit, cfg)[0] == "feedback_disabled"
+    assert code_of(submit, cfg)[0] == "feedback_disabled"
 
 
 def test_submit_has_the_long_timeout(rd, monkeypatch):
@@ -216,7 +225,7 @@ def test_submit_has_the_long_timeout(rd, monkeypatch):
     monkeypatch.setattr(local_reader, "_request", lambda *a, **k: seen.append(k["timeout"]) or real(*a, **k))
     local_reader.feedback_list(cfg)
     with pytest.raises(local_reader.LocalReaderError):
-        local_reader.feedback_submit(cfg)             # nothing queued: the fake says 400, the timeout was set
+        local_reader.feedback_submit(cfg, [{"id": "fb-9", "revision": 1, "digest": "0" * 64}])    # not queued: refused
     assert seen == [local_reader.FEEDBACK_TIMEOUT, local_reader.SUBMIT_TIMEOUT] and local_reader.SUBMIT_TIMEOUT >= 300
 
 
@@ -256,7 +265,7 @@ def test_the_token_goes_along_and_a_wrong_one_is_unauthorized(rd, tmp_path):
 
 def test_a_reader_that_is_down_is_unreachable(dead_url):
     cfg = cfg_of(dead_url)
-    for fn, args in ((local_reader.feedback_list, ()), (local_reader.feedback_submit, ()),
+    for fn, args in ((local_reader.feedback_list, ()), (local_reader.feedback_submit, ([],)),
                      (local_reader.feedback_bundle, ()), (local_reader.feedback_delete, ("fb-1",))):
         assert code_of(fn, cfg, *args)[0] == "unreachable"
 
@@ -272,7 +281,7 @@ def test_the_kit_never_sends_an_address(rd):
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR, "note", source="local", record="r1")
     local_reader.feedback_list(cfg)
     local_reader.feedback_bundle(cfg)
-    local_reader.feedback_submit(cfg)
+    submit(cfg)
     local_reader.feedback_add(cfg, [JPEG], PRED, CORR)
     local_reader.feedback_delete(cfg, "fb-2")
     sent = [b for b in data["bodies"] if b is not None]
@@ -306,3 +315,38 @@ def test_a_1_1_reader_whose_capabilities_name_no_feedback_still_has_the_queue(fa
 def test_the_address_guard_looks_inside_the_body():
     with pytest.raises(ValueError):
         local_reader._check_body({"corrected": {"endpoint": "x"}})
+
+
+# ---------- the question's one time limit ----------
+
+def test_a_proxy_that_drips_its_connect_answer_does_not_outlast_the_limit(monkeypatch):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    stop = threading.Event()
+
+    def drip():
+        peer, _ = server.accept()
+        with peer:
+            peer.recv(4096)                              # the CONNECT request
+            for byte in b"HTTP/1.1 200 Connection established\r\n":
+                if stop.wait(0.2):                       # each byte is well inside any per-step limit
+                    return
+                try:
+                    peer.sendall(bytes([byte]))
+                except OSError:
+                    return
+
+    thread = threading.Thread(target=drip, daemon=True)
+    thread.start()
+    for name in ("no_proxy", "NO_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{server.getsockname()[1]}")
+    try:
+        began = time.monotonic()
+        assert local_reader._refuses_token("https://reader.example:8443/v1/x", {}, 1.5) is False
+        assert time.monotonic() - began < 3.0            # the whole drip takes over 7 s
+    finally:
+        stop.set()
+        server.close()
+        thread.join(5)

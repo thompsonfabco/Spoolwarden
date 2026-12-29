@@ -91,3 +91,27 @@ def test_the_group_save_rewrites_the_policy_too_and_only_on_a_change(seen):
     ops_storage._general_group({"values": {"server_name": "Shop 2"}})               # the key is not in the save: no rewrite
     ops_storage._general_group({"values": {KEY: False}})                            # unchanged: none
     assert seen == [("policy", False)]
+
+
+def test_the_reader_switch_reaches_the_policy_file_also_when_saved_again(seen, monkeypatch):
+    """Off and on again through the helper; a save repeated after a rewrite that did not happen still applies."""
+    spec = {**SPEC, "nfc_readers": SPEC["clients"]}
+    cfg = config.load()
+    cfg.update(native_moonraker=spec)
+    config.save(cfg)
+    policy, ran = moonraker_takeover.POLICY, []
+
+    def job(checked=False):
+        off = {} if moonraker_takeover.reader_only(config.load()) else {"reader_only": False}
+        policy.write_text(json.dumps({"armed": True, "printer_edits": True, **off, **spec}), encoding="utf-8")
+        ran.append(not off)
+
+    job()
+    ran.clear()
+    monkeypatch.setattr(_jobs, "_start_apply", lambda checked=False: None)      # the first rewrite does not happen
+    ops_storage._general({"key": "inventory_reader_only", "value": False})
+    monkeypatch.setattr(_jobs, "_start_apply", job)
+    ops_storage._general({"key": "inventory_reader_only", "value": False})
+    ops_storage._general({"key": "inventory_reader_only", "value": False})
+    ops_storage._general_group({"values": {"inventory_reader_only": True}})
+    assert ran == [False, True]

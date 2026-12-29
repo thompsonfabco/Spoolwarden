@@ -12,9 +12,10 @@ from __future__ import annotations
 from . import event_kinds
 
 
-def may_read(user: dict | object | None, *, unlocked: bool = False) -> bool:
+def may_read(user: dict | object | None, *, unlocked: bool = False, tx=None) -> bool:
     """True when `user` (a dict with `role`/`role_id`, or a Principal; None: no user signed in) may read security
-    events; with no user, only an unlocked Hub page may. Never raises: an error means no."""
+    events; with no user, only an unlocked Hub page may. `tx`: the transaction a custom role is read in, for a process
+    that may not open the Hub's. Never raises: an error means no."""
     if user is None:
         return bool(unlocked)
     try:
@@ -25,7 +26,7 @@ def may_read(user: dict | object | None, *, unlocked: bool = False) -> bool:
         if not role:
             return False
         from .enterprise import rbac
-        return bool(rbac.allows(role, "enterprise.audit", rbac.RO))
+        return bool(rbac.allows(role, "enterprise.audit", rbac.RO, tx=tx))
     except Exception:  # noqa: BLE001 - a role that cannot be checked reads nothing
         return False
 
@@ -88,6 +89,8 @@ INTERNAL_READERS: dict[str, str] = {
                    "right (it checks the setup code only when a security event is in the answer)",
     "hub-report": "the Hub report (built by root, no caller) counts the security events it leaves out",
     "cli": "the command line reads the store as root or as the kit user, who can read the files anyway",
+    "backup-row": "the Checks row of a failed backup reads the backup results, and of a restore only its time; "
+                  "nothing of the restore's event is shown",
 }
 
 
@@ -136,11 +139,22 @@ class Token:
         self.name, self._mark = name, mark
 
 
+def still_on(module_on: bool) -> bool:
+    """`module_on`, or the settings say off and the switch off is not finished: the events read are still the
+    database's, so who may read the security ones is decided as with Enterprise on."""
+    if module_on:
+        return True
+    from . import datastore_mode
+    from .events.sink import handover_open
+    return datastore_mode.read_mode().mode == datastore_mode.LEGACY_SPLIT and handover_open()
+
+
 def decide(user: dict | None, *, unlocked: bool = False, module_on: bool = True,
            caller: Caller | None = None) -> Decision:
     """The decision a request handler passes as `audit=`: with the Enterprise module off everything is shown (as
-    before); else may_read, and the store reads in `caller`'s verified context."""
-    if not module_on:
+    before, once the switch off is finished: `still_on`); else may_read, and the store reads in `caller`'s verified
+    context."""
+    if not still_on(module_on):
         return Decision(True, _ISSUED)
     return Decision(may_read(user, unlocked=unlocked), _ISSUED, caller)
 

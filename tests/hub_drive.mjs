@@ -9,10 +9,10 @@
 // typing are real input events at the element's centre, so an element that is covered or too small is not clicked. Output
 // on stdout: {ok: true, log: [...]}; exit 0 passed, 1 the steps failed or the page did not open, 2 the run itself failed, 3 no browser could start here.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser, endRun } from "./aut5_browser_end.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeProfile, markBrowser, removeProfile, sweepDeadProfiles } from "./aut5_profile.mjs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -52,7 +52,7 @@ async function main() {
   if (!exe) { console.error("no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); return 2; }
   const width = Number(args.width || 1280), scheme = args.scheme || "light", out = args.out ? resolve(args.out) : null;
   if (out) mkdirSync(out, { recursive: true });
-  const profile = mkdtempSync(join(tmpdir(), "fk-drive-"));
+  const profile = makeProfile();
   const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
   const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--disable-extensions", "--disable-gpu",
@@ -62,16 +62,13 @@ async function main() {
   proc.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
   proc.on("exit", (code, signal) => { gone = signal || code; });
   proc.on("error", (e) => { gone = e.code || e.message; });
-  const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
+  const cleanup = () => { endOwnBrowser(proc); removeProfile(profile); };      // ends the helpers that still write, then deletes
   process.once("exit", cleanup);
   for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
   try {
-    let port;
-    for (let i = 0; i < 300 && !port && gone === null; i++) {
-      await sleep(100);
-      try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ }
-    }
-    if (!port) { console.error(`the browser could not start (${exe}; ${gone === null ? "no DevTools port after 30 s" : "it exited: " + gone})\n${err.trim()}`); return 3; }
+    markBrowser(profile, proc);      // inside the clean-up: a mark that cannot be written must not leave the browser
+    const port = await announcedPort(proc, START_MS);
+    if (!port) { console.error(`the browser could not start (${exe}; ${gone === null ? `no DevTools port after ${START_MS} ms` : "it exited: " + gone})\n${err.trim()}`); return 3; }
     const { ws } = await connectToPage(port);      // asks for the page again until it is there, and opens the socket twice
     let id = 0, api_last = "start";
     const waiting = new Map(), errors = [], log = [];
@@ -181,4 +178,5 @@ async function launch() {
   for (let attempt = 0; attempt < 3 && (code === 3 || code === 4); attempt++) { if (attempt) await sleep(2000); code = await main(); }
   return code === 4 ? 1 : code;      // a page that never opened is a failure; only a browser that cannot start is exit 3 (a skip unless AUT5_REQUIRED=1)
 }
-launch().then((code) => { process.exitCode = code; }, (e) => { console.error("drive:", e.message); process.exitCode = 2; });
+sweepDeadProfiles();      // what killed runs left
+launch().then(endRun, (e) => { console.error("drive:", e.message); endRun(2); });

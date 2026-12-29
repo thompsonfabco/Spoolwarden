@@ -2,6 +2,7 @@
 import { openScreen } from "./setup_inventory_screens.js";
 import { h, api, S, hubError, needCode, coded, theCode, codeRead, say, working, secret, boxFor, hubText } from "./setup_core.js";
 import { destroy } from "./setup_form_kit.js";
+import { JOB_RESTART_LATE_MS, JOB_RESTART_POLL_MS, JOB_RESTART_SWITCH_MS } from "./shared/constants.js";
 import { fmtDate, followApply } from "./setup_tabs.js";
 import { SET_KEY, setGroup, sbox, badge, heading, whole, plainField, requiredField, megabytes, setRefusal, settingAct, confirmed, runJob, callLoadGroup } from "./setup_settings_ui.js";
 
@@ -40,8 +41,9 @@ const bkT = (key, vars) => { const v = SW.t(key, vars); return v !== key ? v : B
 export async function download(path, body, fallback, code = "") {
   const init = body === undefined ? { method: "GET", headers: { "X-Setup-Code": code } }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const sent = SW.heldGrant();
   const r = await fetch("/setup/api/" + path, { ...init, credentials: "same-origin" });
-  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d); }
+  if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw hubError(r.status, d, sent); }
   const m = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
   const url = URL.createObjectURL(await r.blob());
   const a = h("a", { href: url, download: m ? m[1] : fallback });
@@ -54,7 +56,7 @@ export async function download(path, body, fallback, code = "") {
 // A request whose body is a file; the code goes in a header, never in the address. `progress(share)` follows the upload.
 function upload(path, file, code, progress, onXhr) {
   return new Promise((resolve, reject) => {
-    const x = new XMLHttpRequest();
+    const x = new XMLHttpRequest(), sent = SW.heldGrant();
     if (onXhr) onXhr(x);
     x.open("POST", "/setup/api/" + path);
     x.withCredentials = true;
@@ -64,7 +66,7 @@ function upload(path, file, code, progress, onXhr) {
     x.onload = () => {
       let d;
       try { d = JSON.parse(x.responseText); } catch { d = { error: `HTTP ${x.status}` }; }
-      if (x.status < 200 || x.status >= 300 || d.error) reject(hubError(x.status, d)); else resolve(d);
+      if (x.status < 200 || x.status >= 300 || d.error) reject(hubError(x.status, d, sent)); else resolve(d);
     };
     x.onerror = () => reject(Object.assign(new Error(SW.t("common_hub_no_answer")), { unreachable: true }));
     x.onabort = () => reject(Object.assign(new Error(SW.t("common_cancel")), { aborted: true }));
@@ -153,21 +155,39 @@ async function sendPassword(res, one) {
       const text = err && err !== "too_short" && err !== "bad origin" ? hubText(err) : bkT("settings_backups_password_short");
       SW.result(res, null); SW.fieldError(one, text); one._control.focus(); return false;
     }
-    say(res, hubText((err && err !== "bad origin" ? err : "") || x.message), false);
+    say(res, SW.unconfirmedText(x) || hubText((err && err !== "bad origin" ? err : "") || x.message), false);
     return false;
   }
   return true;
 }
 
 // Turning Enterprise on while no backup password is set (backups are refused then): asks for one, with the Backups page's
-// own form, and says it was set. Nothing is asked when a password is set already; a read that fails falls back to `notes`.
+// own form, and says it was set. Nothing is asked when a password is set already. A Hub that does not answer yet (it is
+// still starting with Enterprise) is asked again for as long as a restart may take; any other failed read falls back to `notes`.
 export async function offerBackupPassword(opener, notes = []) {
-  let set = true;
-  try { set = !!(await api("backups/list", { code: theCode() })).password_set; } catch {
-    if (notes.length) SW.toast(notes.join(" "));
-    return false;
-  }
+  let set = true, since = Date.now();
+  const restarted = (e) => { if (!e.detail) since = Date.now(); };      // the limit counts from the restart, not from Apply
+  document.addEventListener("sw:restart", restarted);
+  try {
+    for (;;) {
+      try { set = !!(await api("backups/list", { code: theCode() })).password_set; break; } catch (e) {
+        const away = e.unreachable || e.timeout || [502, 503, 504].includes(e.status);
+        if (!away || Date.now() - since > JOB_RESTART_LATE_MS) {
+          if (notes.length) SW.toast(notes.join(" "));
+          return false;
+        }
+        await new Promise((done) => setTimeout(done, JOB_RESTART_POLL_MS));
+      }
+    }
+  } finally { document.removeEventListener("sw:restart", restarted); }
   if (set) return false;
+  // never on top of another dialog: the question waits for it to close, then reads again: the password may be set by then
+  while (document.querySelector("dialog[open]")) {
+    await new Promise((done) => setTimeout(done, JOB_RESTART_SWITCH_MS));
+    if (document.querySelector("dialog[open]")) continue;
+    try { if ((await api("backups/list", { code: theCode() })).password_set) return false; } catch (e) { /* no answer: still asked */ }
+  }
+  if (!opener?.isConnected) opener = document.activeElement;
   const [one, two] = passwordFields(false);
   const saved = await SW.ask({ kind: "entry", opener, fields: [one, two], title: bkT("settings_backups_password_set"), confirm: bkT("settings_backups_password_set"),
     text: SW.t("features_enterprise_backup_password"), body: SW.banner({ kind: "warn", inline: true, text: bkT("settings_backups_password_warning") }),
@@ -242,7 +262,7 @@ function unlockRestore(opener) {
           summary = await api("restore/password", { password, code: theCode() });
         } catch (x) {
           if (x.locked) throw x;
-          SW.result(result, "bad", hubText(x.data?.error || x.message));
+          SW.result(result, "bad", SW.unconfirmedText(x) || hubText(x.data?.error || x.message));
           if (x.data?.code === "wrong_password") pw._control.focus();
         }
       });
@@ -266,9 +286,11 @@ function showImportPreview(into) {
 // encrypted one the sentence each needs
 function restoreAsk(s, opener) {
   const para = (text) => h("p", { class: "dialog__text", textContent: text });
+  const same = S.restore_database === "same";
   return SW.ask({ kind: "typed", word: "restore", opener,
-    title: SW.t("settings_restore_title"), text: SW.t("settings_restore_short", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created }),
-    body: h("div", {}, para(SW.t("settings_restore_body")), s.other_host ? para(SW.t("reader_setup_again")) : null,
+    title: SW.t("settings_restore_title"), text: SW.t("settings_restore_short", { host: s.host || SW.t("settings_restore_summary_unrecorded"), created: s.created }),
+    body: h("div", {}, para(same ? SW.t("settings_restore_pg_body") : SW.t("settings_restore_body")), !same && s.other_host ? para(SW.t("reader_setup_again")) : null,
+      !same && !s.host ? para(SW.t("settings_restore_summary_maybe_old_hub")) : null,
       s.encrypted ? para(SW.t("settings_restore_encrypted_password")) : null), confirm: SW.t("settings_restore_confirm"),
     run: async (values, { result }) => {
       let r = null;
@@ -278,7 +300,7 @@ function restoreAsk(s, opener) {
         } catch (x) {
           if (x.locked) throw x;
           const err = x.data && x.data.error;
-          SW.result(result, "bad", hubText((err && err !== "bad origin" ? err : "") || x.message));
+          SW.result(result, "bad", SW.unconfirmedText(x) || hubText((err && err !== "bad origin" ? err : "") || x.message));
         }
       });
       return r || false;
@@ -347,20 +369,22 @@ function restoreSteps() {
     });
   };
   const line = (key, vars, cls) => h("p", { class: cls || "", textContent: SW.t(key, vars) });
+  const same = S.restore_database === "same";      // the Hub's own database restore: its files and certificate stay
   const checked = (s) => {
     summary = s;
     stage = 3;
     if (s.needs_password) sum.replaceChildren(h("p", {}, SW.status("note", { small: true, text: bkT("settings_restore_summary_encrypted") })),
       s.sha256 ? h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }) : null);
     else sum.replaceChildren(...[
-      line("settings_restore_summary_backup", { host: s.host || SW.t("settings_restore_summary_other_hub"), created: s.created, version: s.kit }),
+      line("settings_restore_summary_backup", { host: s.host || SW.t("settings_restore_summary_unrecorded"), created: s.created, version: s.kit || SW.t("settings_restore_summary_unrecorded") }),
       line(s.spoolman || s.native_inventory ? "settings_restore_summary_files_db" : "settings_restore_summary_files", { count: s.files }),
       line("settings_restore_summary_features", { list: s.modules.join(", ") || SW.t("common_none") }),
       Array.isArray(s.etc_files) && s.etc_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_etc_files", { list: s.etc_files.join(", ") }) }),
       Array.isArray(s.host_files) && s.host_files.length && h("p", { class: "mono", textContent: SW.t("settings_restore_summary_host_files", { list: s.host_files.join(", ") }) }),
-      s.replaces_data && h("p", {}, SW.status("needs_look", { small: true, text: SW.t("settings_restore_summary_replaces") })),
-      s.other_host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_other_host") })),
-      line("settings_restore_summary_code"),
+      s.replaces_data && h("p", {}, SW.status("needs_look", { small: true, text: SW.t(same ? "settings_restore_pg_replaces" : "settings_restore_summary_replaces") })),
+      !same && s.other_host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_other_host") })),
+      !same && !s.host && h("p", {}, SW.status("note", { small: true, text: SW.t("settings_restore_summary_maybe_old_hub") })),
+      line(same ? "settings_restore_pg_code" : "settings_restore_summary_code"),
       h("p", { class: "mono", textContent: SW.t("settings_restore_summary_sha", { hash: s.sha256 }) }),
       s.encrypted && line("settings_restore_summary_encrypted_line")].filter(Boolean));
     if (s.spoolman) showImportPreview(sum);
@@ -371,7 +395,8 @@ function restoreSteps() {
           if (unlocked) checked({ ...unlocked, encrypted: true });        // opened with its password: the summary and the confirm say so
         } })
         : SW.btn(SW.t("settings_restore_button"), { cls: "btn--danger", action: "restore", run: async (e) => {
-          if (await restoreAsk(s, e.currentTarget)) { reset(); followApply(true); }
+          const started = await restoreAsk(s, e.currentTarget);
+          if (started) { reset(); followApply(true, started); }
         } }),
       SW.btn(SW.t("settings_restore_discard"), { cls: "btn--ghost", action: "discard-upload", run: () => settingAct(rbox, "restore/forget", {}, () => reset()) }));
     paint();
@@ -381,13 +406,28 @@ function restoreSteps() {
   return steps;
 }
 
+// The restore steps, after what is typed on the Hub instead; or only the words of why this Hub has no restore here
+function restorePart() {
+  const words = (cls, key) => h("p", { class: cls, textContent: SW.t(key) });
+  const way = S.restore_database;
+  if (way === "closed") return [words("settings__restore-closed", "settings_restore_closed")];
+  if (way === "remote") return [words("settings__restore-closed", "settings_restore_remote")];
+  const before = way === "same" ? "settings_restore_pg_before" : way === "new" ? "settings_restore_pg_new" : null;
+  return [before && words("settings__restore-before", before), restoreSteps()].filter(Boolean);
+}
+
 export function backupsGroup() {
   const feature = S.modules.find((m) => m.name === "backup"), box = boxFor("backup"), list = h("div");
   const warn = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_warning") });
+  warn.hidden = true;    // only the list says whether a password is set, and a locked page has no list
   // backups refused while Enterprise is on without a backup password (the list's `backups_stalled`; an older Hub sends none)
   const stalled = SW.banner({ kind: "warn", inline: true, text: SW.t("settings_backups_stalled") });
   stalled.classList.add("backups__stalled");
   stalled.hidden = true;
+  // a restore of the database that is not finished, in `datastore verify`'s words
+  const unfinished = SW.banner({ kind: "warn", inline: true, text: "" });
+  unfinished.classList.add("backups__unfinished");
+  unfinished.hidden = true;
   let said = null;
   const el = setGroup("backups", { desc: SW.t("settings_backups_desc"), badges: [badge("settings_backups_nightly", feature && feature.on ? "on" : "off")], body: [] });
   const body = el.querySelector(".group__body");
@@ -398,6 +438,8 @@ export function backupsGroup() {
       said = null;
       warn.hidden = !!r.password_set;                // "the zip is not encrypted" holds only while no password is set
       stalled.hidden = r.backups_stalled !== true;
+      unfinished.hidden = !r.restore_unfinished;
+      unfinished.querySelector(".banner__text").textContent = r.restore_unfinished ? hubText(r.restore_unfinished) : "";
       list.replaceChildren(passwordPane(r, async (text) => {
         said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus();
         callLoadGroup("security", { quiet: true });
@@ -414,15 +456,21 @@ export function backupsGroup() {
       const wrap = el.closest(".settings__group");
       working(box, SW.t("settings_backups_running"));
       try {
-        try { await api("job", { name: "backup", code: theCode() }); } catch (e) {
+        let r;
+        try { r = await api("job", { name: "backup", code: theCode() }); } catch (e) {
           if (e.locked) { SW.result(box, null); throw e; }
           say(box, hubText(e.message), false);
           return;
         }
         if (wrap) wrap._hold = true;
-        const end = await SW.setting("waitJob")();
+        const end = await SW.setting("waitJob")(r.job_run);
         if (wrap) wrap._hold = false;
-        say(box, SW.t(end && end.state === "failed" ? "settings_backups_failed" : "settings_backups_done"), end && end.state === "failed" ? false : true);
+        const tell = (e) => {
+          if (e && e.state === "unknown") say(box, e.text, "warn");
+          else say(box, SW.t(e && e.state === "failed" ? "settings_backups_failed" : "settings_backups_done"), !(e && e.state === "failed"));
+        };
+        tell(end);
+        if (end && end.later) end.later.then((e) => { if (backingUp) return; tell(e); if (SW.lock.state !== "locked") return show(); });
         if (SW.lock.state !== "locked") await show();
       } finally {
         backingUp = false;
@@ -430,10 +478,10 @@ export function backupsGroup() {
       }
     });
   } });
-  body.append(warn, stalled,
+  body.append(warn, stalled, unfinished,
     h("div", { class: "actions" }, now), box,
     heading("settings_backups_list"), codeRead("common_list_locked", list, show),
-    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), restoreSteps()));
+    h("div", { "data-screen": "restore" }, heading("settings_restore_heading"), ...restorePart()));
   queueMicrotask(() => openScreen(el));       // #backup/restore (an app's hand-off) lands here
   return el;
 }

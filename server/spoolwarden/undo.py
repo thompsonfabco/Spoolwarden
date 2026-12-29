@@ -24,6 +24,8 @@ UNDOABLE_KINDS: frozenset[str] = frozenset({
 UNDO_WINDOW = timedelta(days=7)
 LOAD_UNLOAD_NOTE = say("undo_load_note")
 WHY_NOT = ("changed_since", "too_old", "already_undone", "not_undoable")
+TAG_PENDING = "tag_save_pending"  # an unfinished save of a new spool has the tag the undo would give back
+TAG_TAKEN = "tag_taken"  # another spool has that tag now
 
 
 class EventNotFound(LookupError):
@@ -31,11 +33,11 @@ class EventNotFound(LookupError):
 
 
 class UndoError(Exception):
-    """The event cannot be undone; `.code` is one of the `why_not` values."""
+    """The event cannot be undone; `.code` is one of the `why_not` values, TAG_PENDING or TAG_TAKEN."""
 
     def __init__(self, code: str, message: str | None = None):
         self.code = code
-        self.message = message or say(f"undo_why_{code}" if code in WHY_NOT else "undo_why_not_undoable")
+        self.message = message or say(f"undo_why_{code}" if code in (*WHY_NOT, TAG_PENDING, TAG_TAKEN) else "undo_why_not_undoable")
         super().__init__(self.message)
 
 
@@ -229,6 +231,17 @@ def undo_event(event_id: int, sm, *, store=None, now: datetime | None = None, ac
     return out
 
 
+def _refuse_taken_tags(sm, spool_id, data: dict) -> None:
+    """Nothing is undone when a tag that the undo would put on a spool is on another one than `spool_id` now, or while an
+    unfinished save still has to link it."""
+    from .inventory import mutations, save_records
+    back = {tags.canonical(uid) for uid in (data.get("before_tag"), data.get("after_tag") if data.get("took_tag_from") else "") if uid}
+    if back and any(tags.canonical(tags.stored(s) or "") in back and str(s["id"]) != str(spool_id) for s in mutations._all_spools(sm)):
+        raise UndoError(TAG_TAKEN)
+    if any(save_records.holder(sm, uid) is not None for uid in back):
+        raise UndoError(TAG_PENDING)
+
+
 def _apply(ev: dict, sm, st, now, actor) -> dict:
     kind = ev["kind"]
     subj = ev["subject"]
@@ -286,6 +299,8 @@ def _apply(ev: dict, sm, st, now, actor) -> dict:
                  "extra": {**(cur.get("extra") or {}), **inventory.prev_extra(_home(data, after_loc), data.get("before_since"))}}
         new_data.update(slot=data.get("slot", ""), before_location=after_loc, after_location=before_loc)
 
+    if kind == "spool.opened":
+        _refuse_taken_tags(sm, sid, data)
     inventory_provider(sm).update_spool(sid, patch)
     if kind == "spool.opened":                              # a tag the link took from other spools goes back to them
         for other in (data.get("took_tag_from") or "").split(","):

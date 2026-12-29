@@ -85,9 +85,10 @@ def test_policy_turning_local_accounts_off_with_only_a_local_admin_is_refused_un
     pol = _local_off_saml_on()
     with pytest.raises(policy.PolicyError, match="no active administrator can sign in"):
         policy.validate_policy_change(pol, users.list_users())
-    # the root command line's break-glass switch makes the setup code a real way in again
+    # an old fallback marker cannot supply a working administrator.
     policy.set_setup_code_fallback_break_glass(True)
-    policy.validate_policy_change(pol, users.list_users())
+    with pytest.raises(policy.PolicyError, match="no active administrator can sign in"):
+        policy.validate_policy_change(pol, users.list_users())
 
 
 def test_hub_demoting_the_only_sso_admin_is_refused_under_the_default_fallback():

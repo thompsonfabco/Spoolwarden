@@ -23,12 +23,11 @@ from ..types import ChainHeadRecord, DumpManifest
 
 DEFAULT_MARKER_REL = Path("enterprise") / "restore-pending.xml"
 WORK_KEEP_DAYS = 7
-_SUBPROCESS_TIMEOUT_S = 600
 _PG_VERSION_RE = re.compile(r"\b(\d+)(?:\.\d+)?\b")
 _MONTH_PART_RE = re.compile(r"^(.+)_y(\d{4})m(\d{2})$")
 _ISO_YM_RE = re.compile(r"^(\d{4})-(\d{2})")
 
-# Child-first deletion order for tables seeded by base migrations.
+# Child-first deletion order for tables seeded by migrations.
 _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("policy", "role_grant"),
     ("policy", "role"),
@@ -44,7 +43,14 @@ _SEEDED_TABLES: tuple[tuple[str, str], ...] = (
     ("production", "control"),  # Restore always starts with a fresh epoch and closed admission.
     ("audit", "kind"),
     ("audit", "chain_head"),
+    ("inventory", "write_gate"),       # the one gate row; the dump's row replaces the seeded one
+    ("ops", "inventory_selection"),    # the native selection's row, likewise
+    ("ops", "hub_lock"),               # lock rows: no dump carries them, the seeded ones stay
+    ("inventory", "named_lock"),       # likewise
 )
+
+# The one row that binds a PostgreSQL dataset to its installation. An ordinary restore never loads it.
+DATASTORE_SINGLETON: tuple[str, str] = ("sw_meta", "datastore_singleton")
 
 # Tables whose rows may legitimately decrease under same-host never-wider rules.
 _NEVER_WIDER_REDUCIBLE_TABLES: frozenset[str] = frozenset({
@@ -381,24 +387,46 @@ def _read_database_xml() -> dict[str, Any] | None:
 
 
 def _default_role_name(role_key: str, db_cfg: dict[str, Any] | None = None) -> str:
-    defaults = {
-        "owner": "sw_owner",
-        "backup": "sw_backup",
-        "service_r": "sw_service_r",
-        "service_w": "sw_service_w",
-        "web_r": "sw_web_r",
-        "helper_r": "sw_helper_r",
-        "helper_w": "sw_helper_w",
-        "views": "sw_views",
-        "ctx": "sw_ctx",
-        "mint": "sw_mint",
-        "api": "sw_api",
-    }
+    from .. import migrate
+
     if db_cfg is not None:
         val = (db_cfg.get("roles") or {}).get(role_key)
         if val:
             return str(val)
-    return defaults[role_key]
+    return migrate._configured_roles()[role_key]
+
+
+def client_too_old(client: int, server: int) -> str:
+    """The refusal when the database server is newer than the Hub's pg_dump, with what to install."""
+    return (f"pg_dump major version {client} is older than server major version {server}: the Hub cannot back up its "
+            f"database. Install the package postgresql-client-{server} from the PostgreSQL project's source "
+            "(apt.postgresql.org) on this computer, then try again")
+
+
+def newer_server_refusal(required: int | None = None) -> str:
+    """Why nothing is installed over a Hub whose own database server is newer than the pg_dump that the backup before a
+    migration would take, or "". The local database is never asked for more, and no migration due (to schema `required`,
+    this release's own when not given) means no backup. Raises when it cannot be found out: the caller says so."""
+    from .. import conninfo, migrate, server_ca
+
+    if config.files_say_enterprise_off() or not os.path.lexists(config.paths().etc / "enterprise" / "database.xml"):
+        return ""
+    cfg = conninfo.load_config()
+    if cfg.mode != "remote":
+        return ""
+    # 0.8.2 made no copy of the CA file: the file that the Hub's settings name is trusted then, as 0.8.2 does
+    ca_file = "" if server_ca.problem() is None else cfg.sslrootcert
+    psycopg, _sql, _ts = _psycopg()
+    with psycopg.connect(**conninfo.build_conninfo_params(cfg, "backup", ca_file=ca_file)) as conn:
+        server = conn.info.server_version // 10000
+        try:
+            state = migrate.read_schema_state(conn)
+        except Exception:  # noqa: BLE001 - not known: taken as due
+            state = None
+    if state and state[0] >= (required or migrate.schema_requirement()[0]):
+        return ""
+    client = _pg_tool_major(find_pg_binary("pg_dump", preferred_major=server))
+    return "" if client >= server else client_too_old(client, server)
 
 
 def _build_conninfo_for_role(role_key: str) -> tuple[str, dict[str, str], str]:
@@ -489,6 +517,15 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
         schema_version=str(manifest.schema_version),
         compatible_from=str(manifest.compatible_from),
     )
+    if manifest.mode:
+        root.set("mode", manifest.mode)
+    if manifest.cutover_id:     # the binding the update preflight compares with the live record
+        root.set("cutover_id", manifest.cutover_id)
+        root.set("epoch", str(manifest.epoch))
+    for name in ("source_package", "database_name", "system_identifier_sha256",
+                 "key_fingerprint"):
+        if getattr(manifest, name):
+            root.set(name, getattr(manifest, name))
     ch = manifest.chain_head
     ch_el = ET.SubElement(
         root,
@@ -500,9 +537,19 @@ def serialize_dump_manifest(manifest: DumpManifest, *, tag: str = "enterprise-db
     )
     if ch.pruned_anchor_hash is not None:
         ch_el.set("pruned_anchor_hash", ch.pruned_anchor_hash.hex())
+    if manifest.last_stored_at:
+        ch_el.set("last_stored_at", manifest.last_stored_at)
     rc_el = ET.SubElement(root, "row-counts")
     for tbl, cnt in sorted(manifest.row_counts.items()):
         ET.SubElement(rc_el, "table", name=tbl, count=str(cnt))
+    if manifest.migrations:
+        mg_el = ET.SubElement(root, "migrations")
+        for version, name, digest in manifest.migrations:
+            ET.SubElement(mg_el, "migration", version=str(version), name=name, sha256=digest)
+    if manifest.table_digests:
+        td_el = ET.SubElement(root, "table-digests")
+        for tbl, digest in sorted(manifest.table_digests.items()):
+            ET.SubElement(td_el, "table", name=tbl, sha256=digest)
     pr_el = ET.SubElement(root, "partition-ranges")
     for tbl, (lo, hi) in sorted(manifest.partition_ranges.items()):
         item = ET.SubElement(pr_el, "table", name=tbl)
@@ -546,6 +593,7 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         if digest:
             artifact_blobs.append((digest, int(b.get("byte_length") or "0")))
     return DumpManifest(
+        last_stored_at=ch_el.get("last_stored_at") or "",
         sha256=el.get("sha256") or "",
         pg_major=int(el.get("pg_major") or "16"),
         schema_version=int(el.get("schema_version") or "0"),
@@ -554,6 +602,18 @@ def parse_dump_manifest(el: ET.Element) -> DumpManifest:
         chain_head=chain_head,
         partition_ranges=partition_ranges,
         artifact_blobs=tuple(artifact_blobs),
+        mode=el.get("mode") or "",
+        cutover_id=el.get("cutover_id") or "",
+        epoch=int(el.get("epoch") or "0"),
+        migrations=tuple(
+            (int(m.get("version") or "0"), m.get("name") or "", m.get("sha256") or "")
+            for m in el.iterfind("migrations/migration")
+        ),
+        source_package=el.get("source_package") or "",
+        database_name=el.get("database_name") or "",
+        system_identifier_sha256=el.get("system_identifier_sha256") or "",
+        key_fingerprint=el.get("key_fingerprint") or "",
+        table_digests={t.get("name") or "": t.get("sha256") or "" for t in el.iterfind("table-digests/table")},
     )
 
 

@@ -17,7 +17,7 @@
 #
 # CI splits the server suite into parallel jobs, because on a 4-core runner the whole of it outlasts any sensible time limit:
 # --shard I/N runs the not-browser_audit tests of shard I of N (1-based), a fixed split of the test files (tools/testenv_plugin/
-# sw_shard.py), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in sw_lanes.py carries the
+# sw_shard.py; a file too long for one shard is divided by test id, listed as name#J/K), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in sw_lanes.py carries the
 # mark, so the non-browser runs never start a browser). Both run the server suite only. Every file is in exactly one
 # shard and the audit group takes the marked tests of all of them, so the shards and the audit group together are the whole
 # suite (server/tests/test_testenv_shards.py proves that, and that the workflow runs every shard). --list prints a shard's files
@@ -152,8 +152,13 @@ while IFS= read -r -d '' stale; do
     fi
 done < <(find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -print0)
 
+# A killed run's PostgreSQL servers keep running: stop them and remove their folders, before the folders around them go.
+if [ -f "$ROOT/tools/testenv_plugin/sw_leftovers.py" ]; then python3 "$ROOT/tools/testenv_plugin/sw_leftovers.py" || true; fi
+
 # A run killed outright (SIGKILL, a lost runner) skips its trap and leaves its sw-run.* TMPDIR behind. Remove those that
-# are a day old or more and whose lease no live run holds; a run holds its own from start to end.
+# are a day old or more and whose lease no live run holds; a run holds its own from start to end. The age alone proves
+# nothing (a run with a moved clock sees every folder as old): one without a lease stays, and is named once below.
+no_lease=0                                  # old sw-run.* folders without a lease: kept
 STALE_TMP_DAYS=1                            # a sw-run.* folder older than this, with its lease free, is a dead run's
 while IFS= read -r -d '' stale; do
     [[ "$(basename "$stale")" =~ ^sw-run\.[A-Za-z0-9]{6}$ ]] || continue
@@ -165,9 +170,22 @@ while IFS= read -r -d '' stale; do
             rm -rf -- "$stale"
         ) 7<"$stale/.lease"
     else
-        rm -rf -- "$stale"
+        no_lease=$((no_lease + 1))
     fi
 done < <(find "$(python3 -c 'import tempfile; print(tempfile.gettempdir())')" -mindepth 1 -maxdepth 1 -type d -name 'sw-run.*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
+[ "$no_lease" -eq 0 ] || echo "note: kept $no_lease old sw-run.* folder(s) without a lease in the temp folder: nothing shows whether a run still uses them" >&2
+
+# The same for test_w01_pool_busy's folder (large files, about 1.5 GB each), which lies on the disk and stays when its
+# test is killed. The test holds the folder's lease for as long as it uses it; a folder without one stays.
+disk=${SPOOLWARDEN_TEST_DISK:-$(python3 "$ROOT/tools/testenv_plugin/sw_disk.py")}
+while IFS= read -r -d '' stale; do
+    [[ "$(basename "$stale")" =~ ^sw-poolbusy-[a-z0-9_]{8}$ ]] || continue
+    [ -O "$stale" ] && [ ! -L "$stale" ] && [ -f "$stale/.lease" ] && [ ! -L "$stale/.lease" ] || continue
+    (
+        flock -n 7 || exit 0
+        rm -rf -- "$stale" || echo "note: could not remove all of $stale" >&2
+    ) 7<"$stale/.lease"
+done < <(find "$disk" -mindepth 1 -maxdepth 1 -type d -name 'sw-poolbusy-*' -mtime +$((STALE_TMP_DAYS - 1)) -print0 2>/dev/null)
 
 # RAM-backed run directories hold scratch only; result files live in CACHE.
 # Reclaim scratch left by cancelled runs without touching jobs that still hold a lease.
@@ -223,7 +241,7 @@ key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/spoolwarden/enterprise-
              "$ROOT/printer-pack/tests/requirements.txt"
          python3 -c 'import os, sys; print(sys.version); print(os.path.realpath(sys.executable)); print(sys.base_prefix)'
        } | sha256sum | cut -c1-16)
-VENV_KEEP_DAYS=14                           # a cached venv no run has used for this long is removed
+VENV_KEEP_DAYS=4                            # a cached venv no run has used for this long is removed
 VENV=${SPOOLWARDEN_TEST_VENV:-$CACHE/venv-$key}   # SPOOLWARDEN_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
@@ -304,6 +322,8 @@ if [ -n "${SPOOLWARDEN_TEST_RAMDIR:-}" ]; then
         echo "note: SPOOLWARDEN_TEST_RAMDIR=$SPOOLWARDEN_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
     fi
 fi
+# A folder on the disk also in a ramdisk run, emptied by the trap above: for a test whose data is too large for memory.
+export SPOOLWARDEN_TEST_DISK=$KEEP
 # Every run has a TMPDIR of its own, which the trap above removes: what the tests and the browsers they start leave in the
 # temp folder (Chrome's org.chromium.Chromium.* folders, the profile of a killed browser) goes with it. Outside a ramdisk
 # run it is a folder in the temp folder the run would use anyway, so storage stays where it was and the path stays short:
@@ -420,7 +440,15 @@ if wanted server; then
         echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or SPOOLWARDEN_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
     fi
     if [[ "$SHARD" != audit* ]]; then
-        parallel server "$ROOT/server" -p sw_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
+        files=()                                # what pytest is given: a sliced file once, its slices as options
+        slices=()                               # --sw-slice options, for the files this shard holds only a part of
+        for entry in "${SHARD_FILES[@]}"; do
+            file=${entry%%#*}
+            [ "$file" = "$entry" ] || slices+=("--sw-slice=${entry#tests/}")
+            [[ " ${files[*]} " = *" $file "* ]] || files+=("$file")
+        done
+        [ "${#slices[@]}" -eq 0 ] || slices=(-p sw_shard "${slices[@]}")
+        parallel server "$ROOT/server" -p sw_pg -m "not browser_audit" "${files[@]}" "${slices[@]}" "${EXTRA[@]}"
     fi
     if { [ -z "$SHARD" ] || [[ "$SHARD" = audit* ]]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
         saved=$WORKERS

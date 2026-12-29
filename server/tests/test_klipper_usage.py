@@ -35,8 +35,10 @@ def env(tmp_path, monkeypatch):
 
 
 def history_job(**kw):
+    """The newest job of the recorded history, ended an hour ago: the log drops jobs older than 13 months."""
     jobs = json.loads((DATA / "SV08-MAX" / "history.json").read_text())["jobs"]
-    return {**jobs[0], **kw}
+    ended = time.time() - 3600      # the job's end; its length stays as recorded
+    return {**jobs[0], "start_time": ended - jobs[0]["total_duration"], "end_time": ended, **kw}
 
 
 def test_record_and_entries():
@@ -68,11 +70,13 @@ def test_a_stopped_job_without_lengths_has_no_grams():
 
 def test_real_timestamps_keep_full_precision():
     # a 6-significant-digit format turned both times of a 23-minute print into the same 10-digit number
-    job = {**history_job(), "job_id": "000099", "start_time": 1767270001.917, "end_time": 1767271379.388,
+    day_ago = int(time.time()) - 86400      # whole seconds, so that the fractions below are the ones written
+    started, ended = day_ago + 0.917, day_ago + 1377 + 0.388        # the print's two times
+    job = {**history_job(), "job_id": "000099", "start_time": started, "end_time": ended,
            "filament_used": 4321.123456789012}
     kusage.record("p", job, None)
     got = kusage.entries("p", 36500)[0]
-    assert got["started"] == 1767270001.917 and got["ended"] == 1767271379.388
+    assert got["started"] == started and got["ended"] == ended
     assert got["filament_mm"] == 4321.123456789012
 
 
@@ -512,3 +516,82 @@ def test_a_new_entry_with_a_weight_writes_usage_recorded_once(tmp_path):
         assert len(store.read()["events"]) == 1
     finally:
         event_sink.set_sink(None)
+
+
+LISTENER_OFF, LISTENER_ON = "http://127.0.0.1:7913", "http://127.0.0.1:7912"   # what stock Moonraker reaches
+OTHER = "usage goes to another Spoolman: 192.0.2.10:7912"    # the warning for a Spoolman on the Hub's own machine
+OWN_LOOPBACK = "usage goes to the printer's own 127.0.0.1:7912, not this kit's Spoolman"  # the warning for usage kept on the printer itself
+
+
+@pytest.mark.parametrize("server, off, on", [
+    ("http://192.0.2.10:7912", OTHER, None),            # this machine: the Hub's only while its listener is on
+    ("http://192.0.2.30:7912", "usage goes to another Spoolman: 192.0.2.30:7912",
+     "usage goes to another Spoolman: 192.0.2.30:7912"),
+    ("http://127.0.0.1:7912", OWN_LOOPBACK, OWN_LOOPBACK),
+])
+def test_port_7912_of_this_machine_is_the_hubs_only_with_its_listener_on(monkeypatch, server, off, on):
+    monkeypatch.setattr(kusage, "_local_addrs", lambda: {"127.0.0.1", "::1", "192.0.2.10"})
+    monkeypatch.setattr(kusage, "_resolve", lambda host: {host})
+    for kit_url, warning in ((LISTENER_OFF, off), (LISTENER_ON, on)):
+        assert kusage.spoolman_warning({"spoolman": {"server": server}}, kit_url, "192.0.2.50") == warning
+
+
+def test_another_spoolman_on_the_hubs_machine_follows_the_listener_off_on_off(moonraker, spoolman_url, monkeypatch):
+    from spoolwarden import inventory_backends, inventory_identity
+
+    monkeypatch.setattr(inventory_backends, "NATIVE_URL", LISTENER_OFF)    # the built-in inventory, not the stand-in
+
+    monkeypatch.setattr(kusage, "_local_addrs", lambda: {"127.0.0.1", "::1", "192.0.2.10"})
+    monkeypatch.setattr(kusage, "_resolve", lambda host: {host})
+    monkeypatch.setattr(inventory_identity, "observation", lambda spool: {"origin": "this Hub"} if spool else {})
+    moonraker.server_config = {"spoolman": {"server": "http://192.0.2.10:7912"}}
+    pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
+    at = [LISTENER_OFF]                                   # the listener's state, as the Hub's address for Moonraker
+    monkeypatch.setattr(fam, "reporting_url", lambda url=None: at[0])
+    monkeypatch.setattr(fam, "_spool_list", lambda: [{"id": 7}])
+    fam.start()
+    try:
+        fam.wait_settled(pid, 8)
+        for url, warning, origin in ((LISTENER_OFF, OTHER, {}), (LISTENER_ON, None, {"origin": "this Hub"}),
+                                     (LISTENER_OFF, OTHER, {})):
+            at[0] = url
+            assert fam.status(pid)["spoolman_warning"] == warning
+            report = kusage.spoolman_report(moonraker.server_config, url, "192.0.2.50")
+            assert (report["match"] == "same") is (warning is None)           # `printer detect`'s same_as_kit
+            assert fam._job_spool(fam._conn(pid))(7)[1] == origin             # the spool of a job, and its price
+    finally:
+        fam.stop()
+
+
+def test_status_keeps_the_last_warning_when_the_settings_cannot_be_read(moonraker, spoolman_url, monkeypatch):
+    moonraker.server_config = {"spoolman": {"server": "http://192.0.2.30:7912"}}
+    pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
+    fam.start()
+    try:
+        fam.wait_settled(pid, 8)
+        before = fam.status(pid)["spoolman_warning"]
+        assert "another Spoolman" in before
+
+        def unreadable(url=None):
+            raise OSError("the settings cannot be read")
+
+        monkeypatch.setattr(fam, "reporting_url", unreadable)
+        assert fam.status(pid)["spoolman_warning"] == before
+    finally:
+        fam.stop()
+
+
+def test_the_warning_follows_a_switched_listener_without_a_reconnect(moonraker, spoolman_url, monkeypatch):
+    moonraker.server_config = {"spoolman": {"server": "http://192.0.2.30:7912"}}
+    pid = registry.add_klipper("P", moonraker.host, moonraker.port).serial
+    fam = KlipperFamily(Spoolman(spoolman_url), backoff=(0.1, 0.4))
+    fam.start()
+    try:
+        fam.wait_settled(pid, 8)
+        assert "another Spoolman" in fam.status(pid)["spoolman_warning"]
+        monkeypatch.setattr(fam, "reporting_url", lambda url=None: "http://192.0.2.30:7912")    # switched on
+        assert fam.status(pid)["spoolman_warning"] is None
+    finally:
+        fam.stop()

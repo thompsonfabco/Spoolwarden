@@ -1,12 +1,16 @@
-import { api, h, S } from "./setup_core.js";
+import { api, h, S, needCode, theCode, say, working, hubText } from "./setup_core.js";
 import { later } from "./setup_regions.js";
 import { renderCommandView, renderJobView, renderQueueView, renderReconciliationView } from "./setup_production_queue.js";
 import { renderAssignmentView } from "./setup_production_assignment.js";
 import { renderTasksView, renderWorkOrdersView, renderAutomationPanel } from "./setup_production_work_orders.js";
 import { renderAnalyticsView, renderMaintenanceView } from "./setup_production_analytics.js";
+import { filesVisible, renderPrintFiles } from "./setup_production_files.js";
 
 const SW = globalThis.SW; // The Hub's active theme, language and accessible status components.
+const STATUS_POLL_MS = 10000; // How often a mounted production page reads the drain status again.
 const PAGE = 25; // Requests bound both the printer list and each printer's observed-run timeline.
+let unread = false; // True while the newest status read failed
+let parts = {}; // Which parts the last readable status offered; it says nothing about the drain
 const STATES = ["online", "offline", "stale", "unsupported", "unknown"]; // Filter values accepted by the fleet API.
 
 function hasProdPerm(action) {
@@ -64,25 +68,88 @@ function subnav(active, st) {
       (hasProdPerm("production.fleet.view") || hasProdPerm("production.maintenance.manage"))) {
     tabs.push(["maintenance", SW.t("prod_nav_maintenance"), link({ view: "maintenance" })]);
   }
+  if (filesVisible()) tabs.push(["files", SW.t("prod_nav_files"), link({ view: "files" })]);
   const current = active === "job" || active === "command" ? "queue" : active;
-  return h("nav", { class: "subnav", "aria-label": SW.t("prod_subnav") },
+  return h("nav", { class: "subnav subnav--row", "aria-label": SW.t("prod_subnav") },
     tabs.map(([key, label, href]) => h("a", {
-      class: "subnav__tab",
+      class: "subnav__link subnav__tab",
       href,
       "aria-current": current === key ? "page" : null,
     }, label)));
 }
 
-function renderDrainBanner(st) {
-  if (!st || (!st.draining && !st.recovery_hold)) return null;
+// Which parts of print management a status offers, without its drain state.
+function partsOf(st) {
+  return Object.fromEntries(Object.entries(st || {}).filter(([key]) => key === "capabilities" || key.endsWith("_enabled")));
+}
+
+// After a failed read: the pages drawn next keep their tabs and say that the status is unknown, never an old drain state.
+function keepOutage() {
+  if (!S) return;
+  const status = { ...parts, unreadable: true };
+  S.production = { ...(S.production || {}), status };
+  if (S.print_management) S.print_management = { ...S.print_management, status };
+}
+
+// The Hub's refusal of ending a drain, by its code.
+const END_DRAIN_REFUSALS = { print_end_drain_pending: "prod_drain_end_refused", print_end_drain_unknown: "prod_drain_end_unknown" };
+
+// An observing profile runs no jobs, so it has no intake to open.
+function takesJobs(st) {
+  return Boolean(st.capabilities?.includes("manual_execution"));
+}
+
+// The button that ends a drain, for those who may switch features; `ended` reads the status again.
+function endDrainControl(st, ended) {
+  if (!st.draining || st.recovery_hold || !(Number(S?.enterprise?.permissions?.["system.features"]) >= 2)) return [];
+  const result = h("div", { class: "result result--block", role: "status" });
+  const button = h("button", { type: "button", class: "btn", "data-end-drain": "" }, SW.t("prod_drain_end"));
+  button.addEventListener("click", () => needCode(async () => {
+    working(result, SW.t("prod_drain_end_running"));
+    try {
+      await api("print-management/end-drain", { code: theCode() });
+    } catch (e) {
+      if (e.locked) throw e;
+      const key = END_DRAIN_REFUSALS[e.data?.code];
+      say(result, SW.unconfirmedText(e) || (key ? SW.t(key) : hubText(e.data?.error || e.message)), false);
+      return;
+    }
+    SW.toast(SW.t(takesJobs(st) ? "prod_drain_ended" : "prod_drain_ended_observe"), "ok");
+    ended();
+  }));
+  return [button, result];
+}
+
+function renderDrainBanner(st, ended) {
+  if (st?.unreadable) return renderStatusUnavailable();
+  if (!st) return null;
+  if (!st.draining && !st.recovery_hold) return st.admission_open === false && takesJobs(st) ? renderIntakeClosed() : null;
   const counts = SW.t("prod_drain_counts", {
     pending: st.pending_commands ?? st.pending_count ?? 0,
     admitted: st.admitted_commands ?? st.admitted_count ?? 0,
     uncertain: st.uncertain_commands ?? st.uncertain_count ?? 0,
   });
+  // the runs that keep a drain open and are in none of the three counts, such as an assigned plate
+  const runs = SW.t("prod_drain_runs", { runs: (st.active_attempts || 0) + (st.uncertain_attempts || 0) });
+  // A hold outranks closure, and closure is claimed only when the status says admission is closed.
+  const key = st.recovery_hold ? "prod_drain_hold" : st.admission_open === false ? "prod_drain_closed" : "prod_drain_open";
   return h("div", { class: "banner banner--warn", role: "status" },
     SW.icon("warning", "icon--s"),
-    h("p", { class: "banner__text" }, SW.t("prod_drain_banner"), " ", counts));
+    h("p", { class: "banner__text" }, SW.t(key), " ", counts, " ", runs, st.draining ? " " + SW.t("prod_drain_end_how") : ""),
+    ...endDrainControl(st, ended));
+}
+
+// Ending a drain opens no intake: the page keeps saying so until it is opened.
+function renderIntakeClosed() {
+  return h("div", { class: "banner banner--warn", role: "status" },
+    SW.icon("warning", "icon--s"),
+    h("p", { class: "banner__text" }, SW.t("prod_intake_closed")));
+}
+
+function renderStatusUnavailable() {
+  return h("div", { class: "banner banner--warn", role: "status" },
+    SW.icon("warning", "icon--s"),
+    h("p", { class: "banner__text" }, SW.t("prod_status_unavailable")));
 }
 
 function stamp(value) {
@@ -133,25 +200,76 @@ export function productionTab() {
   const drainSlot = h("div", { class: "stack" });
   const autoSlot = h("div", { class: "stack" });
   function paintSubnav(st) {
+    const at = navSlot.contains(document.activeElement) ? document.activeElement.closest("a")?.getAttribute("href") : null;
     navSlot.replaceChildren(subnav(view, st));
+    if (at) [...navSlot.querySelectorAll("a")].find(a => a.getAttribute("href") === at)?.focus({ preventScroll: true }); // a redraw keeps focus
   }
   function paintDrain(st) {
-    const banner = renderDrainBanner(st);
+    const banner = renderDrainBanner(st, () => readStatus());
     if (banner) drainSlot.replaceChildren(banner);
     else drainSlot.replaceChildren();
   }
+  if (unread) keepOutage(); // a new state of the Hub page has dropped it
   const cachedStatus = S?.print_management?.status || S?.production?.status;
   paintSubnav(cachedStatus);
   if (cachedStatus) paintDrain(cachedStatus);
-  if (productionVisible()) {
+  let lastStatus = null; // JSON of the last status read, so an unchanged poll repaints nothing
+  let pollTimer = null; // The one pending timer for the next status read
+  let reading = false; // True while a status read is in flight, so reads never overlap
+  const waits = () => document.hidden; // No reading while the tab is hidden; the status read needs the sign-in, not the unlock
+  const schedule = () => { clearTimeout(pollTimer); pollTimer = setTimeout(tick, STATUS_POLL_MS); };
+  function tick() {
+    if (!drainSlot.isConnected) return;
+    if (waits()) schedule();
+    else readStatus();
+  }
+  // One reading as soon as the tab is visible again; the listener ends with the page.
+  function onVisible() {
+    if (!drainSlot.isConnected) { leave(); return; }
+    if (!waits()) { clearTimeout(pollTimer); readStatus(); }
+  }
+  const taken = new MutationObserver(() => { if (!root.isConnected) leave(); }); // Sees the shell take this page out
+  function leave() {
+    taken.disconnect();
+    clearTimeout(pollTimer);
+    document.removeEventListener("visibilitychange", onVisible);
+  }
+  // Reads the status again while this panel is mounted; a failed read says so instead of dropping the guidance.
+  function readStatus() {
+    if (reading) return;
+    reading = true;
     later(api("production/status").then(st => {
       if (!drainSlot.isConnected) return;
-      if (st && S) S.production = { ...(S.production || {}), status: st };
-      paintSubnav(st);
-      paintDrain(st);
-      if (autoSlot.isConnected) renderAutomationPanel(autoSlot);
-      root.dispatchEvent(new CustomEvent("prod-status-updated", { detail: st }));
-    }).catch(() => {}));
+      unread = false;
+      parts = partsOf(st);
+      const seen = JSON.stringify(st);
+      if (seen !== lastStatus) {
+        lastStatus = seen;
+        if (st && S) S.production = { ...(S.production || {}), status: st };
+        paintSubnav(st);
+        paintDrain(st);
+        if (autoSlot.isConnected) renderAutomationPanel(autoSlot);
+        root.dispatchEvent(new CustomEvent("prod-status-updated", { detail: st }));
+      }
+    }).catch(() => {
+      unread = true;
+      keepOutage();
+      if (!drainSlot.isConnected) return;
+      lastStatus = null;
+      drainSlot.replaceChildren(renderStatusUnavailable());
+    }).finally(() => {
+      reading = false;
+      if (drainSlot.isConnected) schedule();
+    }));
+  }
+  if (productionVisible()) {
+    document.addEventListener("visibilitychange", onVisible);
+    // The shell puts the page in right after this call and replaces it on navigation and refresh.
+    queueMicrotask(() => {
+      if (root.isConnected) taken.observe(root.parentNode, { childList: true });
+      else leave();
+    });
+    readStatus();
   }
   if (view === "fleet" && !fleetVisible()) {
     root.append(navSlot, drainSlot, h("p", { role: "status" }, SW.t("prod_denied")));
@@ -167,6 +285,7 @@ export function productionTab() {
   if (view === "tasks") { renderTasksView(root, query); return root; }
   if (view === "analytics") { renderAnalyticsView(root, query); return root; }
   if (view === "maintenance") { renderMaintenanceView(root, query); return root; }
+  if (view === "files") { renderPrintFiles(root); return root; }
   root.append(autoSlot);
   if (cachedStatus) renderAutomationPanel(autoSlot);
   const id = query.get("id"), filter = query.get("status");

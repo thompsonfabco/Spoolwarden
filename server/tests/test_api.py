@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -369,10 +370,16 @@ def test_apk(sm, tmp_path):
     r = c.get("/app.apk")
     assert r.status_code == 404 and r.json()["error"] == "not_found"
     (tmp_path / "opt" / "app").mkdir()
-    (tmp_path / "opt" / "app" / "filament-kit.apk").write_bytes(b"PK apk")
+    installed_apk = tmp_path / "opt" / "app" / "filament-kit.apk"
+    installed_apk.write_bytes(b"PK apk")
     r = c.get("/app.apk")
     assert r.status_code == 200 and r.content == b"PK apk"
     assert r.headers["content-type"] == "application/vnd.android.package-archive"
+    assert r.headers["content-disposition"] == 'attachment; filename="spoolwarden.apk"'
+    assert installed_apk.read_bytes() == b"PK apk"
+    assert r.headers["x-content-sha256"] == hashlib.sha256(b"PK apk").hexdigest()
+    installed_apk.write_bytes(b"PK a newer apk")      # a replaced package is hashed anew
+    assert c.get("/app.apk").headers["x-content-sha256"] == hashlib.sha256(b"PK a newer apk").hexdigest()
 
 
 def test_unknown_route_json_404(sm):
@@ -530,6 +537,17 @@ def test_find_results_carry_the_filament_colour(sm):
     sealed_spool(sm, color_hex="8A8C8E")
     spools = c.get("/api/spools", headers=auth(token())).json()["spools"]
     assert spools[0]["filament"]["color_hex"] == "8A8C8E"
+
+
+def test_a_search_for_its_number_finds_an_emptied_spool_and_no_list_shows_it(sm):
+    c = client(sm)
+    tok = token()
+    a, b = sealed_spool(sm), sealed_spool(sm)
+    sm.patch(f"spool/{a}", {"remaining_weight": 0, "archived": True})
+    ids = lambda q: [s["id"] for s in c.get("/api/spools", params=q, headers=auth(tok)).json()["spools"]]  # noqa: E731
+    assert ids({"q": str(a)}) == [a] == ids({"q": f" #{a} "})
+    assert ids({}) == [b] == ids({"q": "petg"}) and ids({"q": f"petg {a}"}) == []
+    assert ids({"q": str(a), "filter": "sealed"}) == []
 
 
 def test_searches_page_with_offset(sm):

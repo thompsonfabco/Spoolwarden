@@ -407,6 +407,9 @@ def test_custom_role_crud_and_protections(enterprise_env):
         ("POST", "/api/presets/sync", ("presets.sync", rbac.RW)),
         ("GET", "/api/analytics", ("analytics.view", rbac.RO)),
         ("POST", "/api/analytics/undo", ("analytics.undo", rbac.RW)),
+        *(("POST", base + action, ("analytics.undo", rbac.RW)) for action in ("undo", "settle")
+          for base in ("/api/usage/e1/", "/setup/api/usage/e1/", "/intake/api/usage/e1/", "/api/printers/1/usage/e1/",
+                       "/intake/api/printers/1/usage/e1/")),
         ("GET", "/api/recent", ("recent.intake", rbac.RO)),
         ("POST", "/intake/api/scan", ("recent.intake", rbac.RW)),
         ("POST", "/intake/api/corrections", ("recent.corrections", rbac.RW)),

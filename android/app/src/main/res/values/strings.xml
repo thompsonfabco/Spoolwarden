@@ -46,8 +46,22 @@
     <string name="prod_nav_queue">Queue</string>
     <string name="prod_nav_reconciliation">Reconciliation</string>
     <string name="prod_drain_banner">Draining or recovery hold active: pre-admission dispatch is blocked while admitted and uncertain obligations remain visible until reconciled.</string>
+    <string name="prod_drain_open">Draining: closure not confirmed. This page cannot show that new jobs are refused. Admitted and uncertain obligations remain visible until reconciled.</string>
+    <string name="prod_drain_closed">Draining: admission closed and confirmed. Pre-admission dispatch is blocked while admitted and uncertain obligations remain visible until reconciled.</string>
+    <string name="prod_drain_hold">Recovery hold active: pre-admission dispatch is blocked until the hold is cleared. Admitted and uncertain obligations remain visible until reconciled.</string>
+    <string name="prod_status_unavailable">The production status cannot be read right now, so the drain state is unknown. Reading it again automatically.</string>
     <!-- 1=pending 2=admitted 3=uncertain -->
     <string name="prod_drain_counts">Pending: %1$s, Admitted: %2$s, Uncertain: %3$s.</string>
+    <!-- 1=runs -->
+    <string name="prod_drain_runs">Open print runs, assigned plates included: %1$s.</string>
+    <string name="prod_drain_end">End drain</string>
+    <string name="prod_drain_end_how">To end the drain, use End drain here or run on the Hub: `sudo spoolwarden print-management end-drain`. Job intake stays closed until you open it.</string>
+    <string name="prod_drain_end_running">Ending the drain…</string>
+    <string name="prod_drain_ended">The drain is ended. Job intake stays closed until you open it on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
+    <string name="prod_drain_ended_observe">The drain is ended. This profile only observes, so job intake stays closed.</string>
+    <string name="prod_drain_end_refused">The drain cannot be ended yet: a run, command or material reservation is open, a recovery hold is set, or closing job intake is not confirmed. Finish or reconcile the open work here, or run on the Hub for the steps: `sudo spoolwarden print-management end-drain`.</string>
+    <string name="prod_drain_end_unknown">The drain cannot be ended: the database could not be asked about open work. Try again when it answers.</string>
+    <string name="prod_intake_closed">Job intake is closed. To open it, run on the Hub: `sudo spoolwarden print-management admission-anchor --open-intake`.</string>
     <!-- 1=cap -->
     <string name="prod_perm_missing">Missing permission: %1$s</string>
     <string name="prod_queue">Production queue</string>
@@ -94,6 +108,14 @@
     <string name="prod_check_area_safe">Work area clear and safe</string>
     <string name="prod_readiness_all_required">All five physical readiness checks must be confirmed.</string>
     <string name="prod_readiness_done">Readiness confirmed.</string>
+    <!-- 1=values -->
+    <string name="prod_readiness_missing">The server gave no value for: %1$s. Readiness cannot be confirmed.</string>
+    <string name="prod_value_plate_revision">plate revision</string>
+    <string name="prod_value_qualification_id">qualification</string>
+    <string name="prod_value_idle_generation">idle generation</string>
+    <string name="prod_value_circuit_id">circuit</string>
+    <string name="prod_value_circuit_revision">circuit revision</string>
+    <string name="prod_value_snapshot">printer setup</string>
     <string name="prod_start_title">Confirm start</string>
     <string name="prod_start_text">Review the execution preview before dispatching to the printer.</string>
     <string name="prod_start_digest">Artifact digest suffix</string>
@@ -113,6 +135,20 @@
     <string name="prod_reconcile_cmd_outcome">Command outcome</string>
     <string name="prod_reconcile_evidence">Evidence</string>
     <string name="prod_reconcile_done">Attempt reconciled.</string>
+    <string name="prod_reconcile_run_hint">The run the Hub recorded. Left empty, it is used.</string>
+    <string name="prod_reconcile_run_none">The Hub recorded no run for this attempt. Every answer except not_started needs the printer\'s run identity.</string>
+    <string name="prod_reconcile_cmd_required">Say whether the printer got the command.</string>
+    <string name="prod_recon_job">Open the job</string>
+    <!-- 1=grams 2=channel -->
+    <string name="prod_reservation_held">%1$s g of filament are held for this print (channel %2$s).</string>
+    <string name="prod_reservation_after_attempt">Reconcile the attempt first, then release or keep this filament.</string>
+    <string name="prod_reservation_release">Release</string>
+    <string name="prod_reservation_keep">Keep</string>
+    <!-- 1=grams -->
+    <string name="prod_reservation_release_text">%1$s g are no longer set aside. The spool’s recorded weight does not change: if the print used filament, correct the spool’s weight yourself.</string>
+    <!-- 1=grams -->
+    <string name="prod_reservation_keep_text">%1$s g stay set aside for this print until its usage is confirmed. The spool’s recorded weight does not change now.</string>
+    <string name="prod_reservation_done">Filament reservation settled.</string>
     <string name="prod_qa_title">Record QA inspection</string>
     <string name="prod_qa_text">Record accepted and rejected part counts for this attempt.</string>
     <string name="prod_qa_accepted">Accepted count</string>
@@ -138,6 +174,8 @@
     <string name="prod_sub_none">No unresolved submissions.</string>
     <string name="prod_sub_resolve_title">Resolve submission</string>
     <string name="prod_sub_resolution">Resolution</string>
+    <string name="prod_sub_conflict">This answer cannot be recorded. If the job already has an answer, that one stands. If a print of the job is not settled, open the job, reconcile its print, then record the resolution.</string>
+    <string name="prod_conflict">Nothing was changed: this does not fit what the Hub has recorded now. Reload the page, check the job or the setting and any print still open, then try again.</string>
     <string name="prod_new_order_title">Explicit new order</string>
     <string name="prod_new_order_artifact">Artifact ID</string>
     <string name="prod_new_order_context_hint">Request an explicit admission context before submitting a new order.</string>
@@ -267,6 +305,7 @@
     <string name="backup_drill_prior_ok">Last separate Enterprise restore drill passed at %1$s.</string>
     <!-- 1=time -->
     <string name="backup_drill_prior_failed">Last separate Enterprise restore drill failed at %1$s.</string>
+    <string name="backup_file_replaced">The backup was not made: its file was replaced while it was being written. The other file was left as it is.</string>
     <string name="inv_report_print">Print inventory sheet</string>
     <string name="inv_report_export">Export filtered inventory</string>
     <string name="inv_report_filament_id">Filament ID</string>
@@ -352,6 +391,7 @@
     <string name="guide_inventory">Check that the configured inventory address matches the inventory service. Review its service log for startup or connection errors.</string>
     <string name="guide_fields">Check the selected inventory service and its extra fields. Compare the missing field names shown by this check before changing the schema.</string>
     <string name="guide_storage">Open the storage breakdown for this check. Compare the free space and the directories that account for the most use.</string>
+    <string name="guide_locations">Do the step this check names. Then open Settings, Storage locations, compare the list with your shelves and boxes, and save it again.</string>
     <string name="guide_certificate">Check the Hub clock, certificate expiry and configured host name. Compare them with the address the client uses.</string>
     <string name="guide_reader">Check the reader connection and its last reported status in Devices. Compare the last read time with the last known tag scan.</string>
     <string name="guide_presets">Open Presets and compare the most recent build and sync results. Check which client and target the failure affects.</string>
@@ -446,6 +486,12 @@
     <!-- 1=location 2=replaced 3=due -->
     <string name="env_inspect_planned">%1$s · Replaced %2$s, next inspection %3$s.</string>
     <string name="env_replaced_today">Record replacement today</string>
+    <string name="env_transfer_recipient">New sensor owner</string>
+    <string name="env_transfer_choose">Choose an active account</string>
+    <string name="env_transfer_button">Transfer sensor</string>
+    <!-- 1=device 2=username -->
+    <string name="env_transfer_confirm">Transfer %1$s to %2$s? Only new readings will go to this account. Earlier readings stay in the workshop.</string>
+    <string name="env_transfer_done">Sensor transferred.</string>
     <string name="env_sensor_title">Sensor observations and calibration</string>
     <string name="env_no_station">No paired station is available.</string>
     <string name="env_station">Paired station</string>
@@ -472,6 +518,8 @@
     <string name="env_battery_summary">%1$s. Last report: %2$s. Last reported low: %3$s. Detector policy: %4$s.</string>
     <!-- 1=day 2=valid 3=count 4=min 5=max -->
     <string name="env_daily_samples">%1$s UTC: %2$s of %3$d readings valid; observed humidity range %4$s–%5$s%% RH.</string>
+    <!-- 1=day 2=count -->
+    <string name="env_daily_unchecked">%1$s UTC: %2$d readings, none of them checked, so no humidity range is worked out.</string>
     <string name="ops_title">Operations diagnostics and history</string>
     <string name="ops_unknown">Unknown</string>
     <!-- 1=reason -->
@@ -559,6 +607,7 @@
     <string name="env_advice_inspect_spool">Inspect this spool and consult its material drying guidance.</string>
     <string name="env_advice_no_current_reminder">No current inspection reminder.</string>
     <string name="app_name">Spoolwarden</string>
+    <string name="check_unit_name">spoolwarden-datastore-check</string>
     <string name="command_name">spoolwarden</string>
     <string name="common_back">Back</string>
     <string name="common_cancel">Cancel</string>
@@ -762,6 +811,7 @@
     <!-- 1=hub -->
     <string name="settings_hub_forget_title">Forget %1$s?</string>
     <string name="settings_hub_forget_body">This phone stops using it until you pair again. Drafts stay on this phone.</string>
+    <string name="settings_hub_forget_failed">This phone could not forget the Hub: its storage could not be written. Free some space, then try again.</string>
     <string name="settings_updates_this_app">This app</string>
     <string name="settings_updates_on_hub">On the Hub</string>
     <string name="settings_updates_check">Check for updates</string>
@@ -770,10 +820,20 @@
     <!-- 1=app_version -->
     <string name="settings_updates_unchecked">App %1$s</string>
     <string name="settings_app_security_this_phone">This phone</string>
+    <string name="settings_app_security_on_hub">On the Hub</string>
+    <string name="settings_app_security_hub_names">Other names for the Hub page</string>
+    <string name="settings_app_security_hub_unreachable">The Hub cannot be reached or refuses requests now.</string>
+    <string name="settings_app_security_hub_not_told">The Hub does not tell these settings to this phone. Look on the Hub page.</string>
+    <string name="settings_app_security_hub_unreadable">The Hub\'s answer could not be read.</string>
     <string name="settings_app_security_update_check">Look for app updates by itself</string>
     <string name="settings_app_security_update_check_help">The app checks when it starts, when it reaches the Hub again and once a day; off, it checks only when you tap Check for updates.</string>
     <string name="settings_app_security_update_github">Use GitHub when the Hub can\'t answer</string>
     <string name="settings_app_security_update_github_help">Off: the app gets updates only from your Hub and never contacts GitHub.</string>
+    <string name="settings_app_security_open">Open Security</string>
+    <string name="settings_app_security_moved_check">The fingerprint check is under Security.</string>
+    <string name="settings_app_security_moved_updates">This phone\'s update switches are under Security.</string>
+    <string name="settings_app_security_summary_on">Fingerprint check on</string>
+    <string name="settings_app_security_summary_off">Fingerprint check off</string>
     <string name="settings_licences_line">Spoolwarden is free software under GPL-3.0-or-later. It comes with no warranty.</string>
     <string name="settings_licences_show">Show the GPL-3.0 text</string>
     <string name="settings_licences_hide">Hide the GPL-3.0 text</string>
@@ -1013,8 +1073,12 @@
     <string name="job_log_label">Job log</string>
     <string name="job_log_show">Show the job log</string>
     <string name="job_lost_touch">Lost touch with the Hub; still trying…</string>
+    <!-- 1=title 2=unit -->
+    <string name="job_no_result">%1$s: no result. The job did not start, or a newer job has replaced its log. Read its log before you try again: Logs, Service logs, %2$s.</string>
+    <string name="job_no_result_unnamed">No result. The job did not start, or a newer job has replaced its log. See in the logs which jobs ran before you try again: Logs, Service logs.</string>
     <!-- 1=title -->
     <string name="job_progress_label">%1$s progress</string>
+    <string name="job_open_log">Open the log</string>
     <string name="job_show_whole_log">Show the whole log</string>
     <!-- 1=title -->
     <string name="job_started">%1$s started.</string>
@@ -1039,6 +1103,7 @@
     <string name="job_title_rollback">Rolling back</string>
     <string name="job_title_station_pair">Pairing the Weigh Station</string>
     <string name="job_title_update">Updating Spoolwarden</string>
+    <string name="job_waiting">Waiting for the job to start…</string>
     <string name="lock_announce_locked">Locked.</string>
     <string name="lock_announce_unlocked">Unlocked.</string>
     <string name="lock_hidden_note">Addresses and serial numbers are hidden while the page is locked.</string>
@@ -1062,6 +1127,7 @@
     <string name="nav_devices">Devices</string>
     <string name="nav_everyday">Everyday</string>
     <string name="nav_flash_device">Flash a device</string>
+    <string name="nav_hyphenation">Over-view Print-ers Ana-lyt-ics Re-cent-ly add-ed De-vices de-vice Slic-er pre-sets Fea-tures Set-tings Up-dates En-ter-prise</string>
     <string name="nav_label">Sections</string>
     <string name="nav_logs">Logs</string>
     <!-- 1=section -->
@@ -1128,13 +1194,17 @@
     <string name="revision_undone_result">Revision %1$s undone. %2$s is %3$s again.</string>
     <!-- 1=loaded 2=total -->
     <string name="slot_count">%1$s of %2$s loaded</string>
+    <!-- 1=loaded 2=total 3=unknown -->
+    <string name="slot_count_unknown">%1$s of %2$s loaded, %3$s not known</string>
     <string name="slot_in_use">In use</string>
+    <string name="slot_sensor_empty">Sensor reads empty</string>
     <!-- 1=name -->
     <string name="slot_list_label">AMS slots of %1$s</string>
     <string name="slot_load_disabled">Available when the printer is connected.</string>
     <string name="slot_waiting">Waiting for the spool to load</string>
     <string name="slot_none_offline">No slot data: the printer is offline.</string>
     <string name="slot_none_yet">No slots read yet. Test the connection, then map the slots.</string>
+    <string name="slot_unknown">Not known</string>
     <!-- 1=grams -->
     <string name="spool_left_grams">%1$s g left</string>
     <!-- 1=percent -->
@@ -1191,10 +1261,19 @@
     <!-- 1=change -->
     <string name="unlock_text_change">To %1$s, enter the 8-digit setup code. Viewing needs nothing; every change needs the code.</string>
     <string name="unlock_text_chip">Viewing needs nothing. Every change needs the 8-digit setup code.</string>
+    <string name="unlock_text_view">To view this, enter the 8-digit setup code.</string>
     <string name="unlock_title">Enter the setup code</string>
-    <string name="unlock_toast_trusted">Unlocked. This computer is trusted for 90 days.</string>
+    <!-- 1=count -->
+    <plurals name="unlock_toast_trusted">
+        <item quantity="one">Unlocked. This computer is trusted for %1$d day.</item>
+        <item quantity="other">Unlocked. This computer is trusted for %1$d days.</item>
+    </plurals>
     <string name="unlock_toast_unlocked">Unlocked. Changes are allowed in this browser.</string>
-    <string name="unlock_trust">Trust this computer (no code needed here for 90 days)</string>
+    <!-- 1=count -->
+    <plurals name="unlock_trust">
+        <item quantity="one">Trust this computer (no code needed here for %1$d day)</item>
+        <item quantity="other">Trust this computer (no code needed here for %1$d days)</item>
+    </plurals>
     <string name="common_bambu_lab">Bambu Lab</string>
     <!-- 1=count -->
     <string name="common_count_connected">%1$d connected</string>
@@ -1231,7 +1310,7 @@
     <string name="devices_col_status">Status</string>
     <string name="devices_empty">Nothing paired yet. Pair a phone to add spools from it.</string>
     <!-- 1=time -->
-    <string name="devices_last_intake">%1$s (last intake)</string>
+    <string name="devices_last_intake">%1$s (last check-in)</string>
     <string name="devices_link_station">Link a Weigh Station</string>
     <string name="devices_link_sync">Link Slicer Sync</string>
     <!-- 1=count -->
@@ -1257,7 +1336,7 @@
     <string name="devices_pair_command">Command</string>
     <string name="devices_pair_done_button">Done</string>
     <string name="devices_pair_fingerprint_other">Certificate fingerprint: check it matches.</string>
-    <string name="devices_pair_fingerprint_phone">Certificate fingerprint: the phone asks for two groups of it.</string>
+    <string name="devices_pair_fingerprint_phone">Certificate fingerprint: the phone shows all of it. Compare, then tap \"It matches\" or \"It does not match\".</string>
     <string name="devices_pair_instruction_phone">Open the Spoolwarden app or the web app and scan this code, or type the pairing code.</string>
     <string name="devices_pair_instruction_station">On the Weigh Station computer, run `sudo spoolwarden weigh-station pair`, then paste this link.</string>
     <string name="devices_pair_instruction_sync">Paste this link into Slicer Sync when it asks for it.</string>
@@ -1328,7 +1407,11 @@
     <string name="devices_trusted_empty">No computer is trusted.</string>
     <!-- 1=reason -->
     <string name="devices_trusted_error">Could not read the trusted computers. %1$s</string>
-    <string name="devices_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</string>
+    <!-- 1=count -->
+    <plurals name="devices_trusted_explain">
+        <item quantity="one">A trusted browser needs no setup code for %1$d day after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</item>
+        <item quantity="other">A trusted browser needs no setup code for %1$d days after its last use. It never skips a question such as Roll back. A new setup code keeps trusted computers trusted; revoke them here.</item>
+    </plurals>
     <string name="devices_trusted_hub_itself">the Hub itself</string>
     <string name="common_list_locked">The list is shown once the page is unlocked.</string>
     <string name="devices_trusted_off">Trusted computers are off: every change needs the setup code.</string>
@@ -1370,6 +1453,31 @@
     <string name="features_always_on">Always on while this page is open.</string>
     <string name="features_apply_again">Apply the features again</string>
     <string name="features_apply_note">Features are applied in the background.</string>
+    <string name="features_trail_wrong">That is not the code shown here.</string>
+    <string name="features_trail_button">Record this and go on</string>
+    <!-- 1=code -->
+    <string name="features_trail_field">To go on all the same, with this kept in the event trail, type this code: %1$s</string>
+    <string name="features_trail_kind_link">events are missing, or one does not follow the one before it</string>
+    <string name="features_trail_kind_start">the start of the trail is missing</string>
+    <string name="features_trail_kind_head">the chain head names an event the trail does not end with</string>
+    <string name="features_trail_kind_changed">this event was changed: it does not match its hash</string>
+    <string name="features_trail_kind_too_long">this event does not match its hash: a text in it is at its limit and is kept shortened</string>
+    <string name="features_trail_kind_unhashed">this event has no hash that can be read</string>
+    <string name="features_trail_kind_record">a record of removed or unexplained events does not fit the events around it</string>
+    <string name="features_trail_kind_merge">the record that joins two branches does not fit the events around it</string>
+    <string name="features_trail_kind_prune_log">the database\'s prune log has a removal that no record in the trail shows</string>
+    <string name="features_trail_kind_refused">the database cannot take this file event; it stays in the event files only</string>
+    <string name="features_trail_kind_owner_kind">this file event has a kind only the database writes; it is not taken</string>
+    <string name="features_trail_kind_anchor">the trail does not match what the SIEM was told</string>
+    <string name="features_trail_kind_other">the check failed in a way it does not know</string>
+    <string name="features_trail_meaning">These events may have been removed by someone, and nobody can tell afterwards.</string>
+    <string name="features_trail_leave">Enterprise stays off until you give the word. To leave it off, press Apply again.</string>
+    <string name="features_trail_start">the start</string>
+    <!-- 1=first 2=from 3=to -->
+    <string name="features_trail_none">No number is missing before event %1$s, but it does not follow on (%2$s to %3$s)</string>
+    <!-- 1=first 2=last 3=from 4=to -->
+    <string name="features_trail_break">Events %1$s to %2$s (%3$s to %4$s)</string>
+    <string name="features_trail_title">The last apply stopped: the event trail does not verify, and nothing explains why. Nothing was changed.</string>
     <string name="features_applying_again">Applying the features again…</string>
     <string name="features_col_feature">Feature</string>
     <string name="features_col_needs">Needs</string>
@@ -1392,6 +1500,7 @@
     <!-- 1=feature 2=list -->
     <string name="features_note_off">Turned off %1$s; that also turns off: %2$s.</string>
     <string name="features_enterprise_backup_password">Enterprise is on, so backups stop until a backup password is set. Set one now.</string>
+    <string name="features_enterprise_first_on">On a Hub that holds no data yet, this starts PostgreSQL and cannot be undone: Enterprise then stays on.</string>
     <!-- 1=feature -->
     <string name="features_drawer_off">Turn off %1$s?</string>
     <!-- 1=feature -->
@@ -1403,6 +1512,12 @@
     <!-- 1=setup -->
     <string name="features_drawer_setup">Change the setup to %1$s?</string>
     <string name="features_drawer_unchanged">Nothing to change.</string>
+    <!-- 1=feature -->
+    <string name="features_drain_needed">%1$s must be drained before this change. Run on the Hub: `sudo spoolwarden print-management drain`. It stops new jobs; once the open work is finished, turn the feature off here.</string>
+    <!-- 1=feature -->
+    <string name="features_drain_pending">%1$s is draining, but work is still open or the drain is not confirmed. Finish or reconcile the open work under Production, then try again. If no work is open there, run on the Hub again: `sudo spoolwarden print-management drain`.</string>
+    <!-- 1=feature -->
+    <string name="features_drain_unknown">The Hub cannot check the drain of %1$s right now. It checks again when you apply, and changes nothing while the drain is not confirmed.</string>
     <string name="features_filter_all">All</string>
     <string name="features_filter_legend">Show features</string>
     <!-- 1=count -->
@@ -1476,6 +1591,8 @@
     <string name="flash_done_display">Done. The Weigh Station display firmware %1$s is written. Plug it into the Weigh Station computer.</string>
     <!-- 1=wifi -->
     <string name="flash_done_reader">Done. The Tag Reader joined \'%1$s\' and reached the Hub. Unplug it and power it where it lives; it keeps its settings.</string>
+    <!-- 1=unit -->
+    <string name="flash_done_station_down">The Tag Reader was flashed and reached the Hub, but the Weigh Station on the Hub is not running again. If it does not come up, start it on the Hub with: sudo systemctl start %1$s</string>
     <string name="flash_empty_text">This Hub has no device firmware installed. Updating Spoolwarden brings it.</string>
     <string name="flash_empty_title">No firmware to write</string>
     <string name="flash_error_answer">The board did not answer before the settings. Run this again.</string>
@@ -1540,8 +1657,9 @@
     <string name="flash_writing_percent">Writing the firmware… %1$s %%</string>
     <string name="flash_refresh_boards">Refresh boards</string>
     <string name="hub_bad_origin">The Hub refused this change because the page was opened under a different address. Reload the page and try again.</string>
+    <string name="hub_settings_busy">Another change is still being saved, so the Hub gave up waiting. Reload the page to see what was saved, then try again.</string>
     <!-- 1=address -->
-    <string name="hub_forbidden_name">Open the Hub page by the Hub\'s own name or address, for example %1$s. Other names can be added in Settings > Network and addresses.</string>
+    <string name="hub_forbidden_name">Open the Hub page by the Hub\'s own name or address, for example %1$s. Other names can be added in Settings > Security.</string>
     <string name="hub_forbidden_network">This Hub page only opens from the home network.</string>
     <string name="hub_nav_switched_off">switched off</string>
     <string name="job_title_unknown">Working</string>
@@ -1555,6 +1673,8 @@
     <string name="logs_empty">Nothing logged.</string>
     <!-- 1=reason -->
     <string name="logs_error">Could not read the services. %1$s</string>
+    <!-- 1=unit -->
+    <string name="logs_journal_missing">The system journal of this job could not be read, so that part is missing here. At the Hub: sudo journalctl -u %1$s</string>
     <string name="logs_lines">Lines</string>
     <string name="logs_locked">Logs hold addresses and serial numbers, so reading them needs the setup code.</string>
     <string name="logs_none">No services are switched on.</string>
@@ -1617,6 +1737,7 @@
     <!-- 1=reason -->
     <string name="overview_error">Could not check the Hub. %1$s</string>
     <string name="overview_half_body">To repair it, run this on the Hub:</string>
+    <string name="overview_half_folder">To repair it, run the installer again on the Hub, from the folder it was unpacked in:</string>
     <string name="overview_half_title">The last install or update stopped halfway</string>
     <!-- 1=job_title -->
     <string name="overview_job_running">%1$s is running</string>
@@ -1669,6 +1790,8 @@
     <string name="presets_build_asked">A build was asked for. It runs in a moment.</string>
     <!-- 1=error -->
     <string name="presets_build_failed">The last preset build failed: %1$s</string>
+    <string name="presets_orca_guidance">Adding a Klipper printer does not request Orca presets. In slicer_printers, set the exact Orca printer name, \"slicer\": \"orca\" and nozzle sizes. Then rebuild the presets and sync the PC. presets_orca alone covers only Bambu printers.</string>
+    <string name="presets_orca_no_bambu">Slicer Sync sent no Bambu presets from Orca Slicer; update Slicer Sync and check that Orca Slicer has a Bambu Lab printer</string>
     <string name="presets_build_none">No build yet.</string>
     <string name="presets_build_now">Build now</string>
     <!-- 1=stamp 2=presets 3=count -->
@@ -2032,6 +2155,8 @@
     <!-- 1=count -->
     <string name="printers_meta_offline">%1$d offline</string>
     <string name="printers_note_unknown_model">Model not known; slots are read as a generic Klipper printer.</string>
+    <!-- 1=name -->
+    <string name="printers_row_unread">%1$s could not be read from the Hub\'s list of printers, so nothing was done. Reload the page and try again.</string>
     <string name="printers_reports_locked">Saved reports show once this page is unlocked.</string>
     <string name="printers_reports_made">Made</string>
     <!-- 1=grams -->
@@ -2235,19 +2360,83 @@
     <string name="settings_security_devices_see">See paired devices</string>
     <string name="settings_security_enterprise">Sign-in, roles, MFA, certificates and audit are set in the Enterprise tab.</string>
     <string name="settings_security_enterprise_open">Open Enterprise</string>
+    <string name="settings_security_at_home">See this at home.</string>
+    <string name="settings_security_governed">Set by Enterprise policy</string>
+    <string name="ent_security_open">Open Settings > Security</string>
     <string name="settings_security_hosts_explain">Other names this page answers to, separated by spaces. The Hub\'s own names and addresses, and a local name that points at this Hub, always work. Empty: only those.</string>
     <string name="settings_security_hosts_label">Names for this page</string>
     <string name="settings_security_lan_explain">Only these address ranges may open the Hub page and the web app, separated by spaces. The list cannot be empty, and a change that would shut out your own address is refused.</string>
     <string name="settings_security_lan_label">Home network ranges</string>
-    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. It cannot be turned off: without a passphrase no connector can be approved.</string>
+    <string name="settings_security_new_code_confirm">Use this code</string>
+    <string name="settings_security_new_code_current">Current setup code</string>
+    <string name="settings_security_new_code_done">The new setup code is in use. Trusted computers stay trusted.</string>
+    <string name="settings_security_new_code_explain">Replaces the current setup code. Trusted computers stay trusted. If you have forgotten the code, make one at the Hub with sudo spoolwarden setup-code --new.</string>
+    <string name="settings_security_new_code_label">Make a new setup code</string>
+    <string name="settings_security_new_code_lost">The Hub\'s answer was lost. Try the new code first, then the old one.</string>
+    <string name="settings_security_new_code_title">Your new setup code</string>
+    <string name="settings_security_new_code_warn">Write it down. The old code works until you press Use this code.</string>
+    <string name="settings_security_mdns_explain">On, the apps find the Hub by themselves. Off, they no longer do: scan the QR code or type the Hub\'s address. The Hub\'s .local name goes on working.</string>
+    <string name="settings_security_mdns_label">Announce the Hub on the home network</string>
+    <string name="settings_security_passphrase_explain">Approves the connector on the web access sign-in page. Needed there unless \"Ask for the passphrase to allow a connector\" is switched off.</string>
     <string name="settings_security_passphrase_label">Web passphrase</string>
-    <string name="settings_security_public_changes_explain">Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.</string>
-    <string name="settings_security_public_changes_label">Allow printer changes from the public address</string>
+    <string name="settings_security_private_only_confirm_title">Allow public addresses?</string>
+    <string name="settings_security_private_only_enterprise">Enterprise is on and keeps this on.</string>
+    <string name="settings_security_private_only_explain">On, the Hub exchanges data only with your home network and the AI service. Off, the Hub may send to and receive from any address.</string>
+    <string name="settings_security_private_only_label">Private addresses only</string>
+    <string name="settings_security_private_only_warn">Any address your router lets through can reach the Hub\'s sign-in and pairing. The Hub page and the web app stay limited to the home network ranges.</string>
+    <string name="settings_security_public_changes_explain">Off: the web app at the public address shows printers, alerts and voice but changes none of them. At home it always can.</string>
+    <string name="settings_security_public_changes_label">Allow changes from the public address</string>
+    <string name="settings_security_public_printers_only">On for printers only</string>
+    <string name="settings_security_public_printers_only_explain">Alerts and voice stay off at the public address until you agree. On the Hub page you can allow them too, or turn it off.</string>
+    <string name="settings_security_public_allow_all">Allow alerts and voice too</string>
+    <string name="settings_security_push_confirm_title">Turn on alerts through the internet?</string>
+    <string name="settings_security_push_explain">Sends printer alerts through the browser makers\' push services on the internet. The Hub also needs the push package and permission for the web service to reach them; the user guide gives both steps under Claude connector and phone web app. Saving restarts the web service.</string>
+    <string name="settings_security_push_label">Alerts to phones while the web app is closed</string>
+    <string name="settings_security_device_idle_days_label">Remove devices not used for (days)</string>
+    <string name="settings_security_device_idle_days_explain">A paired phone, computer or Weigh Station that is not used on this many days of the Hub running is removed and must be paired again. 0 is off; otherwise 7 to 730.</string>
+    <string name="settings_security_device_idle_days_warn">Devices not used on that many days are removed and must be paired again. The days are counted from the moment this is turned on, and days the Hub is off do not count. With a shorter number, devices already counted past it are removed within minutes.</string>
+    <string name="settings_security_device_idle_days_confirm_title">Remove devices that are not used?</string>
+    <string name="settings_security_device_idle_days_error">Type 0 (off) or a whole number from 7 to 730.</string>
     <string name="settings_security_reach">Who can reach the Hub</string>
     <string name="settings_security_save">Save security settings</string>
     <string name="settings_security_state_trusted_off">Trusted computers off</string>
     <string name="settings_security_state_trusted_on">Trusted computers on</string>
-    <string name="settings_security_trusted_explain">A trusted browser needs no setup code for 90 days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
+    <string name="settings_security_update_schedule_daily">Every day</string>
+    <string name="settings_security_update_schedule_explain">How often the Hub looks for a new signed release.</string>
+    <string name="settings_security_update_schedule_label">How often to check for updates</string>
+    <string name="settings_security_update_schedule_weekly">Every week</string>
+    <!-- 1=count -->
+    <plurals name="settings_security_trusted_explain">
+        <item quantity="one">A trusted browser needs no setup code for %1$d day after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</item>
+        <item quantity="other">A trusted browser needs no setup code for %1$d days after its last use. Off: every trusted computer is forgotten, and each change asks for the code.</item>
+    </plurals>
+    <string name="settings_security_trusted_row_explain">A trusted browser needs no setup code until the set number of days has passed since its last use. Off: every trusted computer is forgotten, and each change asks for the code.</string>
+    <string name="settings_security_trusted_days_label">Days a computer stays trusted</string>
+    <string name="settings_security_trusted_days_explain">Counted from its last use, 1 to 365. Fewer days count at once; more count from the computer\'s next use.</string>
+    <string name="settings_security_require_code_label">Ask for the setup code</string>
+    <string name="settings_security_require_code_explain">Changes on the Hub page need the setup code. While this is off, anyone who reaches the page from your home network can change this Hub without signing in.</string>
+    <string name="settings_security_require_code_confirm_title">Turn off the setup code?</string>
+    <string name="settings_security_require_code_warn">Anyone who reaches this page from your home network will be able to change settings, printers and backups and see printer addresses without a code. A computer or app given access meanwhile keeps it after you turn the code on again.</string>
+    <string name="settings_security_require_code_warn_open">This Hub can also be reached from beyond your home network: whoever gets there needs no code either.</string>
+    <string name="settings_security_require_code_unused">Not used while the setup code is off</string>
+    <string name="settings_security_require_code_off_done">The setup code is off.</string>
+    <string name="settings_security_require_code_on_done">The setup code is on.</string>
+    <string name="settings_security_require_code_on_note">Whoever used the Hub while the code was off may know it. To make a new one, run: sudo spoolwarden setup-code --new</string>
+    <string name="settings_security_require_code_policy">Set by Enterprise policy</string>
+    <string name="settings_security_code_tries_label">Wrong setup codes before a wait</string>
+    <string name="settings_security_code_tries_explain">How many wrong codes one address may try in 10 minutes: 3 to 20, or 0 for no limit per address. After 30 wrong codes from all addresses together, everybody still waits.</string>
+    <string name="settings_security_code_tries_warn">With 0, one address can go on guessing until 30 wrong codes from all addresses together make everybody wait.</string>
+    <string name="settings_security_code_tries_confirm_title">Remove the limit for one address?</string>
+    <string name="settings_security_passphrase_required_label">Ask for the passphrase to allow a connector</string>
+    <string name="settings_security_passphrase_required_explain">On: allowing a connector on the sign-in page takes the web passphrase. Off: the Allow button is enough.</string>
+    <string name="settings_security_passphrase_required_warn">Without it, anyone on your home network can allow a connector, also by opening a link someone sent. A connector can read and change your spool inventory and slicer presets.</string>
+    <string name="settings_security_passphrase_required_confirm_title">Stop asking for the passphrase?</string>
+    <string name="settings_security_login_tries_label">Wrong passphrases before a wait</string>
+    <string name="settings_security_login_tries_explain">How many wrong passphrases the sign-in page takes in 10 minutes, from all addresses together: 1 to 20, or 0 for no limit.</string>
+    <string name="settings_security_login_tries_warn">With 0, the passphrase can be guessed without any wait, and refused administrator sign-ins on that page are not limited there either. The Hub\'s own account lockout still applies to administrators.</string>
+    <string name="settings_security_login_tries_confirm_title">Remove the limit on wrong passphrases?</string>
+    <string name="settings_security_connector_days_label">Days a connector stays allowed without use</string>
+    <string name="settings_security_connector_days_explain">1 to 365 days without use, then it has to be allowed again. Fewer days count at once; more count from the connector\'s next renewal.</string>
     <string name="settings_security_trusted_label">Trusted computers</string>
     <string name="settings_security_trusted_see">See trusted computers</string>
     <string name="settings_security_trusted_unknown">Could not read whether trusted computers are on.</string>
@@ -2262,15 +2451,9 @@
     <string name="settings_local_remove_body">It leaves this machine, and Label Reader: On this Hub is switched off. Its settings are kept.</string>
     <string name="settings_local_remove_title">Remove the local label reader?</string>
     <string name="settings_network_certificate">Get the certificate</string>
-    <string name="settings_network_changes">Allow printer changes from the public address</string>
-    <string name="settings_network_changes_hint">Off: the web app at the public address shows printers but cannot add, change or forget them. At home it always can.</string>
-    <string name="settings_network_desc">How the Hub is reached from the web, by the Weigh Station, and by name.</string>
+    <string name="settings_network_desc">How the Hub is reached from the web and by the Weigh Station.</string>
     <string name="settings_network_firewall">Show the firewall rules</string>
-    <string name="settings_network_hosts">Names for this page</string>
-    <string name="settings_network_hosts_hint">Separate them with spaces. The Hub\'s own names and addresses always work, and so does a local name from your network (one word, .local, .lan, .home.arpa or your network\'s own domain) that points at this Hub. Add any other name here.</string>
     <string name="settings_network_hosts_placeholder">hub.example</string>
-    <string name="settings_network_lan">Local network ranges</string>
-    <string name="settings_network_lan_hint">CIDR ranges treated as local home access, separated by spaces.</string>
     <string name="settings_network_lan_placeholder">192.168.0.0/16 10.0.0.0/8</string>
     <string name="settings_network_public">Public address</string>
     <string name="settings_network_public_hint">The https address of the web app and Claude\'s connector.</string>
@@ -2284,14 +2467,10 @@
     <string name="settings_network_station_hint">Where this Hub reads a Weigh Station on another computer. Leave empty for none.</string>
     <string name="settings_network_station_placeholder">http://station.local:5003</string>
     <string name="settings_passphrase_again">New passphrase again</string>
-    <string name="settings_passphrase_desc">Approves Claude\'s connector on the web access sign-in page.</string>
-    <string name="settings_passphrase_done">Passphrase set.</string>
     <string name="settings_passphrase_new">New passphrase</string>
     <!-- 1=count -->
     <string name="settings_passphrase_new_error">Use at least 12 characters. This one has %1$d.</string>
     <string name="settings_passphrase_new_hint">At least 12 characters.</string>
-    <string name="settings_passphrase_replace">Replace passphrase</string>
-    <string name="settings_passphrase_set">Set passphrase</string>
     <string name="settings_passphrase_web_off">Web access is switched off; the passphrase is used once it is on.</string>
     <!-- 1=reason -->
     <string name="settings_read_error">Could not read the settings. %1$s</string>
@@ -2311,6 +2490,7 @@
     <string name="settings_reader_group_recent">Recently added</string>
     <string name="settings_reader_keep">Records kept</string>
     <string name="settings_reader_keep_error">Enter a whole number from 0 to 500.</string>
+    <string name="settings_reader_keep_unread">The kept records were not read.</string>
     <!-- 1=count 2=size -->
     <plurals name="settings_reader_keep_hint">
         <item quantity="one">How many of the newest additions Recently added keeps with their photos (0 keeps none). Now %1$d record, %2$s of photos; a record with photos takes about 0.5 to 2 MB.</item>
@@ -2383,6 +2563,7 @@
     <string name="settings_restart_title">Restart the Hub to save?</string>
     <string name="settings_restore_body">This replaces the spools, settings, printers and pairings on this Hub. What is here now is saved as a backup first. The Hub restarts, and afterwards the setup code is the one from the backup.</string>
     <string name="settings_restore_button">Restore…</string>
+    <string name="settings_restore_closed">Restoring a backup of a Hub on PostgreSQL is not finished in this release, so no restore is offered here.</string>
     <string name="settings_restore_confirm">Restore</string>
     <string name="settings_restore_discard">Discard the upload</string>
     <string name="settings_restore_error_file">Choose the backup zip first.</string>
@@ -2391,6 +2572,18 @@
     <string name="settings_restore_file">Backup zip</string>
     <string name="settings_restore_first">Do step 1 first.</string>
     <string name="settings_restore_heading">Restore</string>
+    <string name="settings_restore_pg_before">This Hub is on PostgreSQL: restore a backup of this Hub here, and make a backup first, because the files it replaces are not kept. Without this Hub\'s enterprise master key of that backup, import it first: `sudo spoolwarden enterprise key-import FILE`. Some restores are typed on the Hub instead, as `sudo spoolwarden restore &lt;file>`: add `--without-sealed-secrets` if that key is lost for good, `--disaster` to bring back what was removed since the backup, or `--with-host-files` for the backup\'s certificate and setup code. While the database of an earlier restore is still kept, remove it first: `sudo spoolwarden restore --drop-kept`.</string>
+    <string name="settings_restore_pg_body">This replaces the database and the files of this Hub, and everything written since the backup leaves the database. The database from before is kept beside it; the files replaced are not kept. The Hub stops while it runs and starts again. The certificate and the setup code stay as they are.</string>
+    <string name="settings_restore_pg_code">The certificate and the setup code stay as this Hub has them.</string>
+    <string name="settings_restore_pg_command">The backup of a Hub on PostgreSQL is not restored from this page on a Hub that is not on PostgreSQL yet. Switch the old Hub off and leave it off, then type on this Hub: `sudo spoolwarden restore &lt;file>`.</string>
+    <string name="settings_restore_pg_new">The backup of a Hub on PostgreSQL is not restored from this page on a Hub that is not on PostgreSQL yet. Upload it here and the page says how to restore it.</string>
+    <string name="settings_restore_pg_older">This Hub is on PostgreSQL and this backup is from before PostgreSQL, so it is not restored here. Nothing was changed. Restore it on a Hub that is not on PostgreSQL, with `sudo spoolwarden restore &lt;file>`.</string>
+    <string name="settings_restore_pg_other">This backup is of another Hub, so it is not restored over this one. Nothing was changed. To move that Hub, run `sudo ./install.sh --modules server,enterprise --restore BACKUP --password-file FILE` on a machine with no Hub installed, with `--key-file FILE` for that Hub\'s exported enterprise master key.</string>
+    <string name="settings_restore_pg_data">A backup of a Hub on PostgreSQL is not restored over this Hub: it holds data of its own, or is not set up for PostgreSQL. Nothing was changed. Run `sudo ./install.sh --modules server,enterprise --restore BACKUP --password-file FILE` on a machine with no Hub installed, with `--key-file FILE` for the exported enterprise master key of the backup\'s Hub.</string>
+    <string name="settings_restore_pg_key">This Hub\'s enterprise master key is not the one of the backup, or it has none. Nothing was changed. Import it with `sudo spoolwarden enterprise key-import FILE`, then upload the backup again. If that key is lost for good, copy the backup to this Hub and type `sudo spoolwarden restore &lt;file> --without-sealed-secrets`.</string>
+    <string name="settings_restore_pg_kept">The database an earlier restore kept is still there. Nothing was changed. Once that restore is confirmed, remove it with `sudo spoolwarden restore --drop-kept`, then upload the backup again.</string>
+    <string name="settings_restore_pg_replaces">This replaces the database and the files of this Hub. The database from before is kept beside it.</string>
+    <string name="settings_restore_remote">This Hub\'s PostgreSQL server is a remote one: its operator restores it, so no restore is offered here.</string>
     <!-- 1=host 2=created -->
     <string name="settings_restore_short">Backup of %1$s made %2$s</string>
     <string name="settings_restore_step1">Choose a backup zip</string>
@@ -2412,7 +2605,8 @@
     </plurals>
     <string name="common_value_none">none</string>
     <string name="settings_restore_summary_other_host">The backup is from another computer name: the Hub gets a new certificate, so phones and Slicer Sync pair again. Tag Readers set up for this Hub must be set up again.</string>
-    <string name="settings_restore_summary_other_hub">another Hub</string>
+    <string name="settings_restore_summary_maybe_old_hub">This backup does not say which machine made it. If it came from another Hub, switch that Hub off and leave it off: two Hubs would both send work to the same printers.</string>
+    <string name="settings_restore_summary_unrecorded">not recorded</string>
     <string name="settings_restore_summary_replaces">This replaces the spools, settings, printers and pairings on this Hub. What is here now is saved as a backup first.</string>
     <!-- 1=list -->
     <string name="settings_restore_summary_etc_files">Configuration files: %1$s</string>
@@ -2615,6 +2809,12 @@
     </plurals>
     <string name="add_search_label">Find a filament you already have</string>
     <string name="add_tag_conflict">Nothing was added.</string>
+    <string name="add_without_tag">Add without the tag</string>
+    <string name="add_save_older_hub">This Hub is older and cannot finish your last Add. Look at the spool list first: the spools may already be there. Then discard or add again.</string>
+    <string name="add_open_save">Your last Add has no answer yet. Try again: the Hub will not add these spools twice.</string>
+    <string name="add_open_discard_body">These spools may be in the list already. Check the list before you add them again.</string>
+    <string name="add_save_not_kept">This phone cannot store the Add, so nothing was sent. Free some space and try again.</string>
+    <string name="save_finishing">Saved. The Hub is still writing the history.</string>
     <string name="add_wait_reader">Wait for the Label Reader.</string>
     <string name="add_added_check_recent">Check them in Recently added</string>
     <!-- 1=count -->
@@ -2628,6 +2828,8 @@
         <item quantity="one">Added %1$d spool.</item>
         <item quantity="other">Added %1$d spools.</item>
     </plurals>
+    <string name="inventory_port_page_link">Open the Hub</string>
+    <string name="inventory_port_page_text">This address is for printers. Your spools are on the Spoolwarden Hub.</string>
     <string name="printer_address_bambu_help">e.g. 192.0.2.40 or printer.local</string>
     <string name="printer_address_bambu_label">IP address or name</string>
     <string name="printer_address_code_help">The Hub needs it again when the address changes. On the printer: Settings > Network/LAN > Access Code.</string>
@@ -2870,8 +3072,6 @@
     <!-- 1=left -->
     <string name="printer_slot_left">%1$s g left</string>
     <string name="printer_stopped_line">Stopped.</string>
-    <!-- 1=name 2=current 3=target -->
-    <string name="printer_temperature">%1$s %2$s / %3$s °C</string>
     <!-- 1=hours 2=minutes -->
     <string name="printer_time_hours">%1$s h %2$s min</string>
     <!-- 1=minutes -->
@@ -2886,6 +3086,8 @@
     <string name="printers_slot_sr">%1$s %2$s %3$s, %4$s %% left</string>
     <!-- 1=slot -->
     <string name="printers_slot_sr_empty">%1$s empty</string>
+    <!-- 1=slot -->
+    <string name="printers_slot_sr_unknown">%1$s not known</string>
     <!-- 1=slot 2=name 3=hex 4=grams -->
     <string name="printers_slot_sr_grams">%1$s %2$s %3$s, %4$s g left</string>
     <string name="printers_fix_klippy_not_ready">Klipper is not ready on the printer. Check it in Mainsail or Fluidd.</string>
@@ -2939,6 +3141,7 @@
     <string name="printer_set_not_pinned">Not pinned</string>
     <string name="printer_set_readonly">Read-only here: printer changes from the public address are off. Open this page on the home address to add, change or forget a printer, or allow them on the Hub page under Settings.</string>
     <string name="settings_alerts_blocked">Notifications are blocked for this site. Allow them in the phone\'s settings.</string>
+    <string name="settings_alerts_forgotten">The Hub no longer knows this browser\'s notifications. Switch them on again.</string>
     <string name="settings_alerts_default_title">Printer</string>
     <string name="settings_alerts_on">On: this phone gets alerts.</string>
     <string name="settings_alerts_sent">Sent.</string>
@@ -2987,7 +3190,7 @@
     <!-- 1=name -->
     <string name="signin_heading">Allow %1$s?</string>
     <string name="signin_hide">Hide passphrase</string>
-    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
+    <string name="signin_not_set">No passphrase is set on the Hub yet. Set one on the Hub page under Settings > Security, Web passphrase, or run `sudo spoolwarden web passphrase` on the Hub.</string>
     <string name="signin_outside">Sign-in is only available from the home network.</string>
     <string name="signin_passphrase">Passphrase</string>
     <string name="signin_show">Show passphrase</string>
@@ -3001,6 +3204,7 @@
     <string name="signin_admin_code">Authenticator code (if the account has one)</string>
     <string name="signin_admin_code_needed">Enter the code from the administrator\'s authenticator app.</string>
     <string name="signin_admin_wrong">The Hub did not accept that administrator sign-in.</string>
+    <string name="hub_admin_ip_denied">This computer\'s address is not on the Hub\'s admin allow-list. Use a computer on the list, or clear the list on the Hub: sudo spoolwarden enterprise clear-allowlist</string>
     <string name="signin_admin_ip_denied">This administrator may not sign in from this computer\'s address (the Hub\'s admin allow-list).</string>
     <string name="signin_admin_not_admin">Only an administrator of this Hub may allow this.</string>
     <string name="signin_admin_unreachable">The Hub did not answer. Try again in a moment.</string>
@@ -3369,7 +3573,7 @@
     <string name="add_read_colour_none">Colour: no name found</string>
     <string name="add_row_no_brand">No brand</string>
     <string name="add_card_colour_pick">Pick a colour</string>
-    <string name="add_card_price_error">Enter a price above 0.</string>
+    <string name="add_card_price_error">Enter a price of 0 or more, or leave this empty.</string>
     <string name="add_card_grams_plain">Enter grams as a plain number, e.g. 1000.</string>
     <!-- 1=number 2=field 3=message -->
     <string name="add_bar_field_error">Spool %1$s, %2$s: %3$s</string>
@@ -3488,6 +3692,17 @@
     <string name="presets_pc_failure">Slicer Sync failed: %1$s</string>
     <!-- 1=time 2=text -->
     <string name="presets_pc_failure_at">Slicer Sync failed (%1$s): %2$s</string>
+    <string name="presets_wait_next_sync">Waiting for the PC\'s next sync: Slicer Sync runs every 10 minutes while Bambu Studio is closed, and the build follows its upload</string>
+    <string name="presets_wait_orca_off">Slicer Sync found no Bambu Studio on its PC, and Orca Slicer presets are off on this Hub. For Bambu Lab printers, run on the Hub: sudo spoolwarden config set presets_orca on. For other printers, list them in a file and run: sudo spoolwarden config set slicer_printers --file printers.json (the user guide shows the file). Slicer Sync then sends Orca Slicer\'s presets at its next run</string>
+    <string name="presets_wait_orca">Slicer Sync found no Bambu Studio on its PC. Waiting for it to send Orca Slicer\'s presets</string>
+    <string name="presets_slot_needs_studio">Slicer Sync found no Bambu Studio on its PC, so there is no preset to set a Bambu AMS slot with. Install Bambu Studio on that PC, or open it once if it is installed, and let Slicer Sync run.</string>
+    <string name="presets_wait_pc">No Bambu Studio presets yet. Set up Slicer Sync on your PC; it sends them at its first run</string>
+    <string name="presets_wait_pc_built">No PC is paired for Slicer Sync. Set up Slicer Sync on your PC so that your Slicer presets can be updated</string>
+    <string name="presets_wait_sync">Slicer Sync has not sent all its presets yet. Waiting for its next run; if this stays, see the Slicer Sync log on that PC</string>
+    <!-- 1=pc 2=date -->
+    <string name="presets_wait_stale">Waiting for %1$s: it has not synced since %2$s. Check that this PC is on and that Slicer Sync runs there</string>
+    <!-- 1=date -->
+    <string name="presets_wait_stale_unnamed">Waiting for your PC: it has not synced since %1$s. Check that it is on and that Slicer Sync runs there</string>
     <string name="presets_status_unavailable">Slicer preset status is not available right now.</string>
     <string name="presets_sync_not_set_up">Slicer Sync is not set up</string>
     <string name="presets_result_build_requested">Build requested. The Hub builds the presets within a minute or two.</string>
@@ -3648,6 +3863,7 @@
     <!-- 1=action 2=setting -->
     <string name="printer_set_button_name">%1$s: %2$s</string>
     <string name="printer_slot_unknown">Filament not identified</string>
+    <string name="printer_slot_not_known">The printer does not say whether a spool is in this slot. Load a spool here to record it.</string>
     <string name="printer_unknown_text">This printer is not set up on this Hub. It may have been forgotten.</string>
     <string name="printer_unknown_title">No such printer</string>
     <!-- 1=id 2=name -->
@@ -3681,6 +3897,8 @@
     <string name="printer_usage_empty">Nothing logged in the last 7 days.</string>
     <!-- 1=grams 2=job 3=slot -->
     <string name="printer_usage_headline">%1$s g · %2$s · %3$s</string>
+    <!-- 1=id -->
+    <string name="printer_usage_note_amount_unknown">spool %1$s: the Hub does not know how much was taken off it, or whether any was; check its weight</string>
     <string name="printer_usage_note_logged">logged only</string>
     <string name="printer_usage_note_no_spool">no spool in that slot, nothing taken off</string>
     <!-- 1=reason -->
@@ -3691,11 +3909,37 @@
     <string name="printer_usage_reason_file_not_found">print file not found on the printer</string>
     <string name="printer_usage_reason_no_mapping">the printer didn\'t say which slots it used</string>
     <string name="printer_usage_reason_no_slice_info">the print file has no filament amounts</string>
+    <string name="printer_usage_reason_number_reused">another spool had this number before, and this spool is not placed on this printer</string>
     <string name="printer_usage_reason_plate_not_found">the printed plate was not in the print file</string>
+    <string name="printer_usage_reason_print_repeated">the printer reported the same print again, and its first entry counts</string>
     <string name="printer_usage_reason_printer_unreachable">the printer could not be reached</string>
+    <string name="printer_usage_reason_spool_changed">that spool is gone or was replaced, so this came off no spool</string>
     <string name="printer_usage_reason_spoolman_failed">The inventory refused the change</string>
     <string name="printer_usage_reason_spoolman_unreachable">The inventory could not be reached</string>
     <string name="printer_usage_reason_unmapped_slot">that slot isn\'t in the slot map: run Map slots</string>
+    <string name="printer_usage_note_interrupted">the Hub stopped before it knew what this print used; nothing was taken off</string>
+    <string name="printer_usage_note_failed">an error in the Hub stopped the calculation for this print; nothing was taken off</string>
+    <string name="printer_usage_note_unsaved">not saved yet: the Hub cannot write its files. It keeps this print in memory and tries again; nothing is taken off before that. If the Hub stops first, only its log has the amounts</string>
+    <string name="printer_usage_note_uncertain">not known whether this was taken off the spool: check its weight and settle it on the Hub page or in the web app</string>
+    <string name="printer_usage_note_waiting">not taken off yet: it waits for the inventory or for another entry of this spool</string>
+    <string name="printer_usage_note_other_spool">not taken off yet: the Hub could not settle this print when it ended, and the spool in that slot may not be the one it used. Check the spools, then settle it on the Hub page or in the web app</string>
+    <string name="printer_usage_note_print_repeated">not taken off yet: the printer reported this file again, and the Hub cannot tell whether it was printed twice. One print: choose Taken off. Printed again: choose Not taken off. Do it on the Hub page or in the web app</string>
+    <string name="printer_usage_note_not_counted">in no total: the printer reported this file more than once, and that may be one print</string>
+    <!-- 1=answer 2=grams 3=job -->
+    <string name="printer_usage_settle_name">%1$s: %2$s g, %3$s</string>
+    <string name="printer_usage_settle_not_taken">Not taken off</string>
+    <!-- 1=grams 2=id 3=job 4=slot 5=time -->
+    <string name="printer_usage_settle_not_taken_body">Are the %1$s g still on spool %2$s? (%3$s, %4$s, %5$s) They are then taken off now, once.</string>
+    <string name="printer_usage_settle_not_taken_confirm">Take it off now</string>
+    <string name="printer_usage_settle_taken">Taken off</string>
+    <!-- 1=grams 2=id 3=job 4=slot 5=time -->
+    <string name="printer_usage_settle_taken_body">Are the %1$s g already off spool %2$s? (%3$s, %4$s, %5$s) The spool\'s weight stays as it is.</string>
+    <string name="printer_usage_settle_taken_confirm">It was taken off</string>
+    <string name="printer_usage_settle_title">Was it taken off the spool?</string>
+    <!-- 1=grams 2=id -->
+    <string name="printer_usage_settled_now">%1$s g taken off spool %2$s.</string>
+    <!-- 1=grams 2=id -->
+    <string name="printer_usage_settled_taken">Noted: %1$s g were already off spool %2$s.</string>
     <string name="printer_usage_title">Filament used (last 7 days)</string>
     <!-- 1=grams 2=job 3=slot 4=time -->
     <string name="printer_usage_undo_body">Put %1$s g back on the spool? (%2$s, %3$s, %4$s)</string>
@@ -3910,6 +4154,8 @@
     <string name="spool_sealed_total">Sealed · %1$s g</string>
     <string name="spool_state_opened">Opened</string>
     <string name="spool_update_weight">Update weight</string>
+    <!-- 1=gross 2=tare -->
+    <string name="spool_weight_below_tare">The weight you entered (%1$s g) is less than the empty spool (%2$s g). Weigh the spool with the filament and enter the total.</string>
     <string name="spool_weight_hint">Put the spool on the scale and type what it shows.</string>
     <string name="spool_weight_need_preview">Enter the weight to see the result first.</string>
     <!-- 1=left 2=now -->
@@ -3938,7 +4184,7 @@
     <string name="tag_own_replaced">This spool already has a tag. Linking this one replaces it.</string>
     <string name="tag_link_button">Link tag</string>
     <!-- 1=tag -->
-    <string name="tag_link_line">Tag %1$s is linked to this spool.</string>
+    <string name="tag_link_line">Tag %1$s will be linked to this spool.</string>
     <string name="tag_link_linking">Linking…</string>
     <string name="tag_link_sealed">Link to a sealed spool</string>
     <string name="tag_link_title">Link this tag?</string>
@@ -3954,6 +4200,28 @@
     <string name="tag_unlinked_title">This tag is not linked to a spool yet</string>
     <!-- 1=name -->
     <string name="cli_access_code_saved">Saved the Access Code of %1$s.</string>
+    <string name="cli_database_unreachable">database unreachable: what the Hub keeps in it was not read</string>
+    <string name="cli_database_unreachable_fix">start PostgreSQL, then run the command again</string>
+    <string name="cli_database_unreachable_fix_remote">check that the database server is running and can be reached from this Hub, then run the command again</string>
+    <!-- 1=count 2=reason -->
+    <string name="cli_events_not_recorded">the change was made, but %1$d event log entries were not recorded: %2$s</string>
+    <string name="cli_events_not_recorded_fix">check that the Hub is running (sudo spoolwarden status); the command is not repeated, so the entries stay missing</string>
+    <!-- 1=count -->
+    <string name="cli_events_unconfirmed">the change was made, but the Hub did not answer in time about %1$d event log entries: they may or may not be recorded</string>
+    <string name="cli_events_unconfirmed_fix">look later with sudo spoolwarden events; the command is not repeated</string>
+    <string name="cli_events_reason_down">the Hub is not running or does not answer</string>
+    <!-- 1=detail -->
+    <string name="cli_events_reason_key">this command could not read the Hub\'s key (%1$s)</string>
+    <string name="catalog_token_hub_no_database">the stored GitHub token was not used: the Hub could not read it from the database</string>
+    <string name="catalog_token_hub_no_key">the stored GitHub token was not used: the Hub has no key to open it</string>
+    <string name="catalog_token_hub_unreachable">the stored GitHub token was not used: the Hub, which opens it, could not be reached</string>
+    <!-- 1=detail -->
+    <string name="cli_events_reason_refused">the Hub refused them (%1$s)</string>
+    <!-- 1=kinds -->
+    <string name="cli_events_security_not_recorded">the change was made, but this security event is not in the log: %1$s</string>
+    <!-- 1=kinds -->
+    <string name="cli_events_unlisted_not_recorded">the change was made, but this event is not in the log: %1$s</string>
+    <string name="cli_events_unpair_fix">to have an unpairing in the log, unpair devices on the Hub\'s web page</string>
     <string name="cli_action_access_code">replace Access Code</string>
     <string name="cli_action_address">change address</string>
     <string name="cli_action_api_key">set or replace Moonraker API key</string>
@@ -4250,6 +4518,8 @@
     <string name="cli_kind_edited_by_hand">edited by hand</string>
     <string name="cli_kind_revised_by_ai">revised by AI</string>
     <string name="cli_klipper_add_on_intro">Installs the spool macros and Spoolwarden\'s Moonraker settings on a Klipper printer. Run these on the printer:</string>
+    <!-- 1=hub 2=release -->
+    <string name="cli_klipper_add_on_release">This Hub runs a build from unstable (%1$s), which has no add-on of its own: these commands install the one of the published release %2$s.</string>
     <string name="cli_label_error">Error:</string>
     <string name="cli_label_fix">Fix:</string>
     <string name="cli_label_next">Next:</string>
@@ -4315,7 +4585,7 @@
     <string name="cli_pair_code">Pairing code: %1$s</string>
     <!-- 1=time 2=minutes -->
     <string name="cli_pair_expires">Expires at %1$s (in %2$s min).</string>
-    <string name="cli_pair_fingerprint">Certificate fingerprint (the phone asks for two groups of it):</string>
+    <string name="cli_pair_fingerprint">Certificate fingerprint, all on the phone (\"It matches\" / \"It does not match\"):</string>
     <string name="cli_pair_instruction">Open the Spoolwarden app and scan this code, or type the pairing code.</string>
     <string name="cli_pair_slicer_sync">Paste this link into the Slicer Sync when it asks:</string>
     <!-- 1=time -->
@@ -4816,6 +5086,16 @@
     <!-- 1=reason -->
     <string name="storage_preview_failed">Could not update the numbers above. %1$s</string>
     <string name="storage_job_waited">The Hub is still saving the locations. Check again in a moment; the save may have finished.</string>
+    <string name="storage_job_waiting">No answer from the Hub. Waiting for it to say how the save ended.</string>
+    <string name="storage_result_unknown">It is not known whether the last save finished. Reload the page to see the saved list.</string>
+    <string name="storage_import_unknown">It is not known whether the import finished. Reload the page to see the saved list.</string>
+    <string name="storage_last_saved">The last change is saved.</string>
+    <string name="storage_import_saved">The import is saved.</string>
+    <!-- 1=reason -->
+    <string name="storage_list_unread">The new list could not be read. %1$s Reload the page before the next change.</string>
+    <string name="storage_list_old">This page still has an older list, and open changes are not saved. Reload the page, then make them again.</string>
+    <string name="storage_read_no_answer">The Hub did not answer.</string>
+    <string name="storage_old_list_refused">Nothing was saved. This page has an older list than the Hub. Reload the page, then make the change again.</string>
     <!-- 1=from 2=to 3=count -->
     <plurals name="storage_renamed">
         <item quantity="one">Renamed %1$s to %2$s. %3$d spool updated.</item>
@@ -4831,14 +5111,19 @@
     <string name="storage_reason_overflow_none">no place takes %1$s automatically</string>
     <!-- 1=location 2=why -->
     <string name="storage_reason_frame">%1$s (%2$s, since no location was given)</string>
+    <string name="storage_error_inventory_identity">The Hub could not verify the inventory or the affected spools.</string>
+    <string name="storage_error_inventory_mismatch">The inventory or a spool no longer matches the recorded rename.</string>
+    <string name="storage_fix_review_inventory">Ask an administrator to compare the original inventory and spool records with the current locations before saving. If the rename cannot be finished, use Discard rename in Checks: the spools stay where they are.</string>
     <string name="storage_error_rename_unfinished">A rename of storage locations is not finished.</string>
-    <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first.</string>
+    <string name="storage_fix_rename_unfinished">Save the storage locations again; the Hub finishes the rename first. If that fails, use Discard rename in Checks: the spools stay where they are.</string>
     <!-- 1=reason -->
     <string name="storage_error_resume_failed">The unfinished rename of storage locations could not be finished (%1$s).</string>
     <string name="storage_fix_resume_failed">Check that the inventory is running, then save again. Nothing else was saved.</string>
+    <string name="storage_fix_refused">Save again when that is settled. Nothing else was saved.</string>
     <string name="storage_error_busy">Another change to the storage locations is still running. Try again when it is done.</string>
     <string name="storage_nothing_more_saved">Nothing more was saved.</string>
     <string name="storage_error_list_shape">Send the whole list as locations.</string>
+    <string name="storage_error_job_id">The save has a job ID in the wrong form. Nothing was saved. Reload the page, then try again.</string>
     <string name="storage_fix_list_shape">Send {locations: [...]}, every location in fill order.</string>
     <string name="storage_error_row_object">Each location must be an object.</string>
     <string name="storage_fix_row_object">Send name, type, fill and the other fields.</string>
@@ -5155,6 +5440,29 @@
     <string name="settings_rule_pending">Pending</string>
     <string name="settings_rule_claimed">Claimed</string>
     <string name="settings_rule_denied">Denied</string>
+    <string name="settings_rule_reason_rule_changed">The rule was changed, switched off or removed.</string>
+    <string name="settings_rule_reason_event_gone">The event behind it was changed or is no longer kept.</string>
+    <string name="settings_rule_reason_too_old">The event was too old to act on.</string>
+    <string name="settings_rule_reason_not_allowed">The action was not allowed.</string>
+    <string name="settings_rule_reason_owner_missing">The rule\'s action or trigger is no longer there.</string>
+    <string name="settings_rule_reason_restored">It was still waiting when a backup was restored.</string>
+    <string name="settings_rule_reason_failed">Not finished. The action may have run and is not run again.</string>
+    <string name="settings_rule_reason_too_many">The limit of rule alerts for one hour was reached. Further alerts are not sent.</string>
+    <string name="settings_rule_reason_uncertain">No clear answer: the alert may have been sent. It is not sent again.</string>
+    <string name="settings_rule_discard">Discard</string>
+    <string name="settings_rule_discard_title">Discard this entry?</string>
+    <!-- 1=event 2=rule -->
+    <string name="settings_rule_discard_ask_claimed">Event %1$s, rule %2$s: the action may already have run. Discarding removes the entry only; it does not undo the action and does not run it again.</string>
+    <!-- 1=event 2=rule -->
+    <string name="settings_rule_discard_ask_denied">Event %1$s, rule %2$s: the action was denied and did not run. Discarding removes the entry; the action is not run.</string>
+    <string name="settings_rule_discard_waiting">This entry is still waiting to run and cannot be discarded.</string>
+    <string name="settings_rule_discard_running">The action may still be running, try again later.</string>
+    <string name="settings_rule_discard_busy">The rule queue is in use, try again later.</string>
+    <string name="settings_rule_discard_unrecorded">The entry stays: discarding it could not be recorded.</string>
+    <string name="cli_rule_discard_missing">There is no such entry in the rule queue.</string>
+    <string name="cli_rule_discard_file">On this Hub only the setup page can discard an entry: Settings > Alerts > Inspect rule queue.</string>
+    <!-- 1=event 2=rule -->
+    <string name="cli_rule_discarded">Discarded the entry for event %1$s, rule %2$s.</string>
     <string name="settings_alerts_recent">Recent alerts</string>
     <string name="settings_alerts_phone_hint">Android shows a small permanent notification while Spoolwarden watches the Hub.</string>
     <string name="alerts_watching_title">Watching the Hub for alerts</string>
@@ -5204,6 +5512,8 @@
     <string name="port_dialog_body">Pair your phones and the Slicer Sync PC again. A Weigh Station on another machine must be paired again. Tag Readers set up for this Hub must be set up again.</string>
     <!-- 1=port -->
     <string name="port_moving">Moving the Hub to port %1$s…</string>
+    <!-- 1=address -->
+    <string name="port_unverified_link">Open the Hub page (Unverified) %1$s</string>
     <!-- 1=port 2=address -->
     <string name="port_done">The Hub is on port %1$s: %2$s</string>
     <!-- 1=port -->
@@ -5364,6 +5674,11 @@
         <item quantity="one">%1$d device is out of date.</item>
         <item quantity="other">%1$d devices are out of date.</item>
     </plurals>
+    <!-- 1=count 2=names -->
+    <plurals name="check_devices_out_of_date_named">
+        <item quantity="one">%1$d device is out of date: %2$s.</item>
+        <item quantity="other">%1$d devices are out of date: %2$s.</item>
+    </plurals>
     <string name="check_devices_out_of_date_fix">see Devices on the Hub page</string>
     <string name="check_station_cert_changed">The Weigh Station\'s certificate is not the one the Hub trusts.</string>
     <!-- 1=unit -->
@@ -5396,6 +5711,8 @@
     <string name="devices_kind_version">%1$s · %2$s</string>
     <!-- 1=version 2=newest -->
     <string name="devices_ood_station">Out of date (%1$s; the Hub is %2$s). On that machine: sudo spoolwarden update</string>
+    <!-- 1=version 2=newest -->
+    <string name="devices_ood_station_unstable">Out of date (%1$s; the newest release is %2$s). On that machine: sudo spoolwarden update</string>
     <string name="devices_panel_usb">Panel: on USB</string>
     <string name="devices_panel_wifi">Panel: on Wi-Fi</string>
     <!-- 1=version -->
@@ -5433,6 +5750,7 @@
     <!-- 1=min 2=max -->
     <string name="devices_setting_number">Enter a number from %1$s to %2$s.</string>
     <string name="devices_setting_number_any">Enter a number.</string>
+    <string name="devices_setting_as_on_reader">As set on the reader</string>
     <string name="settings_reader_cert_fp">Certificate fingerprint</string>
     <string name="settings_reader_cert_changed">The Label Reader\'s certificate changed.</string>
     <string name="settings_reader_cert_old">Old fingerprint</string>
@@ -5842,6 +6160,11 @@
     <string name="hub_unknown_export">unknown export set: %1$s</string>
     <string name="hub_csv_too_large">the CSV file is larger than the page takes</string>
     <string name="hub_csv_not_utf8">the CSV file must be UTF-8 text</string>
+    <string name="hub_inventory_unreachable">the inventory is not reachable</string>
+    <string name="hub_inventory_no_answer">the inventory gave no answer in time</string>
+    <string name="hub_inventory_change_refused">the inventory did not accept that change</string>
+    <string name="hub_inventory_change_failed">the inventory could not do that</string>
+    <string name="hub_inventory_read_failed">the inventory could not answer this request</string>
     <string name="hub_library_check_fields">check the highlighted fields</string>
     <string name="hub_library_missing_id">missing entry id</string>
     <string name="hub_library_no_such_entry">no such custom catalog entry</string>
@@ -5908,6 +6231,8 @@
     <string name="event_title_device_removed">Device removed: %1$s</string>
     <!-- 1=name -->
     <string name="event_text_device_removed">%1$s was removed.</string>
+    <!-- 1=name 2=days -->
+    <string name="event_text_device_removed_idle">%1$s was removed: not used for %2$s days.</string>
     <!-- 1=group -->
     <string name="event_title_settings_changed">Settings changed (%1$s)</string>
     <!-- 1=names -->
@@ -5935,11 +6260,17 @@
     <string name="event_title_usage_undone">Usage undone on %1$s</string>
     <!-- 1=grams 2=job -->
     <string name="event_text_usage_undone">Undid %1$s g on %2$s.</string>
+    <!-- 1=printer -->
+    <string name="event_title_usage_reported">Filament use reported by %1$s</string>
+    <!-- 1=grams 2=spool -->
+    <string name="event_text_usage_reported">%1$s g from spool %2$s; a report without a usage entry of its own.</string>
     <string name="event_title_record_changed">Intake record changed</string>
     <!-- 1=what -->
     <string name="event_text_record_changed">Record %1$s.</string>
     <string name="event_record_changed">changed</string>
     <string name="undo_why_changed_since">This changed again since, so it cannot be undone.</string>
+    <string name="undo_why_tag_save_pending">Another save is using this tag. Nothing was undone; try again in a minute.</string>
+    <string name="undo_why_tag_taken">Another spool has this tag now. Nothing was undone.</string>
     <string name="undo_why_too_old">This is older than 7 days, so it cannot be undone.</string>
     <string name="undo_why_already_undone">This was already undone.</string>
     <string name="undo_why_not_undoable">This cannot be undone.</string>
@@ -6007,6 +6338,43 @@
     <string name="csv_bad_type">type: Use bulk or containers.</string>
     <string name="csv_bad_fill">fill: Use none, any, or materials.</string>
     <string name="csv_left_out">left out</string>
+    <string name="csv_line_added_before">Already added</string>
+    <!-- 1=made 2=count -->
+    <string name="csv_line_added_part">%1$s of %2$d already added</string>
+    <string name="csv_import_no_answer">The inventory did not answer</string>
+    <!-- 1=made 2=total 3=row 4=reason -->
+    <string name="csv_import_stopped">The import stopped. Spools added: %1$s of %2$s. The first missing one is from row %3$s. Cause: %4$s. Import the same file again to add the rest. No spool is added twice.</string>
+    <!-- 1=made 2=total 3=row 4=reason -->
+    <string name="csv_import_partly">The import stopped. Spools added: %1$s of %2$s. The first missing one is from row %3$s. The inventory refused it: %4$s. Take the added spools out of the file, then import the rest.</string>
+    <!-- 1=made 2=total -->
+    <string name="csv_import_gone">This import cannot go on: spools from the earlier try are no longer in the inventory, or that try was ended. Spools known to be added: %1$s of %2$s. Check the spool list, then import a file with only the missing spools.</string>
+    <string name="csv_import_lost">The Hub did not answer, so some or all spools may be added. Choose the same file again to see what is there.</string>
+    <!-- 1=count -->
+    <string name="csv_import_some_there">Spools of this file that an earlier try added: %1$d. Only the rest is added now.</string>
+    <string name="csv_line_not_added">Not added</string>
+    <!-- 1=made 2=total 3=reason -->
+    <string name="csv_import_at_least">The import stopped. Spools added: at least %1$s of %2$s; the Hub could not count them in the inventory just now. Cause: %3$s. Import the same file again to add the rest. No spool is added twice.</string>
+    <!-- 1=date 2=count 3=times -->
+    <string name="csv_import_whole">This file was last imported on %1$s. Spools in that import: %2$d. Times this file was imported: %3$s. Nothing was added.</string>
+    <!-- 1=date 2=there 3=total 4=times -->
+    <string name="csv_import_ended">An import of this file on %1$s stopped and cannot be finished. Spools of it added: %2$s of %3$s. Times this file was imported: %4$s. Nothing more was added. Check the spool list, then import a file with only the missing spools.</string>
+    <!-- 1=date 2=there 3=total 4=times -->
+    <string name="csv_import_changed">This file was last imported on %1$s. The inventory has since been replaced or put back to an earlier state. Spools of that import found in the spool list now: %2$s of %3$s. Times this file was imported: %4$s. Nothing was added. If spools are missing, import a file with only those.</string>
+    <!-- 1=there 2=total 3=times -->
+    <string name="csv_import_old">This file was imported before, and the Hub no longer keeps the details. Spools of it that the Hub can still recognise in the spool list: %1$s of %2$s. Times this file was imported: %3$s. Nothing was added. Check the spool list before you add any of them.</string>
+    <!-- 1=count -->
+    <string name="csv_again_page">To add all spools of this file once more (%1$d), press “Add all %1$d again”.</string>
+    <!-- 1=count -->
+    <string name="csv_again_cli">To add all spools of this file once more (%1$d), run the command again with --again.</string>
+    <!-- 1=count -->
+    <string name="csv_again_api">To add all spools of this file once more (%1$d), send again=true.</string>
+    <!-- 1=count -->
+    <string name="csv_import_again_button">Add all %1$d again</string>
+    <string name="csv_import_no_again_cli">Leave out --again.</string>
+    <string name="csv_import_no_again_api">Send it without again=true: with it, all spools of the file can be added once more.</string>
+    <string name="csv_import_missing_fix">Check the spool list, then import a file with only the missing spools.</string>
+    <!-- 1=count 2=most -->
+    <string name="csv_too_many_spools">The file asks for %1$d spools. One file can add %2$s at most. Split it into smaller files.</string>
     <!-- 1=count 2=vendor 3=name 4=material 5=net -->
     <string name="csv_line_add_spools">Add %1$d × %2$s %3$s (%4$s, %5$s)</string>
     <!-- 1=count 2=vendor 3=name 4=material 5=net 6=location -->
@@ -6112,15 +6480,34 @@
     <!-- 1=n -->
     <string name="cli_import_ask_locations">Apply %1$s location changes?</string>
     <!-- 1=n -->
-    <string name="cli_import_ask_spools">Add %1$s spools?</string>
+    <string name="cli_import_ask_spools">Spools to add: %1$s. Add them?</string>
     <string name="cli_import_bad_csv">this is not a CSV file that Spoolwarden can read.</string>
     <!-- 1=add 2=change -->
     <string name="cli_import_done_locations">Added %1$s, changed %2$s locations.</string>
     <!-- 1=n 2=ids -->
-    <string name="cli_import_done_spools">Added %1$s spools: %2$s.</string>
+    <string name="cli_import_done_spools">Spools added: %1$s (%2$s).</string>
     <string name="cli_import_nothing">Nothing to add.</string>
     <!-- 1=total 2=ok 3=bad -->
     <string name="cli_import_summary">Checked %1$s rows: %2$s can be added, %3$s has problems.</string>
+    <!-- 1=reason 2=rows -->
+    <string name="cli_import_stopped">%1$s. Added before the import stopped: %2$s.</string>
+    <!-- 1=n 2=ids -->
+    <string name="cli_import_stopped_row">row %1$s (spools %2$s)</string>
+    <!-- 1=n 2=made 3=count 4=ids -->
+    <string name="cli_import_stopped_part">row %1$s (%2$s of %3$d, spools %4$s)</string>
+    <string name="cli_import_stopped_fix">take the rows that were added out of the file, and lower the count of a row that was added in part. Then run the same command again.</string>
+    <!-- 1=reason -->
+    <string name="cli_import_no_spool">%1$s. No spool was added.</string>
+    <!-- 1=reason -->
+    <string name="cli_import_no_location">%1$s. No location was changed.</string>
+    <string name="cli_import_again">run the same command again when that is settled.</string>
+    <!-- 1=n -->
+    <string name="cli_import_unknown">The result of row %1$s is not known: a spool of it may have been added.</string>
+    <string name="cli_import_unsure">look at the newest spools first, because the last request may have added one.</string>
+    <!-- 1=total 2=bad -->
+    <string name="cli_import_seen">Rows checked: %1$s, with problems: %2$s.</string>
+    <string name="cli_import_answer_lost">the Hub did not answer, so some or all spools may be added.</string>
+    <string name="cli_import_answer_lost_fix">run the same command again to see what is there.</string>
     <!-- 1=value -->
     <string name="cli_number_bad">%1$s is not a number.</string>
     <!-- 1=days -->
@@ -6224,6 +6611,7 @@
     <string name="cli_usage_empty_default">No filament used lately.</string>
     <string name="cli_usage_empty_month">No filament used this month.</string>
     <string name="cli_usage_no_spool">no spool</string>
+    <string name="cli_usage_not_counted">in no total</string>
     <string name="cli_usage_observed">seen only</string>
     <string name="cli_usage_undone">undone</string>
     <string name="cli_watch_no_state">No state yet.</string>
@@ -6285,7 +6673,7 @@
     <string name="station_voice_set_on_hub">Speaking and volume are set on the Hub.</string>
     <string name="voice_apps_readonly">Change the voice on the Hub page.</string>
     <string name="voice_busy">The Weigh Station is in use. Try again when it is idle.</string>
-    <string name="voice_change_at_home">Change this at home.</string>
+    <string name="public_changes_off">Changes from the public address are off. You can allow them on the Hub page, under Security.</string>
     <string name="voice_no_answer">The Weigh Station did not answer.</string>
     <string name="voice_no_station">This Hub has no Weigh Station.</string>
     <string name="voice_not_saved">The voice settings could not be saved.</string>
@@ -6479,7 +6867,7 @@
     <!-- 1=engine -->
     <string name="settings_corr_read_by">Read by %1$s</string>
     <string name="settings_corr_record_gone">This record is no longer kept.</string>
-    <string name="settings_corr_photos_gone">The photos of this correction are no longer on the Hub.</string>
+    <string name="settings_corr_photo_failed">A photo waiting to be sent cannot be shown, so nothing can be sent. Remove that correction, or reload this page.</string>
     <!-- 1=reason -->
     <string name="settings_corr_not_waiting">Not waiting: the reader did not take this correction. %1$s</string>
     <string name="settings_corr_not_waiting_plain">Not waiting: the reader did not take this correction.</string>
@@ -6509,7 +6897,7 @@
         <item quantity="one">Send %1$d correction?</item>
         <item quantity="other">Send %1$d corrections?</item>
     </plurals>
-    <string name="settings_corr_send_body">The photos and values in this list go to the project maintainer for review, to improve the Label Reader. This cannot be taken back.</string>
+    <string name="settings_corr_send_body">The photos, values and notes in this list go to the project maintainer for review, to improve the Label Reader. Each correction also carries its number and time, and the package the Label Reader\'s public key, the same in every send. This cannot be taken back.</string>
     <string name="settings_corr_send_confirm">Send</string>
     <!-- 1=count -->
     <plurals name="settings_corr_sending">
@@ -6524,6 +6912,12 @@
     <!-- 1=reason -->
     <string name="settings_corr_not_sent">Could not send. %1$s The corrections are still waiting.</string>
     <string name="settings_corr_not_sent_plain">Could not send. The corrections are still waiting.</string>
+    <string name="settings_corr_send_off">Share corrections is off, so nothing can be sent.</string>
+    <!-- 1=values -->
+    <string name="settings_corr_kept">Also sent, unchanged: %1$s</string>
+    <!-- 1=limit -->
+    <string name="settings_corr_too_many">More than %1$s corrections are waiting, and this page sends at most %1$s at once. Remove some, or send them all with the command: sudo spoolwarden label-reader corrections send</string>
+    <string name="settings_corr_send_unknown">The result is unknown: the recipient may already have these corrections. Sending them again can deliver them twice.</string>
     <string name="settings_corr_set_failed">The reader could not be set. See the log.</string>
     <!-- 1=order 2=count -->
     <plurals name="settings_state_reader_waiting">
@@ -6713,6 +7107,11 @@
     <string name="settings_language_title">Language</string>
     <string name="settings_language_helper">Automatic uses this phone\'s language if the app has it, otherwise the Hub\'s language.</string>
     <string name="settings_language_machine_translated">(machine-translated)</string>
+    <!-- 1=name -->
+    <string name="settings_language_saved">Language choice saved: %1$s.</string>
+    <string name="settings_language_later">The new language appears when the page is loaded again. Anything not saved on this page is lost then.</string>
+    <string name="settings_language_reload">Reload now</string>
+    <string name="settings_language_no_cookie">This choice has no effect: this browser does not keep cookies for this address. Allow cookies for it, then choose the language again.</string>
     <string name="spool_weight_hint_empty">Type the weight with the spool to update it.</string>
     <string name="spool_weight_hint_invalid">Type a weight in grams, more than 0.</string>
     <string name="spool_tare_invalid">Empty spool weight must be more than 0 g</string>
@@ -6868,6 +7267,7 @@
     <string name="history_by">by %1$s</string>
     <string name="history_undo_put_back">Put back.</string>
     <string name="history_undo_changed_since">This changed again since, so it cannot be undone.</string>
+    <string name="history_undo_tag_save_pending">Another save is using this tag. Nothing was undone; try again in a minute.</string>
     <string name="history_undo_too_old">This is too old to be undone.</string>
     <string name="history_undo_already_undone">This was already put back.</string>
     <string name="history_undo_not_undoable">This cannot be undone.</string>
@@ -6931,7 +7331,7 @@
     <string name="voice_test_no_answer">The Weigh Station did not answer.</string>
     <string name="voice_test_busy">The Weigh Station is in use. Try again when it is idle.</string>
     <string name="voice_test_off">Speaking is switched off.</string>
-    <string name="voice_at_home">Change this at home.</string>
+    <string name="public_changes_printers_only">On for printers only. Alerts and voice cannot be changed here until you allow them on the Hub page, under Security.</string>
     <string name="topbar_hub_page">Hub page</string>
     <string name="hub_screen_title">Hub</string>
     <string name="hub_only_at_home">Only at home.</string>
@@ -7125,6 +7525,8 @@
     <string name="hook_help">Each delivery includes its ID, event kind, event ID and timestamp. Verify the HMAC-SHA256 signature over the exact request body. Use the idempotency key to recognize retries.</string>
     <!-- 1=key -->
     <string name="hook_key">Save this signing key now: %1$s</string>
+    <string name="hook_blocked">This Hub\'s network block refuses this address, so nothing reaches it. To open it, turn off Private addresses only under Settings > Security.</string>
+    <string name="hook_blocked_enterprise">This Hub\'s network block refuses this address, so nothing reaches it. This address cannot be used while Enterprise is on.</string>
     <string name="hook_disable">Disable subscription</string>
     <string name="hook_disabled">Subscription disabled</string>
     <string name="hook_save">Save subscription and generate signing key</string>
@@ -7234,6 +7636,9 @@
     <string name="adv_swap">Allow manual spool swaps</string>
     <string name="adv_rank">Find compatible spools</string>
     <string name="adv_stock">Advisory physical stock. Job commitments are unavailable.</string>
+    <string name="adv_stock_net">Stock without the filament reserved for print jobs.</string>
+    <!-- 1=grams -->
+    <string name="adv_reserved">%1$s g reserved for print jobs</string>
     <string name="adv_order">Ranked by exact product, opened-spool preference, earliest known expiry and age, preferred location, usable mass, then spool ID.</string>
     <!-- 1=expiry 2=age -->
     <string name="adv_dates">Expiry %1$s · Age reference %2$s</string>
@@ -7274,6 +7679,8 @@
     <string name="passport_delta">Weight change: %1$s g</string>
     <!-- 1=earliest -->
     <string name="passport_coverage">Earliest linked record: %1$s. Earlier history may be missing.</string>
+    <!-- 1=earliest -->
+    <string name="passport_coverage_complete">Records start when this spool was added: %1$s.</string>
     <string name="passport_unbound">Some older records have no inventory source and cannot be linked to this spool.</string>
     <string name="draft_defaults_invalid">Enter a positive net weight, a whole spool count and up to 100 characters for material.</string>
     <string name="draft_defaults_title">Defaults for new spools on this browser</string>
@@ -7324,6 +7731,12 @@
     <string name="alerts_type_humidity">High humidity</string>
     <string name="alerts_type_setup_code">Setup code used in place of a sign-in</string>
     <string name="alerts_type_admin_login_lost">No administrator can sign in any more</string>
+    <string name="alerts_type_rule">Alerts from your rules</string>
+    <!-- 1=rule 2=event -->
+    <string name="alert_text_rule">Rule %1$s, set off by event %2$s.</string>
+    <!-- 1=rule 2=event 3=subject -->
+    <string name="alert_text_rule_about">Rule %1$s, set off by event %2$s: %3$s.</string>
+    <string name="alert_text_rule_held">Further rule alerts are not sent for up to an hour.</string>
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>
@@ -7336,6 +7749,19 @@
     <!-- 1=count 2=spools -->
     <string name="analytics_orders_summary">%1$d orders saved (%2$s spools).</string>
     <string name="analytics_orders_empty">No filament orders imported yet.</string>
+    <!-- 1=file -->
+    <string name="analytics_orders_damaged">The saved order history %1$s is damaged or cannot be read. Imports are refused until it is replaced or repaired.</string>
+    <string name="analytics_orders_replace_btn">Replace the damaged file</string>
+    <string name="analytics_orders_replace_title">Replace the damaged order history?</string>
+    <string name="analytics_orders_replace_body">The damaged file is kept under another name. The new history holds only the orders pasted here; other orders, shown ones too, are left out of it.</string>
+    <!-- 1=file -->
+    <string name="analytics_orders_kept">The damaged file is kept as %1$s.</string>
+    <!-- 1=file -->
+    <string name="analytics_orders_folder">%1$s is a folder, not the order history file. Imports are refused until the folder is moved away or removed.</string>
+    <string name="analytics_orders_readable">The order history is readable again, so nothing was replaced. Your pasted orders are still here: choose Import orders to add them.</string>
+    <string name="analytics_orders_missing">The order history file is missing, so there was nothing to replace. Your pasted orders are still here: choose Import orders to add them.</string>
+    <string name="analytics_orders_refused">Nothing was imported and the file was left as it is. Replace the damaged file, or repair it.</string>
+    <string name="analytics_orders_nothing">Nothing was imported.</string>
     <string name="analytics_orders_format">Format</string>
     <string name="analytics_orders_format_auto">Detect automatically</string>
     <string name="analytics_orders_format_csv">CSV</string>
@@ -7359,7 +7785,7 @@
     <string name="alerts_saved">Saved.</string>
     <string name="alerts_save_failed">Could not save alert rules.</string>
     <string name="nav_enterprise">Enterprise</string>
-    <string name="features_name_enterprise">Enterprise access</string>
+    <string name="features_name_enterprise">Enterprise</string>
     <string name="features_line_enterprise">Multi-user sign-in, role permissions, SSO, certificates and activity audit.</string>
     <!-- 1=user 2=method -->
     <string name="event_auth_login">%1$s signed in (%2$s).</string>
@@ -7389,6 +7815,8 @@
     <string name="event_audit_rejected">A security event was refused by the event store: %1$s.</string>
     <!-- 1=waiting -->
     <string name="check_siem_ok">SIEM forwarding working (%1$s events waiting)</string>
+    <!-- 1=error 2=waiting -->
+    <string name="check_siem_last_failed">SIEM forwarding: the last delivery failed (%1$s); %2$s events waiting, they are kept and sent again</string>
     <!-- 1=count 2=waiting -->
     <string name="check_siem_failing">SIEM forwarding failing (%1$d attempts in a row, %2$s events waiting; they are kept and sent again)</string>
     <string name="check_siem_fix">check the SIEM target under Enterprise, SIEM Forwarding</string>
@@ -7486,6 +7914,7 @@
     <string name="ent_role_delete_text">Delete role %1$s?</string>
     <string name="ent_role_saved">Role saved.</string>
     <string name="ent_role_deleted">Role deleted.</string>
+    <string name="ent_role_builtin_hint">Built-in role: it cannot be changed. To set other permissions, make a custom role with Add role.</string>
     <string name="ent_perm_master">Section master</string>
     <string name="ent_perm_na">NA</string>
     <string name="ent_perm_ro">RO</string>
@@ -7581,6 +8010,11 @@
     <!-- 1=reason -->
     <string name="ent_act_csv_failed">Could not export CSV: %1$s</string>
     <string name="ent_signin_mfa_required">Multi-factor authentication code required.</string>
+    <string name="ent_password_first">Change your password before you go on. The rest of the Hub opens after that.</string>
+    <string name="ent_invalid_enrol_code">That enrollment code is wrong, already used or expired. Ask an administrator for a new one.</string>
+    <string name="ent_enrol_code_required">This needs an enrollment code from an administrator.</string>
+    <string name="ent_invalid_mfa_code">That code is wrong or has expired. Enter the current one.</string>
+    <string name="ent_enrol_first">Set up a second sign-in factor before you go on. The rest of the Hub opens after that.</string>
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
     <string name="ent_signin_second_step_required">This account needs a second sign-in step (multi-factor). The app cannot complete it yet. Finish it on the Hub web page.</string>
     <string name="ent_signin_setup_required">This account must finish setup (change password or enrol multi-factor) on the Hub web page before it can sign in here.</string>
@@ -7651,6 +8085,7 @@
     <string name="ent_mfa_disabled">MFA disabled.</string>
     <string name="ent_mfa_idp_handled">MFA: handled by your identity provider</string>
     <string name="ent_mfa_enrol_code">Enrollment code (from an administrator)</string>
+    <string name="ent_mfa_enrol_code_again">This step needs a one-time code from an administrator.</string>
     <string name="ent_mfa_enrol_code_text">A first enrollment needs a one-time code from an administrator.</string>
     <string name="ent_mfa_current_code_text">Enter a code from your authenticator app to enroll again.</string>
     <string name="ent_my_pw_title">Change Password</string>
@@ -7722,7 +8157,8 @@
     <string name="ent_acme_dir_url">ACME directory URL</string>
     <string name="ent_acme_email">Contact email</string>
     <string name="ent_acme_domains">Domains (comma-separated)</string>
-    <string name="ent_acme_saved">ACME settings saved.</string>
+    <string name="ent_acme_http01_hint">For HTTP-01, forward inbound HTTP requests on port 80 for each domain to the configured Hub HTTPS port. Keep the full /.well-known/acme-challenge/ token path unchanged. Authenticate the proxy to the Hub if required. The Hub needs outbound HTTPS to the certificate authority and HTTP to each challenge host on TCP 80. If you use an egress proxy, permit CONNECT to port 80 for those hosts. A local check cannot guarantee inbound access from that authority. If renewal fails, check DNS and firewall rules, then retry. This renews only the Hub certificate. Manage the proxy certificate separately. Remote uses its own Certbot setup.</string>
+    <string name="ent_acme_saved">ACME settings saved. HTTP-01 reachability has not been checked.</string>
     <string name="ent_acme_renew_now">Renew Now</string>
     <string name="ent_acme_renew_text">Request a certificate renewal from the configured ACME directory.</string>
     <string name="ent_acme_renewed">ACME renewal requested.</string>
@@ -7739,7 +8175,8 @@
     <string name="ent_siem_format">Event format</string>
     <string name="ent_siem_format_json">JSON</string>
     <string name="ent_siem_format_cef">CEF (Common Event Format)</string>
-    <string name="ent_siem_retention_days">Local audit retention in days (0: as long as the event history)</string>
+    <string name="ent_siem_retention_days">Local audit retention in days (365 to 3650; 0: as long as the event history)</string>
+    <string name="ent_siem_retention_hint">A longer time counts from the next maintenance run, at most 15 minutes after saving. Records already removed do not come back.</string>
     <string name="ent_siem_saved">SIEM settings saved.</string>
     <string name="ent_siem_test_btn">Test SIEM</string>
     <string name="ent_siem_test_ok">Test SIEM event delivered.</string>
@@ -7750,17 +8187,69 @@
     <!-- 1=since -->
     <string name="ent_db_check_unreachable">Enterprise database unreachable since %1$s</string>
     <string name="ent_db_check_unreachable_fix">Check the database service: sudo spoolwarden enterprise db status</string>
+    <string name="ent_db_check_unreachable_local_fix">Start the database: sudo spoolwarden enterprise db start</string>
+    <string name="ent_db_check_unreachable_remote_fix">Check the database service: sudo spoolwarden enterprise db status. If the server\'s CA certificate was changed: sudo spoolwarden features apply</string>
     <!-- 1=actual 2=required -->
     <string name="ent_db_check_schema_old">Enterprise database schema (%1$s) is older than this Hub requires (%2$s)</string>
-    <string name="ent_db_check_schema_old_fix">Run migrations: sudo spoolwarden enterprise db migrate</string>
+    <string name="ent_db_check_schema_old_fix">Finish the database update: sudo spoolwarden update</string>
     <!-- 1=actual 2=compatible_from -->
     <string name="ent_db_check_schema_new">Enterprise database schema (%1$s) is newer than this Hub supports (compatible from %2$s)</string>
     <string name="ent_db_check_schema_new_fix">Update the Hub to match the database schema</string>
-    <!-- 1=check -->
-    <string name="ent_db_check_role_failed">Enterprise database role check failed (%1$s)</string>
-    <string name="ent_db_check_role_failed_fix">Re-apply database roles and permissions: sudo spoolwarden modules apply</string>
-    <string name="ent_db_check_break_glass">Enterprise break-glass override is active (login enforcement paused)</string>
-    <string name="ent_db_check_break_glass_fix">Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear</string>
+    <string name="cli_ent_db_fix_privileges">Ask the database administrator to take that right away (ALTER ROLE &lt;role> NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS), then try again.</string>
+    <!-- 1=why -->
+    <string name="ent_db_rights_refused">The Enterprise database answers, but a rights check refused: %1$s</string>
+    <string name="ent_db_rights_banner">Sign-in and changes are paused: the administrator must look at the database\'s rights.</string>
+    <string name="cli_ent_db_fix_membership">Ask the database administrator to take that membership away (REVOKE &lt;other role> FROM &lt;role>), then try again.</string>
+    <string name="cli_ent_db_fix_owns">Ask the database administrator to give those objects to the owner role (REASSIGN OWNED BY &lt;role> TO &lt;owner role>), then try again.</string>
+    <string name="cli_ent_db_fix_login">Check that each role in /etc/filament-kit/enterprise/database.xml has its own certificate or password file, then try again.</string>
+    <string name="cli_ent_db_fix_login_off">Ask the database administrator to let it log in (ALTER ROLE &lt;role> LOGIN), then try again.</string>
+    <!-- 1=why -->
+    <string name="cli_ent_db_apply_failed">The Enterprise database did not take the change: %1$s.</string>
+    <string name="cli_ent_db_apply_failed_fix">Check that the database server is running and can be reached, and its password or certificate files and CA file under /etc/filament-kit, then run: sudo spoolwarden features apply</string>
+    <!-- 1=unit -->
+    <string name="cli_ent_db_start_failed">The Enterprise database did not start. See why with: sudo journalctl -u %1$s Then run: sudo spoolwarden enterprise db start</string>
+    <string name="cli_ent_db_fix_connect">Ask the database administrator to let it connect (GRANT CONNECT ON DATABASE &lt;database> TO &lt;role>), then try again.</string>
+    <string name="cli_ent_db_fix_role_names">Check the role names in /etc/filament-kit/enterprise/database.xml, then: sudo spoolwarden enterprise db migrate</string>
+    <string name="cli_ent_db_fix_other">Correct what it names, in /etc/filament-kit/enterprise/database.xml or on the database server, then try again.</string>
+    <!-- 1=why -->
+    <string name="cli_ent_db_schema_refused">The Enterprise database answers, but its schema does not fit this release: %1$s. See: sudo spoolwarden enterprise db status</string>
+    <string name="cli_ent_db_busy">Every database connection is taken. Try again in a moment.</string>
+    <string name="ent_db_check_roles_missing">Remote database roles missing: ask your database administrator to rerun the role script</string>
+    <string name="ent_db_check_roles_missing_fix">Print the role script: sudo spoolwarden enterprise db dba-script</string>
+    <!-- 1=value 2=need -->
+    <string name="ent_db_locks_refused">The database server allows too few locks for a restore: max_locks_per_transaction is %1$s, and a restore needs %2$s. Nothing was changed.</string>
+    <!-- 1=need 2=unit -->
+    <string name="ent_db_locks_fix_local">Run sudo spoolwarden modules apply, then restart the database when it suits you (it needs %1$s): sudo systemctl restart %2$s</string>
+    <!-- 1=need -->
+    <string name="ent_db_locks_fix_remote">Ask the database administrator to set max_locks_per_transaction = %1$s (or higher) on the database server and to restart it.</string>
+    <!-- 1=value -->
+    <string name="ent_db_check_locks_low">A restore of the Enterprise database would be refused: max_locks_per_transaction is %1$s</string>
+    <string name="ent_db_check_server_ca">The copy of the database server\'s CA certificate is missing or damaged, so the server is not trusted</string>
+    <string name="ent_db_check_server_ca_fix">Make the copy again: sudo spoolwarden features apply</string>
+    <!-- 1=count -->
+    <string name="ent_secrets_set_aside">Stored secrets from before the Hub got a new master key cannot be opened: %1$d. Enter them again.</string>
+    <string name="ent_secrets_set_aside_fix">Enter sign-in and integration secrets, printer codes and tokens again. If the old key is found: sudo spoolwarden enterprise key-import FILE</string>
+    <string name="ent_master_key_stops">The Hub\'s master key is missing or cannot be used: the Hub will not start again without it.</string>
+    <string name="ent_master_key_stops_fix">sudo spoolwarden enterprise key-import FILE puts it back. If it is lost for good: sudo spoolwarden enterprise key-start-anew</string>
+    <string name="ent_master_key_missing">The Hub\'s master key is missing: what is sealed with it cannot be opened.</string>
+    <string name="ent_master_key_missing_fix">sudo spoolwarden enterprise key-import FILE puts it back. If it is lost for good: sudo spoolwarden enterprise key-start-anew</string>
+    <!-- 1=count -->
+    <string name="ent_secrets_unopened">Stored secrets that the Hub\'s master key does not open: %1$d.</string>
+    <string name="ent_secrets_unopened_fix">Import the key they were sealed with: sudo spoolwarden enterprise key-import FILE. If it is lost for good: sudo spoolwarden enterprise key-start-anew, then enter them again.</string>
+    <!-- 1=count -->
+    <string name="ent_secrets_openable">Stored secrets are set aside although the Hub\'s master key opens them: %1$d.</string>
+    <string name="ent_secrets_openable_fix">Bring them back: sudo spoolwarden enterprise key-export --out FILE, then sudo spoolwarden enterprise key-import FILE</string>
+    <string name="ent_db_check_server_ca_differs">The database server\'s CA file differs from the copy the Hub connects with</string>
+    <string name="ent_db_check_server_ca_differs_fix">Take the file over: sudo spoolwarden features apply</string>
+    <!-- 1=units -->
+    <string name="ent_db_check_stale_credential">Still running with an older database password or certificate than the file holds: %1$s</string>
+    <string name="ent_db_check_stale_credential_fix">Restart with the current one: sudo spoolwarden features apply</string>
+    <string name="ent_db_check_not_switched_on">The Enterprise database is not in use: this Hub still keeps its data in files</string>
+    <string name="ent_db_check_not_switched_on_fix">If you switched Enterprise on, the switch on did not finish: run sudo spoolwarden features apply and read what it says.</string>
+    <!-- 1=gap -->
+    <string name="ent_db_restore_id_gap">The ids the database had given out could not all be read, so new ids start %1$s higher than the highest known.</string>
+    <string name="ent_db_check_break_glass">The legacy break-glass file is ignored. Sign-in is unchanged.</string>
+    <string name="ent_db_check_break_glass_fix">Remove the ignored file: sudo spoolwarden enterprise break-glass clear</string>
     <!-- 1=step -->
     <string name="ent_db_check_restore_incomplete">An Enterprise database restore did not finish (step: %1$s)</string>
     <string name="ent_db_check_restore_incomplete_fix">Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>
@@ -7777,7 +8266,8 @@
     <string name="ent_db_check_drill_failed_fix">Run a drill to inspect the failure: sudo spoolwarden enterprise db drill</string>
     <!-- 1=major 2=default_major -->
     <string name="ent_db_check_major_old">PostgreSQL %1$s is below this system\'s default (%2$s)</string>
-    <string name="ent_db_check_major_old_fix">Upgrade the cluster before upgrading Ubuntu: sudo spoolwarden enterprise db upgrade</string>
+    <!-- 1=default_major -->
+    <string name="ent_db_check_major_old_fix">Install PostgreSQL %1$s: sudo apt install postgresql-%1$s, then: sudo spoolwarden enterprise db upgrade</string>
     <!-- 1=percent -->
     <string name="ent_db_check_disk_high">Enterprise database data folder is %1$s%% full</string>
     <string name="ent_db_check_disk_high_fix">Free disk space or check audit retention in Enterprise > SIEM Forwarding</string>
@@ -7785,6 +8275,22 @@
     <string name="ent_db_check_bloat">Enterprise database has %1$s%% dead tuples</string>
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
+    <string name="ent_db_recovery_hint">Emergency access requires a root terminal on the Hub. At its keyboard or over SSH, run sudo spoolwarden datastore verify. Once the database is available, recover access with sudo spoolwarden enterprise reset-password &lt;username> or, if no administrator exists, sudo spoolwarden enterprise create-admin &lt;username>.</string>
+    <string name="ent_db_busy">Enterprise database is busy. Try again.</string>
+    <string name="ent_web_unit_right_missing">Set the web unit\'s role back to device-web on the Hub: sudo spoolwarden enterprise devices --role web=device-web</string>
+    <string name="inventory_maintenance">The inventory is being maintained. Try again in a minute.</string>
+    <string name="ent_db_unconfirmed">The database did not confirm the change. It may have been stored: check before you try again.</string>
+    <string name="save_unconfirmed">The database did not confirm the change. Send it again: it will not add the spools twice.</string>
+    <string name="ent_policy_unreadable_banner">The Enterprise policy is damaged. Sign-in and changes are paused until an administrator on the Hub runs: sudo spoolwarden enterprise policy repair</string>
+    <string name="cli_policy_repair_question">Write a new whole Enterprise policy in place of the damaged one?</string>
+    <string name="cli_policy_repair_readable">The Enterprise policy reads fine; nothing was changed.</string>
+    <!-- 1=version 2=allowlist -->
+    <string name="cli_policy_repair_version">Enterprise policy repaired: the settings of version %1$s were written as the current policy; the on/off switches in force were kept, not that version\'s own. Admin IP allow-list: %2$s.</string>
+    <!-- 1=allowlist -->
+    <string name="cli_policy_repair_defaults">Enterprise policy repaired: no earlier version reads, so the defaults were written, with the on/off switches in force kept and the admin IP allow-list on: %1$s.</string>
+    <string name="cli_policy_repair_allowlist_none">none (it was off in that version)</string>
+    <string name="cli_policy_repair_no_allowlist">The Enterprise policy is damaged, no earlier version reads and no admin IP allow-list is known; nothing was changed.</string>
+    <string name="cli_policy_repair_no_allowlist_fix">Name the ranges the admin allow-list should hold: sudo spoolwarden enterprise policy repair --allow-list 192.168.1.0/24. Or restore a backup: sudo spoolwarden enterprise db restore DUMP</string>
     <string name="ent_setup_code_grant_denied">This change is not allowed with the setup code. Sign in with an account that may make it.</string>
     <string name="ent_db_panel_title">Database</string>
     <string name="ent_db_panel_mode_local">Local PostgreSQL</string>
@@ -7889,6 +8395,20 @@
     <!-- 1=username -->
     <string name="event_auth_step_up">Step-up verification for %1$s</string>
     <string name="event_auth_step_up_anon">Step-up verification</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_kept">Events %1$s to %2$s (%3$d ids) are missing; the file store\'s record accounts for them; ids %4$s are there without a chain hash</string>
+    <!-- 1=first 2=last 3=count -->
+    <string name="event_audit_hole_old">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here</string>
+    <!-- 1=first 2=last 3=count 4=ids -->
+    <string name="event_audit_hole_old_kept">Events %1$s to %2$s (%3$d ids) are missing; an earlier version\'s switch off of Enterprise leaves such a gap, and a removal looks the same here; ids %4$s are there without a chain hash</string>
+    <!-- 1=ids -->
+    <string name="event_audit_lost">Events %1$s are named by the event files and are not in the trail</string>
+    <!-- 1=ids -->
+    <string name="event_audit_passed">Events %1$s are in the event files and were not taken into the trail</string>
+    <!-- 1=first 2=last 3=by -->
+    <string name="event_audit_unexplained">Events %1$s to %2$s are not explained; accepted by %3$s</string>
     <!-- 1=partition -->
     <string name="event_audit_pruned">Audit partition pruned: %1$s</string>
     <string name="event_audit_pruned_anon">Audit partition pruned</string>
@@ -7902,6 +8422,15 @@
     <!-- 1=state -->
     <string name="event_enterprise_db_state">Enterprise database state: %1$s</string>
     <string name="event_enterprise_db_state_anon">Enterprise database state changed</string>
+    <string name="event_enterprise_db_refused_password">the database does not accept the Hub\'s password</string>
+    <string name="event_enterprise_db_refused_rules">the database\'s access rules do not let the Hub connect</string>
+    <string name="event_enterprise_db_refused_login_off">the Hub\'s database account is not allowed to sign in</string>
+    <string name="event_enterprise_db_refused_no_role">the Hub\'s database account does not exist</string>
+    <string name="event_enterprise_db_refused_no_database">the Hub\'s database is not on the server</string>
+    <string name="event_enterprise_db_refused_no_permission">the Hub\'s database account may not use the database</string>
+    <string name="event_enterprise_db_refused_slots">the database has no free connection for the Hub</string>
+    <string name="event_enterprise_db_refused_closed">the database is not accepting connections</string>
+    <string name="event_enterprise_db_refused_other">the database refuses the Hub\'s login</string>
     <string name="event_enterprise_db_drill_ok">Enterprise restore drill passed</string>
     <string name="event_enterprise_db_drill_failed">Enterprise restore drill failed</string>
     <!-- 1=major -->
@@ -7913,11 +8442,40 @@
     <string name="event_enterprise_break_glass">Enterprise break-glass %1$s</string>
     <string name="event_enterprise_break_glass_anon">Enterprise break-glass changed</string>
     <string name="event_enterprise_context_key_rotated">Enterprise context key rotated</string>
+    <string name="event_enterprise_removed">Enterprise removed</string>
+    <string name="event_enterprise_removal_unreadable">An unfinished Enterprise removal has a record that cannot be read</string>
     <string name="prod_nav_assignment">Assignment</string>
     <string name="prod_nav_work_orders">Work Orders</string>
     <string name="prod_nav_tasks">Tasks</string>
     <string name="prod_nav_analytics">Analytics</string>
     <string name="prod_nav_maintenance">Maintenance</string>
+    <string name="prod_nav_files">Print files</string>
+    <string name="prod_files_title">Print files</string>
+    <string name="prod_files_what">The print files of jobs take space. A daily clean-up can remove a file that has not been used for a number of days. The job, its history, name, sizes, weights and approvals stay. Uploading the same file again brings it back. A file that a waiting, running, held or unsettled job, a reservation or a recovery needs is never removed.</string>
+    <string name="prod_files_disk">PostgreSQL uses the freed space again for new data. The database does not get smaller on the disk; the next backup does.</string>
+    <string name="prod_files_now_forever">Print files are kept for ever.</string>
+    <!-- 1=days -->
+    <string name="prod_files_now_days">Print files are removed %1$s days after their last use.</string>
+    <string name="prod_files_last">Last clean-up</string>
+    <!-- 1=files 2=size -->
+    <string name="prod_files_amount">%1$s files, %2$s</string>
+    <string name="prod_files_next">Next clean-up</string>
+    <string name="prod_files_never">Not run yet</string>
+    <string name="prod_files_field">Days since a file was last used</string>
+    <!-- 1=min 2=max -->
+    <string name="prod_files_hint">0 keeps files for ever. Otherwise %1$s to %2$s days. The days count from the upload or from the latest job that used the file, whichever is later.</string>
+    <!-- 1=min 2=max -->
+    <string name="prod_files_bad">Enter 0 or a number from %1$s to %2$s.</string>
+    <string name="prod_files_save">Save</string>
+    <string name="prod_files_saved">Saved.</string>
+    <!-- 1=days -->
+    <string name="prod_files_confirm_title">Remove files after %1$s days?</string>
+    <!-- 1=files 2=size -->
+    <string name="prod_files_confirm_text">The next clean-up would remove %1$s files and free %2$s. This cannot be undone.</string>
+    <string name="prod_files_confirm">Remove old files</string>
+    <string name="prod_files_cleaned_label">Print file</string>
+    <!-- 1=when -->
+    <string name="prod_files_cleaned">Cleaned up on %1$s. The job and its history are kept. Upload the same file again to print it.</string>
     <string name="prod_qa_uninspected">Uninspected units</string>
     <string name="prod_qa_material_lot">Material lot</string>
     <string name="prod_qa_qualification_id">Qualification ID</string>
@@ -8081,15 +8639,210 @@
     <!-- 1=count -->
     <string name="check_klipper_port_open">Klipper compatibility port open to %1$d printers and clients</string>
     <string name="check_klipper_port_open_fix">remove the printers in the Hub console (#inventory/klipper), which leaves the request, then run: sudo spoolwarden klipper-compat --pending; remove the API clients under Settings > Inventory > API clients or with: sudo spoolwarden inventory api-clients</string>
+    <!-- 1=names -->
+    <string name="check_klipper_port_printers">Klipper compatibility port open for the printers: %1$s</string>
     <string name="check_klipper_port_unarmed">Klipper compatibility port is on but not armed</string>
+    <!-- 1=port -->
+    <string name="check_klipper_port_taken">Another program is using the Klipper compatibility port %1$s</string>
+    <!-- 1=port -->
+    <string name="check_klipper_port_taken_fix">to see which one: sudo ss -ltnp \'sport = :%1$s\'; stop it, then run: sudo spoolwarden features apply</string>
+    <!-- 1=port -->
+    <string name="check_klipper_port_unconfirmed">The Hub cannot confirm that its own listener has the Klipper compatibility port %1$s</string>
+    <!-- 1=port -->
+    <string name="check_klipper_port_unconfirmed_fix">check the Hub system log; to see what uses the port: sudo ss -ltnp \'sport = :%1$s\'; then run: sudo spoolwarden features apply</string>
     <!-- 1=count -->
     <string name="check_klipper_port_on">Klipper compatibility port open to %1$d printers and clients</string>
+    <!-- 1=addresses -->
+    <string name="check_tag_readers_limited">Tag readers at %1$s can look up tags and change nothing</string>
+    <!-- 1=address -->
+    <string name="check_tag_reader_listed">%1$s may change spools, because it is listed as a read-and-write client</string>
+    <!-- 1=addresses -->
+    <string name="check_tag_readers_open">Tag readers at %1$s may change spools: Tag readers only look up tags is off</string>
+    <!-- 1=address 2=printer -->
+    <string name="check_tag_reader_shared">The tag reader at %1$s shares it with %2$s, so it can report usage and edit spools like the printer; the certificate setup in docs/klipper.md separates them</string>
+    <!-- 1=address 2=printer -->
+    <string name="check_tag_reader_shared_usage">The tag reader at %1$s shares it with %2$s, so it can report usage like the printer; the certificate setup in docs/klipper.md separates them</string>
+    <string name="check_tag_reader_a_printer">a printer</string>
+    <!-- 1=printer -->
+    <string name="check_tag_reader_refused">Usage reports of %1$s are refused: the Hub has not confirmed its address</string>
     <!-- 1=count -->
     <string name="check_klipper_pending">%1$d Klipper printers still report to another address</string>
+    <!-- 1=count -->
+    <string name="check_settlement_damaged">%1$d damaged print records are set aside; nothing is taken off a spool for them</string>
+    <string name="check_settlement_damaged_fix">check the weights of the spools that were printing, then remove the files</string>
+    <!-- 1=count -->
+    <string name="check_settlement_unsaved">%1$d ended prints cannot be saved; nothing is taken off a spool for them yet</string>
+    <string name="check_settlement_unsaved_fix">free disk space or make the Hub\'s state folder writable; until then do not stop the Hub, which has them only in memory</string>
+    <!-- 1=count -->
+    <string name="check_saves_damaged">%1$d damaged records of saved spools are set aside; the Hub does nothing for them</string>
+    <string name="check_saves_damaged_fix">check that the spools you added last are in the list once and have their tags, then remove the files</string>
+    <string name="check_saves_damaged_fix_db">check that the spools you added last are in the list once and have their tags, then remove the rows named below from the database table intake.save_record</string>
+    <!-- 1=version -->
+    <string name="check_update_unfinished">the update to %1$s did not finish</string>
+    <string name="check_update_unfinished_fix">finish it: sudo spoolwarden update</string>
+    <string name="check_apply_cut">the last setup run did not finish</string>
+    <string name="check_apply_cut_fix">finish it: sudo spoolwarden features apply</string>
+    <string name="check_busy_restore">A restore is running on this Hub. Wait for it to end, then look again.</string>
+    <string name="check_busy_update">An install, update or setup run is going on. Wait for it to end, then look again.</string>
+    <string name="check_busy_upgrade">The database is being upgraded. Wait for it to end, then look again.</string>
+    <string name="check_busy_move">The Hub\'s data is being moved. Wait for it to end, then look again.</string>
+    <!-- 1=service -->
+    <string name="check_busy_service">service %1$s is stopped for now</string>
+    <!-- 1=keys -->
+    <string name="check_file_settings_unused">The settings file holds values that are not used: %1$s</string>
+    <string name="check_file_settings_unused_fix">The Hub uses the database\'s values. Change a setting on its page or with: sudo spoolwarden config set KEY VALUE. The next save takes these out of the file.</string>
+    <!-- 1=value -->
+    <string name="check_acme_window">remote.acme_window is %1$s, which the renewal timer does not accept, so the renewal is not pinned to a time.</string>
+    <string name="check_acme_window_fix">Set it again: sudo spoolwarden config set remote.acme_window 03:30</string>
+    <!-- 1=count -->
+    <string name="check_saves_newer">%1$d records of saved spools are from a newer release; the Hub does nothing for them</string>
+    <string name="check_saves_newer_fix">update the Hub to the release that wrote them</string>
+    <!-- 1=count -->
+    <string name="check_saves_unsaved">%1$d saves of new spools cannot be recorded; their spools are in the inventory</string>
+    <string name="check_saves_unsaved_fix">free disk space or make the Hub\'s state folder writable; the Hub then finishes them by itself</string>
+    <string name="check_saves_unsaved_fix_db">check that the database answers and has free space; until then do not stop the Hub, which has them only in memory</string>
+    <!-- 1=at 2=made 3=total 4=reason -->
+    <string name="check_saves_waiting">The spools added on %1$s are not finished: %2$s of %3$s are in the inventory. %4$s</string>
+    <!-- 1=tag -->
+    <string name="check_saves_waiting_tag">Tag %1$s is reserved for them</string>
+    <string name="check_saves_waiting_fix">the Hub tries again every minute. Give up, in Checks on the Hub page, leaves the spools as they are and frees the tag</string>
+    <string name="check_saves_give_up">Give up</string>
+    <string name="check_saves_given_up">Given up. Check the list before you add the rest.</string>
+    <!-- 1=what -->
+    <string name="check_rename_unfinished">Unfinished %1$s</string>
+    <string name="check_rename_unfinished_fix">run the rename again to finish it, or discard it: the spools stay where they are</string>
+    <string name="check_rename_discard">Discard rename</string>
+    <string name="check_rename_discard_ask">Discard the unfinished rename? The spools stay where they are and it cannot be resumed.</string>
+    <string name="check_rename_discarded">Discarded. The spools stayed where they are.</string>
+    <string name="check_rename_none">No rename is unfinished.</string>
+    <!-- 1=reason -->
+    <string name="check_backup_failed">the last backup failed: %1$s</string>
+    <!-- 1=client 2=server -->
+    <string name="check_backup_why_pg_dump">pg_dump %1$s is older than the database server %2$s</string>
+    <string name="check_backup_why_password">no backup password is set</string>
+    <string name="check_backup_why_folder">the backup folder cannot be written</string>
+    <string name="check_backup_why_denied">permission denied or the disk is read-only</string>
+    <string name="check_backup_why_space">no space left on the disk</string>
+    <string name="check_backup_why_database">the database did not answer or refused the sign-in</string>
+    <string name="check_backup_why_missing">the backup folder is missing</string>
+    <string name="check_backup_why_stopped">the backup run was stopped before it was done</string>
+    <string name="check_backup_why_job">the backup job ended with an error</string>
+    <!-- 1=server -->
+    <string name="check_backup_fix_pg_dump">sudo apt install postgresql-client-%1$s, then: sudo spoolwarden backup create</string>
+    <!-- 1=folder -->
+    <string name="check_backup_fix_folder">look at its rights: sudo ls -ld %1$s, then: sudo spoolwarden backup create</string>
+    <string name="check_backup_fix_space">free space on the disk, then: sudo spoolwarden backup create</string>
+    <!-- 1=count -->
+    <string name="check_damaged_records">%1$d damaged records would stop a conversion to PostgreSQL</string>
+    <string name="check_damaged_records_fix">run: sudo spoolwarden datastore discard-damaged. It lists them, keeps a copy of each file and removes only them; a file it cannot read as a whole it leaves for a restore from a backup</string>
+    <!-- 1=fix -->
+    <string name="check_damaged_records_slot_map">for a slot map, mapping that printer\'s slots again in the Hub is enough. Otherwise %1$s</string>
+    <!-- 1=path 2=fix -->
+    <string name="check_damaged_records_unfinished">a write to %1$s was left unfinished, for example by a power cut, and the Hub finishes or undoes it by itself at its next save: open the Hub\'s page or try again in a moment, and restore that file from a backup only if this stays. Otherwise %2$s</string>
+    <string name="check_removal_unfinished">A full removal of Spoolwarden did not finish</string>
+    <!-- 1=reason -->
+    <string name="check_damaged_unread">Damaged records could not be looked for (%1$s)</string>
+    <!-- 1=reason -->
+    <string name="check_damaged_unused">The Hub cannot use a store a conversion reads (%1$s)</string>
+    <!-- 1=where 2=target -->
+    <string name="damaged_link_database">a link stands at %1$s: remove the link, never what it points to, and put the file itself at %1$s. The link points to %2$s: put a copy of that file there, and copies of the files beside it that end in -wal or -journal as %1$s-wal and %1$s-journal, if it is this store\'s own, else restore it from a backup</string>
+    <!-- 1=where 2=target -->
+    <string name="damaged_link_file">a link stands at %1$s: remove the link, never what it points to, and put the file itself at %1$s. The link points to %2$s: put a copy of that file there if it is this store\'s own, else restore it from a backup</string>
+    <!-- 1=where 2=target -->
+    <string name="damaged_link_folder">a link stands at %1$s: remove the link, never what it points to, and put the folder itself at %1$s. The link points to %2$s: put a copy of that folder there if it is the program\'s own, else restore it from a backup</string>
+    <!-- 1=where -->
+    <string name="damaged_second_name_unfound">%1$s has a second name that cannot safely be removed from here: put a new copy of the file in place of %1$s, and keep that</string>
+    <string name="check_saves_none">This save is finished or gone.</string>
+    <!-- 1=count -->
+    <string name="check_not_sent">%1$d inventory changes made before the restore were not confirmed and are not sent again</string>
+    <string name="check_not_sent_fix">the Hub keeps them as a record. Some may be in the restored inventory: look there before you enter one again by hand, then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory not-sent seen</string>
+    <!-- 1=reason -->
+    <string name="check_not_sent_unknown">The Hub could not count the unconfirmed inventory changes from before the restore (%1$s)</string>
+    <string name="check_not_sent_unknown_fix">the Hub\'s database did not answer; look again when it answers</string>
+    <string name="check_not_sent_seen">Mark as seen</string>
+    <string name="check_not_sent_marked">Marked as seen. They stay in the Hub\'s records.</string>
+    <string name="check_not_sent_none">No inventory change from before the restore is waiting to be seen.</string>
+    <!-- 1=count -->
+    <string name="check_klipper_unidentified">%1$d Klipper jobs had no job id and are not in the usage history</string>
+    <string name="check_klipper_unidentified_fix">Moonraker took the filament off; check those spools\' weights, and that Moonraker\'s [history] is on. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
+    <string name="check_build_unit_failed">the build service stopped with an error</string>
+    <!-- 1=time -->
+    <string name="check_failed_at">Failed %1$s.</string>
+    <!-- 1=build_command -->
+    <string name="check_build_next_waiting">The Hub tries it again when the database is back or when the Hub restarts; now: %1$s</string>
+    <!-- 1=build_command -->
+    <string name="check_build_next_asked">The next change from Slicer Sync or the Filament Catalog tries it again; now: %1$s</string>
+    <string name="check_catalog_unit_failed">the update service stopped with an error</string>
+    <!-- 1=time -->
+    <string name="check_catalog_next">Next try by the daily timer: %1$s; now: sudo spoolwarden catalog update</string>
+    <string name="check_catalog_next_off">Scheduled updates are off; to try again: sudo spoolwarden catalog update</string>
+    <string name="check_catalog_next_none">No next try is planned (the update timer is not running); now: sudo spoolwarden catalog update</string>
+    <!-- 1=count -->
+    <string name="check_klipper_waiting">%1$d Klipper printers have jobs waiting to be recorded in the usage history</string>
+    <string name="check_klipper_waiting_fix">they are recorded from the last recorded job when the inventory answers again; nothing is taken off twice. If they stay, Moonraker may no longer hold that job: choose Record what is left, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs go-on</string>
+    <string name="check_klipper_go_on">Record what is left</string>
+    <string name="check_klipper_going_on">The Hub records what Moonraker still holds within a few minutes. Jobs it no longer holds stay out of the usage history; check those spools\' weights.</string>
+    <string name="check_klipper_none_waiting">No Klipper jobs are waiting.</string>
+    <string name="check_klipper_seen_done">Marked as seen. Checks no longer counts those jobs.</string>
+    <string name="check_klipper_none_counted">Checks counts no Klipper job.</string>
+    <!-- 1=version -->
+    <string name="update_rollback_questions">These deductions wait for your answer, and %1$s does not show them:</string>
+    <string name="update_rollback_questions_do">They come back when you update again; answer them then, or weigh those spools now. Until then they may show more filament than they hold.</string>
+    <!-- 1=reason 2=version -->
+    <string name="update_rollback_questions_unread">The deductions that wait for your answer could not be read (%1$s). %2$s does not show them: check your spools\' weights.</string>
+    <!-- 1=count -->
+    <string name="check_klipper_refused">%1$d Klipper jobs were refused by the inventory and are not in the usage history</string>
+    <string name="check_klipper_refused_fix">Moonraker took the filament off; check those spools\' weights; the Hub\'s log names each job. Then mark them as seen: Mark as seen, in Checks on the Hub page, or: sudo spoolwarden inventory klipper-jobs seen</string>
+    <!-- 1=tag 2=id 3=at -->
+    <string name="check_station_save">The tag %1$s is still to be linked to spool %2$s, added on %3$s. The save did not finish</string>
+    <!-- 1=number -->
+    <string name="check_station_save_fix">save it again on the Weigh Station, or end it, which keeps the spool and frees the tag: Give up, in Checks on the Hub page, or: sudo spoolwarden inventory end-save %1$s</string>
+    <!-- 1=tag 2=id 3=at -->
+    <string name="check_station_save_unrecorded">The tag %1$s is on spool %2$s, added on %3$s, but the history or activity of the save is not written yet</string>
+    <string name="check_station_save_unrecorded_fix">check that the Hub\'s database answers and its state folder is writable; the Hub then finishes the save by itself</string>
+    <string name="check_station_save_ended">The save is ended. The spool stays and its tag is free.</string>
+    <string name="check_station_save_linked">The save is ended. The spool stays and has its tag.</string>
+    <string name="check_station_save_unwritten">The save was not ended: its history and activity cannot be written now</string>
+    <!-- 1=reason -->
+    <string name="check_station_saves_unknown">The Hub could not look for unfinished Weigh Station saves (%1$s)</string>
+    <string name="save_unsupported">This inventory cannot recognise a repeated save. Nothing was saved.</string>
+    <!-- 1=reason -->
+    <string name="save_unavailable">The Hub cannot save right now: %1$s. Your entry is kept.</string>
+    <string name="save_db_refused">the database refused the request</string>
+    <string name="save_db_unanswered">the database did not answer</string>
+    <string name="save_no_space">The Hub has no free space. Nothing was saved; your entry is kept.</string>
+    <string name="save_conflict">This save was already sent with other values. Nothing new was saved.</string>
+    <string name="save_replaced">The inventory was replaced since this save. Check the list before you add these spools again.</string>
+    <string name="save_lost">This was saved before, but its spools are no longer in the inventory. Check the list, then add them as new.</string>
+    <!-- 1=made 2=total -->
+    <string name="save_pending">%1$s of %2$s spools are saved. The Hub is finishing the rest; do not add them again.</string>
+    <string name="save_unknown">The inventory has not answered. Try again: it will not add the spools twice.</string>
+    <!-- 1=made 2=total 3=reason -->
+    <string name="save_partly">%1$s of %2$s spools are saved. The rest was refused: %3$s.</string>
+    <!-- 1=made 2=total -->
+    <string name="save_given_up">This save was given up on the Hub with %1$s of %2$s spools. Check the list before you add the rest.</string>
+    <string name="save_filament_gone">its filament was deleted</string>
+    <string name="save_history_waits">The history cannot be written</string>
+    <string name="save_activity_waits">The activity cannot be written</string>
+    <string name="save_no_record">the record of this save is missing</string>
+    <string name="save_tag_reserved">Another save is using this tag. Nothing was saved; try again in a minute.</string>
+    <string name="save_tag_changed">Another tag is on the reader now. Nothing was saved.</string>
+    <string name="save_tag_gone">No tag is on the reader. Nothing was saved.</string>
+    <string name="save_tag_silent">The tag reader does not answer. Nothing was saved; your entry is kept.</string>
+    <string name="save_other_sender">This save was sent under another pairing or sign-in. Check the list before you add these spools again.</string>
+    <string name="save_check_list">The inventory did not answer. Check the list before you add the spools again.</string>
+    <string name="save_hub_silent">The Hub does not answer. Your entry is kept; try again: the spools are not added twice.</string>
+    <string name="save_hub_silent_plain">The Hub does not answer. Check the list before you try again.</string>
+    <string name="save_hub_old">The Hub does not take this from the web page. Update the Hub, then try again. Nothing was saved.</string>
+    <!-- 1=id -->
+    <string name="save_tag_not_linked">Spool %1$s is saved, but its tag is not linked. Link it on Open spool.</string>
     <!-- 1=count -->
     <string name="check_old_data">%1$d old inventory data items are kept on this machine</string>
     <!-- 1=count -->
     <string name="check_failed_usage">%1$d usage reports could not be written to the inventory</string>
+    <!-- 1=count -->
+    <string name="check_open_usage">%1$d deductions are not confirmed yet</string>
+    <string name="check_open_usage_fix">do not add these grams by hand; answer the question in the printer\'s usage list in the web app or on the Hub page; one without a question finishes by itself</string>
     <string name="start_line_inventory_unknown">The inventory did not answer.</string>
     <string name="start_line_inventory_done">The inventory has spools.</string>
     <string name="start_line_inventory_open">The inventory has no spools yet.</string>
@@ -8134,6 +8887,11 @@
     <string name="inv_klipper_disable">Turn off</string>
     <string name="inv_klipper_write">Set it on the printer for me</string>
     <string name="inv_klipper_edits">Allow spool edits from printer web pages</string>
+    <string name="inv_klipper_reader_only">Tag readers only look up tags</string>
+    <string name="inv_klipper_reader_only_help">A tag reader admitted by its address cannot change spools. A registered printer at the same address keeps its rights.</string>
+    <string name="inv_klipper_readers_only">Tag readers only look up tags: on.</string>
+    <string name="inv_klipper_readers_open">Tag readers only look up tags: off. They may change spools.</string>
+    <string name="inv_klipper_home">An idle printer\'s Klipper restarts with its Moonraker, so the printer has to home again.</string>
     <string name="inv_klipper_started">The change is running.</string>
     <string name="inv_fields_title">Field definitions</string>
     <string name="inv_fields_key">Key</string>
@@ -8144,6 +8902,14 @@
     <string name="inv_size_unknown">size unknown</string>
     <string name="inv_fields_type_keep">Type (needed for a new field)</string>
     <string name="inv_fields_add">Add or save</string>
+    <string name="inv_fields_unsure">The answer did not arrive, so it is not known whether the field was saved.</string>
+    <!-- 1=key -->
+    <string name="inv_fields_exists">A field with the key %1$s already exists. It was not changed. To change it, choose Edit in the list.</string>
+    <!-- 1=name 2=type 3=order -->
+    <string name="inv_fields_stored">Stored now: %1$s, type %2$s, order %3$s.</string>
+    <!-- 1=key -->
+    <string name="inv_fields_not_stored">The list has no field with the key %1$s.</string>
+    <string name="inv_fields_read_first">Refresh the list first.</string>
     <string name="inv_currency_title">Currency</string>
     <string name="inv_currency_label">Currency code</string>
     <string name="inv_vendors_title">Vendors</string>
@@ -8179,6 +8945,8 @@
     <string name="inv_bring_in_title">Bring in data</string>
     <string name="inv_klipper_on">On: Klipper printers can report their usage to this Hub.</string>
     <string name="inv_klipper_off">Off.</string>
+    <string name="inv_klipper_port_taken">Another program is using the Klipper compatibility port on this Hub, so Klipper printers cannot report their usage here. Stop that program, then turn the compatibility on again.</string>
+    <string name="inv_klipper_port_unconfirmed">The Hub cannot confirm that its own listener has the Klipper compatibility port, so Klipper printers may not be able to report their usage here. Check the Hub\'s status page, then turn the compatibility on again.</string>
     <string name="inv_admin_only">Only an administrator can do this: use the Hub console.</string>
     <string name="inv_vendor_name">Vendor name</string>
     <string name="inv_save">Save</string>
@@ -8236,12 +9004,20 @@
     <string name="inventory_type_choice">Choice</string>
     <string name="inventory_field_choices">Choices, separated by commas</string>
     <string name="inventory_sample_not_started">The Hub did not start the sample data.</string>
+    <string name="inventory_saved_refresh_failed">The field was saved, but the list could not be loaded. Refresh the list before making another change.</string>
+    <string name="inventory_verification_unavailable">The required verification is unavailable. Ask a Hub administrator for help.</string>
+    <string name="inventory_role_denied">Your role does not allow this change. Ask a Hub administrator to review your permissions.</string>
     <string name="inventory_admin_only">This is done in the Hub console: it needs the Hub\'s setup code.</string>
     <string name="inventory_console_open">Open in the Hub console</string>
     <string name="inventory_field_key">Key</string>
     <string name="inventory_field_save">Save field</string>
     <string name="inventory_field_add">Add a field</string>
     <string name="inventory_field_saved">Field saved.</string>
+    <string name="inventory_field_uncertain">The Hub did not confirm this change, so it may or may not be stored. Check the list before trying again. Your entries are kept.</string>
+    <string name="inventory_field_list_stale">The list on screen may be out of date. Refresh it before making another change.</string>
+    <string name="inventory_field_exists">A field with this key already exists. Nothing was changed. Choose another key.</string>
+    <!-- 1=draft 2=name -->
+    <string name="inventory_field_draft_dropped">Your unsaved name \"%1$s\" was not kept, because the field \"%2$s\" was changed or removed elsewhere.</string>
     <!-- 1=name -->
     <string name="inventory_field_up">Move %1$s up</string>
     <!-- 1=name -->
@@ -8295,4 +9071,140 @@
     <string name="inventory_api_clients_empty">No other tools are listed. The list is changed in the Hub console.</string>
     <string name="inventory_api_role_read">Read only</string>
     <string name="inventory_api_role_read_write">Read and write</string>
+    <string name="datastore_status_reason_record_missing">The database mode record is missing.</string>
+    <string name="datastore_status_reason_record_unreadable">The database mode record cannot be read or is damaged.</string>
+    <string name="datastore_status_reason_identity_mismatch">The database does not match this Hub\'s recorded identity or generation.</string>
+    <string name="datastore_status_reason_stale_dataset">The database is an older copy than the one this installation last used.</string>
+    <string name="datastore_status_reason_sealed_source">This store\'s content has moved to PostgreSQL; it is sealed.</string>
+    <string name="datastore_status_reason_cutover_row">The database holds a cutover row, but this installation\'s record does not say ENTERPRISE_PG.</string>
+    <string name="datastore_status_reason_migrating">The database is being moved (maintenance window).</string>
+    <string name="datastore_status_reason_recovery_required">The database mode needs a check by the owner before anything is written.</string>
+    <string name="datastore_status_reason_cutover_unreadable">The Hub could not check whether PostgreSQL contains a cutover row.</string>
+    <string name="datastore_status_reason_migration_interrupted">A conversion to PostgreSQL stopped and has to be resumed or abandoned.</string>
+    <string name="datastore_status_reason_restore_interrupted">A restore of the database is not finished.</string>
+    <string name="datastore_status_reason_enterprise_starting">Enterprise is being switched on. The Hub is back when that has finished.</string>
+    <string name="datastore_status_reason_enterprise_unfinished">Switching Enterprise on did not finish.</string>
+    <string name="datastore_status_reason_database_unreachable">The database does not answer.</string>
+    <string name="datastore_status_reason_database_binding_mismatch">The database that answers is not the one this installation is bound to.</string>
+    <string name="datastore_status_reason_schema_mismatch">The database schema does not fit this release.</string>
+    <string name="datastore_status_reason_privilege_missing">The Hub\'s database account lacks rights it needs.</string>
+    <string name="datastore_status_reason_restore_pending">A database restore is unfinished.</string>
+    <string name="datastore_status_reason_write_unavailable">The database takes no writes.</string>
+    <string name="datastore_status_reason_listener_pending">The printer listener has not yet taken the new settings.</string>
+    <string name="datastore_status_reason_inventory_unavailable">The inventory service does not answer.</string>
+    <string name="datastore_status_action_record_missing">restart the Hub, or run `sudo spoolwarden modules apply`</string>
+    <string name="datastore_status_action_record_unreadable">run `sudo spoolwarden datastore verify`; once the cause is fixed, `sudo spoolwarden datastore revalidate`</string>
+    <string name="datastore_status_action_identity_mismatch">run `sudo spoolwarden datastore verify` and follow what it says</string>
+    <string name="datastore_status_action_stale_dataset">run `sudo spoolwarden datastore verify` and follow what it says</string>
+    <string name="datastore_status_action_sealed_source">use the verified target: this store has moved to PostgreSQL</string>
+    <string name="datastore_status_action_cutover_row">this installation was moved to PostgreSQL and its record was lost: `sudo spoolwarden datastore verify` shows the facts; revalidate refuses while the row exists</string>
+    <string name="datastore_status_action_migrating">wait for the move to end</string>
+    <string name="datastore_status_action_recovery_required">`sudo spoolwarden datastore verify` shows the facts; when they are right, `sudo spoolwarden datastore revalidate`</string>
+    <string name="datastore_status_action_cutover_unreadable">check the database roles and the cutover table, then run `sudo spoolwarden datastore revalidate`</string>
+    <string name="datastore_status_action_migration_interrupted">end the migration with `sudo spoolwarden datastore migrate --resume` or `--abandon`; `datastore revalidate` refuses this record</string>
+    <string name="datastore_status_action_schema_mismatch">update this Hub, or finish the database update: sudo spoolwarden update</string>
+    <string name="datastore_status_action_privilege_missing">rights of the database were changed: run `sudo spoolwarden modules apply`</string>
+    <string name="datastore_status_action_restore_pending">finish the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>
+    <string name="datastore_status_action_write_unavailable">the database takes no writes: make it writable (a standby or a read-only setting)</string>
+    <string name="datastore_status_action_database_unreachable">check the database connection and run `sudo spoolwarden datastore verify`</string>
+    <string name="datastore_status_action_database_unreachable_local">run `sudo spoolwarden enterprise db start`</string>
+    <string name="datastore_status_action_database_binding_mismatch">run `sudo spoolwarden datastore verify` and follow what it says</string>
+    <string name="datastore_status_action_listener_pending">wait a few seconds for the printer listener to restart with the new settings; if it stays pending, run `sudo spoolwarden modules apply`</string>
+    <!-- 1=unit -->
+    <string name="datastore_status_action_inventory_unavailable">check `systemctl status %1$s` and run `sudo spoolwarden datastore verify`</string>
+    <string name="datastore_status_reason_hub_unanswered">The Hub did not answer.</string>
+    <string name="datastore_status_reason_conversion_stopped">The move to PostgreSQL stopped before it ended.</string>
+    <string name="datastore_status_action_hub_unanswered">run `sudo spoolwarden status` on the Hub, start the Hub if it is stopped, then look again</string>
+    <string name="datastore_status_action_conversion_stopped">go on with `sudo spoolwarden datastore migrate --resume`, or end it with `--abandon`</string>
+    <string name="datastore_status_action_conversion_stopped_resume">go on with `sudo spoolwarden datastore migrate --resume`</string>
+    <string name="datastore_status_action_conversion_stopped_abandon">end it with `sudo spoolwarden datastore migrate --abandon`, then start a new one</string>
+    <string name="datastore_status_action_migration_interrupted_resume">the database is activated: finish with `sudo spoolwarden datastore migrate --resume`; `datastore revalidate` refuses this record</string>
+    <string name="datastore_status_action_migration_interrupted_abandon">the sources no longer match the conversion\'s copy: end it with `sudo spoolwarden datastore migrate --abandon`; `datastore revalidate` refuses this record</string>
+    <string name="datastore_status_action_migration_interrupted_database">make the database answer, then finish the migration with `sudo spoolwarden datastore migrate --resume`, which says when only `--abandon` is left; `datastore revalidate` refuses this record</string>
+    <string name="datastore_status_action_restore_interrupted">The only ways on are `sudo spoolwarden restore --resume` and `sudo spoolwarden restore --abandon`</string>
+    <string name="datastore_status_action_enterprise_starting">wait a few minutes, then load the page again; if it stays, run `sudo spoolwarden modules apply`</string>
+    <string name="datastore_status_action_enterprise_unfinished">run `sudo spoolwarden modules apply`</string>
+    <string name="datastore_status_action_record_sealed_source">`sudo spoolwarden datastore verify` lists the seals; when an older record was put back on a Hub that had moved to PostgreSQL, `sudo spoolwarden datastore migrate --resume` mends it; `datastore revalidate` refuses while a seal exists</string>
+    <string name="datastore_status_action_record_stale_dataset">`sudo spoolwarden datastore verify` shows the facts; when this database is the intended one, `sudo spoolwarden datastore rebind`</string>
+    <string name="datastore_status_phase_freeze">Stopping writes</string>
+    <string name="datastore_status_phase_snapshot">Copying the old data</string>
+    <string name="datastore_status_phase_import">Importing into PostgreSQL</string>
+    <string name="datastore_status_phase_check">Checking the import</string>
+    <string name="datastore_status_phase_seal">Sealing the old stores</string>
+    <string name="datastore_status_phase_activate">Switching to PostgreSQL</string>
+    <string name="datastore_status_phase_archive">Putting the old files away</string>
+    <string name="datastore_status_phase_finished">The move to PostgreSQL is finished</string>
+    <string name="datastore_status_phase_abandoning">Abandoning the move</string>
+    <string name="datastore_status_phase_abandoned">The move was abandoned</string>
+    <string name="datastore_status_unavailable">Status unavailable</string>
+    <string name="datastore_status_action_legacy_split">move all of this Hub\'s data into PostgreSQL with `sudo spoolwarden datastore migrate`</string>
+    <string name="datastore_title">Database</string>
+    <string name="datastore_mode_label">Mode</string>
+    <string name="datastore_mode_home">Files on this Hub</string>
+    <string name="datastore_mode_legacy_split">Enterprise: part in PostgreSQL, part in files</string>
+    <string name="datastore_mode_migrating">Moving to PostgreSQL</string>
+    <string name="datastore_mode_enterprise_pg">PostgreSQL</string>
+    <string name="datastore_mode_recovery_required">Needs a check</string>
+    <!-- 1=mode -->
+    <string name="datastore_ok">Database: all well (%1$s)</string>
+    <string name="datastore_move">Move to PostgreSQL</string>
+    <!-- 1=done 2=total -->
+    <string name="datastore_count">%1$s of %2$s</string>
+    <string name="datastore_part_inventory">Inventory</string>
+    <string name="datastore_part_listener">Printer listener</string>
+    <string name="datastore_part_schema">Database schema</string>
+    <string name="datastore_part_privileges">Database rights</string>
+    <string name="datastore_unchecked">Not checked</string>
+    <string name="datastore_unreached">The Hub could not be reached, so how its database is doing is not known.</string>
+    <string name="datastore_unreached_now">The Hub cannot be reached now.</string>
+    <string name="datastore_expected">While the Hub moves its database it stops answering for a while. That is expected.</string>
+    <!-- 1=age -->
+    <string name="datastore_said">This is what it said %1$s.</string>
+    <string name="datastore_no_word">The Hub did not say how its database is doing.</string>
+    <string name="datastore_web_parts">Parts</string>
+    <string name="datastore_web_todo">What to do</string>
+    <!-- 1=age -->
+    <string name="datastore_web_read">Read %1$s.</string>
+    <string name="datastore_web_waiting">Waiting</string>
+    <string name="datastore_web_failed">Failed</string>
+    <string name="datastore_web_wait">The move is running. Wait for it to end.</string>
+    <string name="datastore_web_unknown">The Hub gave an answer this page does not understand. Reload the page. If it stays, update the Hub.</string>
+    <!-- 1=age -->
+    <string name="datastore_web_backup">Last backup: %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_web_days">%1$d days ago</string>
+    <!-- 1=mode -->
+    <string name="datastore_public_ok">Database mode: %1$s. The Hub shows this phone no more than that.</string>
+    <string name="datastore_public">The Hub shows this phone only what it tells anyone.</string>
+    <string name="datastore_app_action_busy">try again in a moment</string>
+    <string name="datastore_app_action_restore_interrupted">run `sudo spoolwarden datastore verify` on the Hub: it names the restore command that goes on</string>
+    <!-- 1=action -->
+    <string name="datastore_todo">What to do: %1$s</string>
+    <!-- 1=code -->
+    <string name="datastore_unknown_reason">The Hub gave a reason this app does not know (%1$s).</string>
+    <string name="datastore_unknown_action">Update this app, or look on the Hub page.</string>
+    <string name="datastore_step">Step</string>
+    <!-- 1=code -->
+    <string name="datastore_unknown_step">A step this app does not know (%1$s)</string>
+    <string name="datastore_imported">Imported</string>
+    <string name="datastore_reported">Reported</string>
+    <string name="datastore_old_hub">This Hub does not report how its database is. Update the Hub to see it here.</string>
+    <!-- 1=age -->
+    <string name="datastore_old_read">Read %1$s. Pull down to read again.</string>
+    <string name="datastore_refused">This phone may not ask how the Hub’s database is doing.</string>
+    <string name="datastore_not_read">The Hub answered in a form this app does not read. Update the app.</string>
+    <!-- 1=hub 2=address -->
+    <string name="hub_state_refusing">%1$s at %2$s answers, but refuses requests now.</string>
+    <string name="hub_refusing_title">The Hub is not serving</string>
+    <string name="hub_refusing_text">The Hub answers, but refuses requests now. “The Hub at a glance” says how its database is.</string>
+    <!-- 1=time -->
+    <string name="hub_refusing_notice">The Hub refuses requests now. Showing what was loaded %1$s. Spoolwarden keeps trying.</string>
+    <string name="hub_refusing_needs">Waits until the Hub takes requests again</string>
+    <string name="hub_refusing_now">The Hub answers, but refuses requests now.</string>
+    <!-- 1=age -->
+    <string name="datastore_read">Read %1$s</string>
+    <!-- 1=count -->
+    <string name="datastore_age_days">%1$d days ago</string>
+    <string name="datastore_certificate">The Hub’s certificate is not the one this phone paired with, so what it says about its database is not taken.</string>
+    <string name="datastore_permission">Android has not allowed this app to reach the local network, so the Hub was not asked.</string>
 </resources>

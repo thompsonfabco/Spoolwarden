@@ -5,10 +5,10 @@
 //   node tests/flash_walk.mjs <page url> <control file> <setup code> [<screenshot folder>]
 // The control file ({"boards": n, "jobfail": bool}) is how the test's fake Hub is told what is plugged in and how its job ends.
 import { spawn } from "node:child_process";
-import { endOwnBrowser } from "./aut5_browser_end.mjs";
+import { START_MS, announcedPort, endOwnBrowser } from "./aut5_browser_end.mjs";
+import { makeProfile, markBrowser, removeProfile } from "./aut5_profile.mjs";
 import { connectToPage } from "./aut5_run.mjs";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,12 +22,13 @@ const exe = env.AUT5_BROWSER || [...roots.flatMap((r) => [`${r}\\Microsoft\\Edge
   "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/microsoft-edge", "/snap/bin/chromium",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
 if (!exe) { console.error("AUT-5: no Chrome, Edge or Chromium found (set AUT5_BROWSER)"); process.exit(2); }
-const profile = mkdtempSync(join(tmpdir(), "aut5-flash-"));
+const profile = makeProfile("aut5-flash-");      // the browser's own folder, marked as this run's
 const linux = process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : [];
-const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: "ignore", env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
-const cleanup = () => { endOwnBrowser(proc); try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* held */ } };
+const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-gpu", ...linux, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: profile } });  // the headless browser; its temp folders go in its profile
+const cleanup = () => { endOwnBrowser(proc); removeProfile(profile); };
 process.once("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => { cleanup(); process.exit(2); });
+markBrowser(profile, proc);      // after the clean-up is in place: a mark that cannot be written must not leave the browser
 const checks = [], audit = [];
 // Leave time for this runner to reap its own browser before the Python subprocess deadline.
 const walkDeadline = setTimeout(() => {
@@ -81,9 +82,10 @@ export class ESPLoader { constructor(o) {} async main() { await new Promise((r) 
   async after() {} }
 `;
 
-let cdpPort;
-for (let i = 0; i < 300 && !cdpPort && proc.exitCode === null && proc.signalCode === null; i++) { await sleep(100); try { cdpPort = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0].trim(); } catch { /* not yet */ } }
-if (!cdpPort) { console.error("AUT-5: the browser could not start"); process.exit(3); }
+let browserErr = "";      // the browser's last lines: the pipe has to be read for as long as it runs
+proc.stderr.on("data", (d) => { browserErr = (browserErr + d).slice(-1500); });
+const cdpPort = await announcedPort(proc, START_MS);  // the port the browser chose for DevTools; nothing when it did not start
+if (!cdpPort) { console.error(`AUT-5: the browser could not start (${proc.exitCode === null && proc.signalCode === null ? `no DevTools port after ${START_MS} ms` : "it exited"})\n${browserErr.trim()}`); process.exit(3); }
 // The page target opened by this walk's browser: asked for again until it is there, and the socket opened twice.
 const { ws } = await connectToPage(cdpPort);
 let id = 0;
@@ -122,6 +124,8 @@ const ctl = (o) => writeFileSync(CTL, JSON.stringify({ ...JSON.parse(readFileSyn
 await send("Page.enable"); await send("Runtime.enable");
 await send("Fetch.enable", { patterns: [{ urlPattern: "*esptool.bundle.js*" }] });
 await send("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_PAGE });
+// when a Hub job has ended the page reads the state again and draws the section anew: this marks that read
+await send("Page.addScriptToEvaluateOnNewDocument", { source: `document.addEventListener("sw:state-ready", () => { if (/^(done|failed)$/.test(document.getElementById("job")?.dataset.state)) window.__jobRead = true; });` });
 
 let width = 1280, scheme = "light";
 async function view(w, s) {
@@ -152,6 +156,8 @@ async function unlock() {
 async function openUnlocked(hash) { await open(hash); await unlock(); }
 // the page draws the section again, and its data is read again: wait until the form is back
 async function redraw() { await ev("render()"); await sleep(300); await waitFor(`!!document.querySelector('input[name="flash-buzzer"]') && !document.querySelector('[aria-busy="true"]:not(button)')`, 10000); }
+// after a Hub job: the section was drawn anew and its form is back
+const sectionBack = () => waitFor(`window.__jobRead === true && !!document.querySelector('.flash-write button') && !document.querySelector('[aria-busy="true"]:not(button)')`, 30000);
 const result = () => ev(`(document.querySelector(".flash-write .result") || {}).textContent || ""`);
 const states = () => ev(`[...document.querySelectorAll(".flash-steps .steps__step")].map((li) => li.dataset.state || (li.getAttribute("aria-current") ? "current" : ""))`);
 const writeButton = (text) => ev(`(() => { const b = [...document.querySelectorAll(".flash-write button")].find((x) => x.textContent.trim().startsWith(${JSON.stringify(text)})); return b ? { shown: !b.hidden, busy: b.getAttribute("aria-disabled") === "true" } : null; })()`);
@@ -200,7 +206,7 @@ try {
     check(await waitFor(`!!document.querySelector('.flash-steps .steps__step[aria-current=step]')`, 8000), `Hub way (${pick}): the step list follows the job`);
     check((await writeButton("Write on the Hub")).busy, `Hub way (${pick}): Write on the Hub is disabled while the job runs`);
     check(await waitFor(`document.querySelectorAll('.flash-steps .steps__step[data-state=done]').length === 5`, 25000), `Hub way (${pick}): the job's five steps end done`);
-    await sleep(500);
+    check(await sectionBack(), `Hub way (${pick}): the section is read again after the job`);
     check(!(await writeButton("Write on the Hub")).busy, `Hub way (${pick}): the button is free again`);
     await audited(`hub-done-${pick}`);
   }
@@ -208,18 +214,40 @@ try {
   await openUnlocked("#flash/tag-reader"); await radio("flash-where", "hub"); await fill3();
   await click(".flash-write button", "Write on the Hub");
   check(await waitFor(`document.querySelectorAll('.flash-steps .steps__step[data-state=failed]').length === 1`, 25000), "Hub way: a failed job marks one failed step");
+  check(await sectionBack(), "Hub way: the section is read again after a failed job");
   const st = await states();
   check(JSON.stringify(st) === JSON.stringify(["done", "done", "done", "done", "failed"]), "Hub way: the job failed at Joining the Wi-Fi, so Waiting for its report is the failed step: " + st.join(","));
   check(!(await result()).includes("has started"), "Hub way: a failed job leaves no 'has started' text");
   check(!(await writeButton("Write on the Hub")).busy, "Hub way: the button is free after a failed job");
   await audited("hub-failed");
-  ctl({ jobfail: false });
+
+  // ---- the reader was flashed and reported; only the Weigh Station did not start again ----
+  ctl({ jobfail: false, stationdown: true });
+  await openUnlocked("#flash/tag-reader"); await radio("flash-where", "hub"); await fill3();
+  await click(".flash-write button", "Write on the Hub");
+  check(await waitFor(`(document.querySelector('.flash-write .result') || {}).textContent?.includes('was flashed')`, 25000), "station down: the flash is said to have worked");
+  check(await sectionBack(), "station down: the section is read again after the job");
+  check(!!(await result()).match(/sudo systemctl start \S+-station\.service/), "station down: the command that starts the station is given");
+  check(JSON.stringify(await states()) === JSON.stringify(["done", "done", "done", "done", "done"]), "station down: no step is marked failed");
+  await audited("hub-station-down");
+  ctl({ jobfail: false, stationdown: false });
+
+  // ---- flashed, the station runs again, yet an earlier start failed, so the job ends with an error ----
+  ctl({ flashed: true });
+  await openUnlocked("#flash/tag-reader"); await radio("flash-where", "hub"); await fill3();
+  await click(".flash-write button", "Write on the Hub");
+  check(await waitFor(`(document.querySelector('.flash-write .result') || {}).textContent?.includes('joined')`, 25000), "flashed, job failed: the flash is said to have worked");
+  check(await sectionBack(), "flashed, job failed: the section is read again after the job");
+  check(!(await result()).includes("not running again"), "flashed, job failed: the station is not said to be down");
+  check(JSON.stringify(await states()) === JSON.stringify(["done", "done", "done", "done", "done"]), "flashed, job failed: no step is marked failed");
+  ctl({ flashed: false });
 
   // ---- a Hub job that ends before the page looks: the section is not left stuck ----
   ctl({ jobfail: true, instant: true });
   await openUnlocked("#flash/tag-reader"); await radio("flash-where", "hub"); await fill3();
   await click(".flash-write button", "Write on the Hub");
   check(await waitFor(`document.querySelectorAll('.flash-steps .steps__step[data-state=failed]').length === 1`, 25000), "fast failing Hub job: the failed step is marked");
+  check(await sectionBack(), "fast failing Hub job: the section is read again after the job");
   check(!(await writeButton("Write on the Hub")).busy, "fast failing Hub job: the button is free");
   check(!(await result()).includes("has started"), "fast failing Hub job: no 'has started' text is left");
   ctl({ jobfail: false, instant: false });

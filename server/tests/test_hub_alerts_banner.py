@@ -23,9 +23,14 @@ await stub({ events: [ev(1, "print.failed", { severity: "bad", data: { job: "a.3
 await SW_ALERTS.poll();
 await until(() => $(".alert-host .banner"), "the banner");
 out.above = $(".alert-host").getBoundingClientRect().bottom <= $(".page-head").getBoundingClientRect().top + 1;
+// the Hub is down: no request is answered. A read sent before may still come back and take the banner away; the page then
+// asks again, gets no answer and shows it again
+const fetchUp = window.fetch;
+window.fetch = () => Promise.reject(new TypeError("the Hub is down"));
 hubJobs().down();
 await sleep(100);
-out.withDown = [...main.children].slice(0, 3).map((c) => c.className.split(" ")[0]);
+out.withDown = await until(() => $("main > .banner") && [...main.children].slice(0, 3).map((c) => c.className.split(" ")[0]), "the banner of a Hub that is down");
+window.fetch = fetchUp;
 hubJobs().up();
 // the host stays through the sections: one element, the same banner
 const host = $(".alert-host"), banner = $(".alert-host .banner");

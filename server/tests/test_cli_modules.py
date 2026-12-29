@@ -7,7 +7,7 @@ import pytest
 
 from fakes.hub_settings import NATIVE
 from spoolwarden.cli import common as cli_common, context, modules_menu
-from spoolwarden import apply, cli, config, modules
+from spoolwarden import apply, cli, config, modules, output
 from spoolwarden.apply import station_sync as apply_station_sync
 
 
@@ -328,6 +328,28 @@ def test_modules_menu_raw_prints_choice_only_on_stdout(monkeypatch, capsys):
     assert "modules" not in config.load()          # --raw changes nothing
 
 
+def test_a_terminal_is_asked_before_enterprise_goes_on(monkeypatch):
+    applied, asked = [], []  # the applies that began; the questions put
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context, "_tty", lambda: True)
+    monkeypatch.setattr(config, "save", lambda *a, **k: None)
+    monkeypatch.setattr(context, "_run_apply", lambda *a, **k: applied.append(1) or 0)
+    monkeypatch.setattr(context, "_tty_confirm", lambda text: asked.append(text) or False)
+    assert cli.main(["features", "on", "enterprise"]) == output.CANCELLED
+    assert not applied and asked == ["Turn Enterprise on? [y/N] "]
+    assert cli.main(["features", "on", "enterprise", "--yes"]) == 0  # --yes and a run without a terminal are not asked
+    monkeypatch.setattr(context, "_tty", lambda: False)
+    assert cli.main(["features", "on", "enterprise", "--yes"]) == 0
+    assert len(applied) == 2 and len(asked) == 1
+
+
+def test_the_menu_says_that_a_first_enterprise_may_not_be_undone(monkeypatch, capsys):
+    said = context._hub_catalogue()["features_enterprise_first_on"]  # the catalogue's sentence
+    _stdin(monkeypatch, f"{_n('enterprise')}\nq\n")
+    cli.main(["modules", "menu", "--raw", "--numbered"])
+    assert said in " ".join(capsys.readouterr().err.split())
+
+
 def test_modules_menu_raw_cancel(monkeypatch, capsys):
     _stdin(monkeypatch, "q\n")
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 1
@@ -528,3 +550,16 @@ def test_enable_station_at_a_terminal_asks_for_the_server_address(applied, monke
     assert cli.main(["modules", "enable", "station"]) == 0
     assert any("The Hub's address (IP address or name): " == q for q in asked)
     assert config.load()["station"]["allow"] == ["10.0.0.5"]
+
+
+def test_turning_enterprise_on_says_first_that_it_may_not_be_undone(capsys, monkeypatch):
+    said = context._hub_catalogue()["features_enterprise_first_on"]  # the catalogue's sentence
+    monkeypatch.setattr(context, "_require_root", lambda: True)
+    monkeypatch.setattr(context, "_tty", lambda: False)
+    monkeypatch.setattr(config, "save", lambda *a, **k: None)
+    seen = []  # what was printed when the apply began
+    monkeypatch.setattr(context, "_run_apply", lambda *a, **k: seen.append(capsys.readouterr().out) or 0)
+    assert cli.main(["features", "on", "enterprise", "--yes"]) == 0
+    assert said in " ".join(seen[0].split()), seen  # the terminal wraps it
+    assert cli.main(["features", "off", "enterprise", "--yes"]) == 0  # turning it off says nothing of it
+    assert said not in " ".join((seen[-1] + capsys.readouterr().out).split())

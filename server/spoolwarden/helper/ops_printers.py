@@ -29,23 +29,24 @@ def station_url_error(value: str) -> str | None:
 
 def _spoolman_url(req: dict) -> dict:
     url = _text(req, "url", 300, word=True).rstrip("/")
-    cfg = config.load()
-    on = modules.enabled(cfg)
-    if "server" not in on or "spoolman" in on:
-        raise Refused(409, "this machine runs its own Spoolman: turn the Spoolman Feature off first")
-    err = modules.check_setting("spoolman_url", url)
-    if err:
-        raise Refused(400, err, field="url")
-    _jobs._not_applying()
-    cfg["spoolman_url"] = url
-    try:
-        modules.validate(cfg)
-    except modules.ModuleError as e:
-        raise Refused(400, str(e)) from None
-    err = _plan_error(cfg)
-    if err:
-        raise Refused(400, err)
-    config.save(cfg)
+    with config.editing():
+        cfg = config.load()
+        on = modules.enabled(cfg)
+        if "server" not in on or "spoolman" in on:
+            raise Refused(409, "this machine runs its own Spoolman: turn the Spoolman Feature off first")
+        err = modules.check_setting("spoolman_url", url)
+        if err:
+            raise Refused(400, err, field="url")
+        _jobs._not_applying()
+        cfg["spoolman_url"] = url
+        try:
+            modules.validate(cfg)
+        except modules.ModuleError as e:
+            raise Refused(400, str(e)) from None
+        err = _plan_error(cfg)
+        if err:
+            raise Refused(400, err)
+        config.save(cfg)
     _emit_settings_changed(group="spoolman", names="spoolman_url")
     _jobs._start_apply(checked=True)
     return {}
@@ -135,6 +136,8 @@ def _klipper_listener(req: dict) -> dict:
         raise Refused(400, "the change is add or remove", field="change")
     if not isinstance(pid, str) or not pid:
         raise Refused(400, "give the id of the printer", field="id")
+    if not registry.SERIAL.fullmatch(pid):     # the registry's own id rule: the id becomes a line of the follow queue
+        raise Refused(400, "that is not a printer id", field="id")
     cfg = config.load()
     if cfg.get("inventory_backend") != "native":
         return {"notes": []}
@@ -142,12 +145,12 @@ def _klipper_listener(req: dict) -> dict:
         return {"notes": takeover.follow_printer(cfg, pid, added=change == "add")}
     if change == "add" and not any(k == pid and p.family == "klipper" for k, p in registry.peek().items()):
         raise Refused(404, "That is not a registered Klipper printer.", field="id")
-    _jobs._not_applying_but("klipper_compat")
+    running = _jobs._not_applying_but("klipper_compat")
     try:
         mig.queue_follow(pid, change)
     except mig.MigrationError as exc:       # the queue is full: nothing was written
         raise Refused(409, str(exc)) from None
-    _jobs._start_job("klipper_compat", checked=True)
+    _jobs._start_job("klipper_compat", checked=True, running=running)
     _jobs._kick_later("klipper_compat", mig.follow_queue_path())     # the job may be ending: started again if the queue is still there
     return {"notes": [takeover.FOLLOWING_NOTE if change == "add" else takeover.UNFOLLOWING_NOTE]}
 

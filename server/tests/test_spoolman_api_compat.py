@@ -1,15 +1,19 @@
 """The compatible inventory API on the printer listener: the recorded answers of the pinned fixture release are
 replayed against a native store holding the same data, and the access rules of printers and listed clients are checked."""
+import asyncio
 import json
+import queue
 import sqlite3
 import sys
+import threading
+import time
 import types
 from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from spoolwarden import inventory_api_clients as api_clients, inventory_meta
 from spoolwarden import moonraker_takeover as takeover, native_inventory_service as service
@@ -188,6 +192,33 @@ def test_normalization_is_visible_in_the_response(tmp_path):
         assert (patched["used_weight"], patched["remaining_weight"]) == (500, 0)
         measured = client.put(f"{API}/spool/{spool['id']}/measure", json={"weight": 100}).json()
         assert (measured["used_weight"], measured["remaining_weight"]) == (500, 0)
+
+
+@pytest.mark.parametrize("name", ["", "   ", " \t\u2003", None, 5])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_blank_vendor_name_never_writes(tmp_path, method, name, monkeypatch):
+    from spoolwarden import native_inventory_service
+
+    events = []
+
+    async def capture(listeners, changes, seconds):
+        events.extend(changes)
+
+    monkeypatch.setattr(native_inventory_service, "_publish_to", capture)
+    path, app = _hub(tmp_path)
+    meta = tmp_path / "inventory-meta.db"
+    with TestClient(app, base_url=HOST, client=(WRITER, 4000)) as client:
+        vendor = client.post(API + "/vendor", json={"name": "Original"}).json()
+        url = API + "/vendor"
+        if method == "PATCH":
+            url += f"/{vendor['id']}"
+        assert len(events) == 1
+        events.clear()
+        before = _snapshot(path, meta)
+        response = client.request(method, url, json={"name": name, "comment": "must not persist"})
+        assert events == []
+        assert response.status_code == 422
+        assert _snapshot(path, meta) == before
 
 
 def test_a_new_record_has_what_clients_expect_of_it(tmp_path):
@@ -483,3 +514,147 @@ def test_the_client_list_reader_is_cached_and_fails_closed(tmp_path, monkeypatch
     file.write_text("<clients", encoding="utf-8")
     assert read().clients == ()                              # a broken file admits nobody
     assert service.clients_from_file(None)().clients == ()
+
+
+# ---------------------------------------------------------------- a removed client's open event sockets end
+
+WITHOUT_READER = api_clients.ClientList("0.0.0.0", tuple(c for c in LIST.clients if c.address != READER))    # READER removed
+
+
+class _Clients:
+    """The client list of one test, changed or made unreadable while sockets are open."""
+
+    def __init__(self):
+        self.held = LIST          # the list as it is now
+        self.broken = lambda: False    # whether it cannot be read now
+        self.reads = 0            # how often it was asked for
+
+    def __call__(self):
+        self.reads += 1
+        if self.broken():
+            raise OSError("unreadable")
+        return self.held
+
+
+def _peers(tmp_path):
+    """(the list, one client of a listener that takes a request's address from its x-peer header): one event loop for
+    every peer, as in the service."""
+    path, _ = _hub(tmp_path)
+    clients = _Clients()
+    app = create_app(path, legacy_policy=tmp_path / "policy.json", meta=tmp_path / "inventory-meta.db",
+                     printer_edits=lambda: False, api_clients=clients)
+
+    async def by_header(scope, receive, send):
+        peer = dict(scope.get("headers", ())).get(b"x-peer")
+        if peer is not None:
+            scope = {**scope, "client": (peer.decode(), 4000)}
+        await app(scope, receive, send)
+
+    return clients, TestClient(by_header, base_url=HOST, client=(WRITER, 4000))
+
+
+def _listen(stack, client, peer, kind="vendor"):
+    return stack.enter_context(client.websocket_connect(f"{API}/{kind}", headers={"x-peer": peer}))
+
+
+def _next(socket, wait=10):
+    """The next thing the listener sent on `socket`, or queue.Empty after `wait` seconds."""
+    got = queue.Queue()
+    threading.Thread(target=lambda: got.put(socket.receive()), daemon=True).start()
+    return got.get(timeout=wait)
+
+
+def _name(message):
+    return json.loads(message["text"])["payload"]["name"]
+
+
+def _vendor(client, name):
+    reply = client.post(API + "/vendor", json={"name": name}, headers={"x-peer": WRITER})
+    assert reply.status_code == 200, reply.text
+
+
+def test_the_next_event_reaches_only_the_clients_still_listed(tmp_path):
+    clients, client = _peers(tmp_path)
+    with client, ExitStack() as stack:
+        removed, kept = _listen(stack, client, READER), _listen(stack, client, WRITER)
+        clients.held = WITHOUT_READER
+        _vendor(client, "After")
+        assert _name(_next(kept)) == "After"
+        closed = _next(removed)
+        assert (closed["type"], closed.get("code")) == ("websocket.close", 1008)
+
+
+def test_a_removed_client_without_events_is_closed_and_frees_its_slots(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "EVENT_RECHECK_SECONDS", 0.1, raising=False)
+    clients, client = _peers(tmp_path)
+    with client, ExitStack() as stack:
+        held = [_listen(stack, client, READER) for _ in range(4)]
+        clients.held = WITHOUT_READER
+        for socket in held:
+            assert _next(socket).get("code") == 1008
+        clients.held = LIST
+        again = [_listen(stack, client, READER) for _ in range(4)]     # the four slots are free again
+        _vendor(client, "Back")
+        assert [_name(_next(socket)) for socket in again] == ["Back"] * 4
+
+
+def test_nothing_is_sent_when_the_list_cannot_be_read_at_an_event(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "EVENT_RECHECK_SECONDS", 0.1, raising=False)
+    clients, client = _peers(tmp_path)
+
+    def vendors():
+        with closing(sqlite3.connect(tmp_path / "inventory.db")) as db:
+            return db.execute("SELECT COUNT(*) FROM vendor").fetchone()[0]
+
+    with client, ExitStack() as stack:
+        socket = _listen(stack, client, READER)
+        clients.broken = lambda: True
+        time.sleep(0.5)                  # several timed checks: they close nothing
+        clients.broken = lambda: False
+        _vendor(client, "Before")
+        assert _name(_next(socket)) == "Before"
+        before = vendors()
+        clients.broken = lambda: vendors() > before      # readable for the write, unreadable once its event is due
+        _vendor(client, "Due")
+        closed = _next(socket)
+        assert (closed["type"], closed.get("code")) == ("websocket.close", 1013)
+
+
+def test_listed_clients_and_printers_lose_no_event_over_the_timed_checks(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "EVENT_RECHECK_SECONDS", 0.1, raising=False)
+    clients, client = _peers(tmp_path)
+    with client, ExitStack() as stack:
+        printer, listed = _listen(stack, client, PRINTER, "spool"), _listen(stack, client, READER, "spool")
+        for n in range(1, 4):
+            time.sleep(0.35)
+            reply = client.put(API + "/spool/1/use", json={"use_length": 100}, headers={"x-peer": PRINTER})
+            assert reply.status_code == 200, reply.text
+            for socket in (printer, listed):
+                assert json.loads(_next(socket)["text"])["resource"] == "spool", n
+
+
+def test_one_batch_asks_once_for_an_address_with_several_sockets(tmp_path):
+    clients, client = _peers(tmp_path)
+    with client, ExitStack() as stack:
+        sockets = [_listen(stack, client, READER) for _ in range(4)]
+        before = clients.reads
+        _vendor(client, "One")
+        assert [_name(_next(socket)) for socket in sockets] == ["One"] * 4
+        assert clients.reads - before == 3       # the write's admission, again after its body, once for the four sockets
+
+
+def test_a_socket_that_does_not_take_its_close_does_not_hold_up_the_write(tmp_path, monkeypatch):
+    async def never(self, code=1000, reason=None):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(service, "EVENT_SEND_SECONDS", 0.5)
+    clients, client = _peers(tmp_path)
+    with client, ExitStack() as stack:
+        _listen(stack, client, READER)
+        kept = _listen(stack, client, WRITER)
+        clients.held = WITHOUT_READER
+        monkeypatch.setattr(WebSocket, "close", never)
+        started = time.monotonic()
+        _vendor(client, "Stuck")
+        assert time.monotonic() - started < 5
+        assert _name(_next(kept)) == "Stuck"

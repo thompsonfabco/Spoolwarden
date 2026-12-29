@@ -36,8 +36,13 @@ _SECURITY_LOG.setLevel(logging.INFO)
 
 def _enterprise_enabled() -> bool:
     """Whether the Enterprise module is on. A settings file that cannot be read counts as on (fail closed): the
-    base install's rules would take the setup code alone where multi-user login refuses it."""
+    base install's rules would take the setup code alone where multi-user login refuses it. The database mode wins
+    over the settings: in ENTERPRISE_PG, MIGRATING, RECOVERY_REQUIRED, and LEGACY_SPLIT with the settings
+    lost, this is on whatever the settings say."""
     try:
+        from spoolwarden import datastore_mode
+        if datastore_mode.enterprise_auth_forced():
+            return True
         return "enterprise" in modules.enabled(config.load())
     except Exception:  # noqa: BLE001
         log.warning("setup helper: the settings could not be read; treating Enterprise as on")
@@ -179,7 +184,7 @@ def _pg_load_policy(tx=None) -> dict:
             doc = _repos().policy.current(rtx)
     else:
         doc = _repos().policy.current(tx)
-    if doc is None or not doc.document:
+    if doc is None or not doc.document.strip():
         raise store_errors.StoreUnavailable("policy document missing", reason="policy_missing")
     pol = policy._parse_xml(doc.document.encode("utf-8"))
     pol.setdefault("toggles", {})["admins_local_only"] = bool(doc.admins_local_only)
@@ -217,8 +222,7 @@ def _pg_setup_code_fallback_effective(toggles: dict | None = None) -> bool:
         admin_count = 1
     if admin_count == 0:
         return True
-    glass = policy.setup_code_fallback_break_glass()
-    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else glass
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
 
 
 def _pg_get_user(user_id: str, tx=None):
@@ -367,6 +371,11 @@ def _helper_event(
     active_tx = _ACTIVE_TX.get()
     if active_tx is not None:
         active_tx.event(kind, subj, act, clean, severity=sev, condition=cond, has_state_change=has_state_change)
+        return
+    from spoolwarden import moved_store
+    joined = moved_store.event_tx()    # an open moved-store write: the event records its change (T05-4)
+    if joined is not None:
+        joined.event(kind, subj, act, clean, severity=sev, condition=cond, has_state_change=True)
         return
     try:
         with _store().write.helper() as tx:

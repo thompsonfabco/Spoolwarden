@@ -5,10 +5,14 @@ a stub in the page, the Hub's own are tested here in Python). The same skip rule
 (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
+import datetime
+import functools
 import json
 import re
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -19,6 +23,9 @@ from spoolwarden import newnames
 from spoolwarden import camera_ticket, config, modules, setup_page, trusted
 from spoolwarden.bridge import camera, family, loading, mapping, pending, registry, usage
 from spoolwarden.bridge.connection import NoReply, PrinterOffline
+from spoolwarden.bridge.klipper import usage as klipper_usage
+from spoolwarden.bridge.klipper.manager import KlipperFamily
+from spoolwarden.inventory import queries, with_spools
 from spoolwarden.setup_console import printer_live_tab
 from spoolwarden.spoolman import Spoolman
 
@@ -92,7 +99,7 @@ class StubKlipper:
         self.asked.append(("clear", pid, label, dry))
         return {"slot": label, "spool": None, "moved_back": None, "waiting_ended": False, "printer_cleared": not dry, "dry_run": dry}
 
-    def usage(self, pid, days):
+    def usage(self, pid, days, *, evidence=False):
         return [{"id": "k-1", "at": "2026-11-17T10:00:00+00:00", "job": "x", "grams": 5, "spool_id": None, "slot": "T0", "observe": False, "undone": False}]
 
 
@@ -150,7 +157,7 @@ def stub(env, helper, tmp_path, monkeypatch):  # noqa: F811
                         {"spool": {"id": 7, "location": "Rack 1"}, "moved_back": [{"id": 7, "location": "Rack 1"}], "dry_run": dry, "waiting_ended": True})
     monkeypatch.setattr(pending, "clear_slot", lambda m, sm, serial, label, dry, **kw: seen.append(("clear", serial, label, dry)) or
                         {"slot": label, "spool": None, "moved_back": None, "waiting_ended": True, "printer_cleared": False, "dry_run": dry})
-    monkeypatch.setattr(usage, "entries", lambda serial, days: [{"id": "e1", "at": "2026-11-17T10:00:00+00:00", "job": "benchy", "grams": 12.5, "spool_id": 7,
+    monkeypatch.setattr(usage, "entries", lambda serial, days, **_: [{"id": "e1", "at": "2026-11-17T10:00:00+00:00", "job": "benchy", "grams": 12.5, "spool_id": 7,
                                                                   "slot": "A1", "observe": False, "undone": False, "days": days}])
     monkeypatch.setattr(printer_live_tab.inventory, "with_spools", lambda entries, sm: [{**e, "spool": {"id": 7, "name": "PLA"}} for e in entries])
     monkeypatch.setattr(usage, "undo", lambda entry_id, sm: seen.append(("undo", entry_id)) or {"id": entry_id, "undone": True})
@@ -261,6 +268,29 @@ def test_usage_is_open_and_its_undo_needs_the_code_and_a_klipper_entry_cannot_be
     assert post(stub.c, "usage/e1/undo").json() == {"entry": {"id": "e1", "undone": True}} and stub.seen == [("undo", "e1")]
     r = post(stub.c, "usage/k-5/undo")
     assert r.status_code == 409 and r.json()["code"] == "recorded_by_moonraker" and stub.seen == [("undo", "e1")]
+    assert r.json()["error"] == family.recorded_by_moonraker_text(config.load())
+
+
+def test_a_print_keeps_its_spools_name_on_the_setup_page_when_the_printers_clock_is_behind(stub, monkeypatch):
+    added = datetime.datetime.now(datetime.timezone.utc)
+    new = {"id": 7, "registered": added.strftime("%Y-%m-%dT%H:%M:%SZ"), "filament": {}}
+    klipper_usage._write(stub.k, [{"id": "k-1", "job": "1", "file": "a.gcode", "status": "completed", "source": "moonraker",
+                                   "ended": added.timestamp() - 3600, "spool_id": 7, "spool_registered": new["registered"]}])
+    monkeypatch.setattr(stub.printers.klipper, "usage", functools.partial(KlipperFamily.usage, None))
+    monkeypatch.setattr(printer_live_tab.inventory, "with_spools", with_spools)
+    monkeypatch.setattr(queries, "inventory_provider", lambda sm: SimpleNamespace(get_spool=lambda _id: new))
+    entry = get(stub.c, f"printers/{stub.k}/usage?days=30").json()["entries"][0]
+    assert entry["spool"]["id"] == 7 and "spool_registered" not in entry
+
+
+def test_settling_an_entry_needs_the_code_and_a_clear_answer(stub, monkeypatch):
+    monkeypatch.setattr(usage, "settle_entry", lambda *a: stub.seen.append(("settle", *a[:3])) or {"id": a[0]})
+    body = {"taken_off": False, "attempt": 1}
+    assert post(stub.c, "usage/e1/settle", body, code=None).status_code == 403
+    for bad in ({"attempt": 1}, {"taken_off": 1, "attempt": 1}, {"taken_off": True}, {"taken_off": True, "attempt": "1"}):
+        assert post(stub.c, "usage/e1/settle", bad).status_code == 400
+    assert stub.seen == []
+    assert post(stub.c, "usage/e1/settle", body).json() == {"entry": {"id": "e1"}} and stub.seen == [("settle", "e1", False, 1)]
 
 
 def test_live_preserves_adapter_watchability_and_exposes_auto_without_status(stub, monkeypatch):
@@ -424,6 +454,7 @@ def test_the_routes_are_the_ones_of_the_contract_and_a_locked_get_still_reads():
         ("POST", "/printers/{serial}/slots/{label}/clear"),
         ("POST", "/printers/{serial}/auto/choose"), ("POST", "/printers/{serial}/auto/cancel"),
         ("GET", "/printers/{serial}/usage"), ("POST", "/usage/{entry_id}/undo"),
+        ("POST", "/usage/{entry_id}/settle"),
         ("POST", "/printers/{serial}/camera/ticket"), ("POST", "/printers/{serial}/camera/close"),
         ("GET", "/printers/{serial}/camera.mjpeg"), ("GET", "/printers/{serial}/camera/{name:path}"),
     }
@@ -595,6 +626,7 @@ const stubHub = (rec) => {
   if (/^printers\/[^/]+\/live$/.test(p)) return [200, hub.live];
   if (/^printers\/[^/]+\/command$/.test(p)) return [200, { ok: true, reply: { ok: true } }];
   if (/^printers\/[^/]+\/usage/.test(p)) return [200, { entries: hub.usage }];
+  if (/^usage\/[^/]+\/settle$/.test(p)) return [200, { entry: { id: p.split("/")[1] } }];
   if (/^(?:usage|events)\/[^/]+\/undo$/.test(p)) return [200, { entry: { id: p.split("/")[1], undone: true } }];
   if (/^printers\/[^/]+\/camera\/close$/.test(p)) return [200, { closed: true }];
   if (/^printers\/[^/]+\/camera\/ticket$/.test(p)) return [200, { ticket: "tk" + calls(/camera\/ticket/).length, expires_in: 60 }];
@@ -949,6 +981,78 @@ out.after = [!!btn($$(".plive__used")[0], "undo"), text($$(".plive__used")[0])];
     assert page["line"] == T("printer_usage_undone", grams=12.5, id=7) and page["after"][0] is False and T("printer_usage_note_undone") in page["after"][1]
 
 
+def test_an_uncertain_entry_comes_first_and_asks_whether_it_was_taken_off(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+unlock();
+const open = (id, more) => ({ id, at: "2026-10-01T10:00:00+00:00", job: "lid.3mf", grams: 9.6, spool_id: 7, slot: "A2", observe: false, undone: false, error: "deduction_uncertain", spool: { id: 7, name: "PLA" }, ...more });
+hub.usage.push(open("u1", { attempt: 2 }), open("u2"), open("u3", { error: "settlement_interrupted", spool_id: null, spool: null, grams: null }),
+  open("u4", { error: "spool_changed" }), open("u5", { error: "settlement_unsaved" }), open("u6", { error: "settlement_failed", spool_id: null, spool: null, grams: null }));
+mount();
+await until(() => $$(".plive__used").length === 10, "the usage");
+const used = (id) => $$(".plive__used").find((r) => r.dataset.entry === id);
+out.first = $$(".plive__used")[0].dataset.entry;
+const all = ["u1", "u2", "u3", "u4", "u5", "u6"];
+out.rows = all.map((id) => text(used(id)));
+out.buttons = all.map((id) => $$(".btn", used(id)).map((b) => b.dataset.action));
+btn(used("u1"), "settle-not-taken").click();
+let d = await dialog();
+out.body = text($(".dialog__text", d)); out.ask = $$(".dialog__foot .btn", d).map(text);
+await answer("cancel");
+out.afterCancel = calls(/settle$/).length;
+btn(used("u1"), "settle-taken").click();
+d = await dialog();
+out.body2 = text($(".dialog__text", d));
+hub.usage[4] = open("u1", { error: undefined });
+await answer("confirm");
+out.sent = calls(/settle$/).map((c) => [c.path, c.body]);
+out.line = await until(() => text($(".result__text", used("u1"))), "the line");
+""")
+    words = {"grams": 9.6, "id": 7, "job": "lid.3mf", "slot": "A2", "time": "2026-10-01 10:00"}
+    assert page["first"] == "u1"
+    assert all(T(key) in row for key, row in zip(("printer_usage_note_uncertain", "printer_usage_note_waiting",
+                                                  "printer_usage_note_interrupted"), page["rows"]))
+    assert page["buttons"] == [["settle-taken", "settle-not-taken"], [], [], [], [], []]
+    assert T("printer_usage_note_unsaved") in page["rows"][4] and T("printer_usage_note_failed") in page["rows"][5]
+    assert T("printer_usage_reason_spool_changed") in page["rows"][3] and "Taken from spool" not in page["rows"][3]
+    assert page["body"] == T("printer_usage_settle_not_taken_body", **words) and page["body2"] == T("printer_usage_settle_taken_body", **words)
+    assert page["ask"] == [T("common_cancel"), T("printer_usage_settle_not_taken_confirm")] and page["afterCancel"] == 0
+    assert page["sent"] == [["usage/u1/settle", {"code": CODE, "taken_off": True, "attempt": 2}]]
+    assert page["line"] == T("printer_usage_settled_taken", **words)
+
+
+def test_an_entry_that_was_never_sent_says_why_it_asks(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+unlock();
+const open = (id, why) => ({ id, at: "2026-10-01T10:00:00+00:00", job: "lid.3mf", grams: 9.6, spool_id: 7, slot: "A2", observe: false, undone: false, error: "deduction_uncertain", attempt: 0, why, spool: { id: 7, name: "PLA" } });
+const whys = ["other_spool", "print_repeated", "something_new"];
+hub.usage.push(...whys.map((why) => open(why, why)));
+mount();
+await until(() => $$(".plive__used").length === 4 + whys.length, "the usage");
+const used = (id) => $$(".plive__used").find((r) => r.dataset.entry === id);
+out.rows = whys.map((why) => text(used(why))); out.buttons = whys.map((why) => $$(".btn", used(why)).map((b) => b.dataset.action));
+""")
+    notes = ("printer_usage_note_other_spool", "printer_usage_note_print_repeated", "printer_usage_note_uncertain")  # a reason this page does not know: the plain note
+    assert all(T(note) in row for note, row in zip(notes, page["rows"], strict=True))
+    assert page["buttons"] == [["settle-taken", "settle-not-taken"]] * len(notes)
+
+
+def test_an_entry_in_no_total_says_why_and_its_error_before_the_empty_slot(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+const entry = (id, more) => ({ id, at: "2026-10-01T10:00:00+00:00", job: "lid.3mf", grams: null, spool_id: null, slot: null, observe: false, undone: false, spool: null, ...more });
+hub.usage.push(entry("again", { error: "printer_unreachable", why: "print_repeated" }), entry("failed", { error: "printer_unreachable" }),
+  entry("asked", { grams: 9.6, spool_id: 7, slot: "A2", error: "deduction_uncertain", attempt: 0, why: "print_repeated", spool: { id: 7, name: "PLA" } }));
+mount();
+await until(() => $$(".plive__used").length === 7, "the usage");
+const used = (id) => $$(".plive__used").find((r) => r.dataset.entry === id);
+out.rows = ["again", "failed", "asked"].map((id) => text(used(id)));
+""")
+    again, failed, asked = page["rows"]
+    reason = T("printer_usage_note_not_taken", reason=T("printer_usage_reason_printer_unreachable"))
+    assert reason in again and T("printer_usage_note_not_counted") in again and T("printer_usage_note_no_spool") not in again
+    assert reason in failed and T("printer_usage_note_not_counted") not in failed
+    assert T("printer_usage_note_print_repeated") in asked and T("printer_usage_note_not_counted") not in asked
+
+
 def test_the_camera_asks_for_a_ticket_off_a_trusted_computer_and_directly_on_one(hub, tmp_path):
     page = drive(hub, tmp_path, r"""
 mount();
@@ -1198,3 +1302,82 @@ await until(() => !$(".plive__autonotice").dataset.state, "offline notice cleare
     assert "Loaded Sunlu PETG Blue into A3." in page["chosenLine"]
     assert page["undoToast"] == "From error only."
     assert page["offlineDisabled"] == ["true", None]
+
+
+def test_an_open_stream_of_a_trusted_computer_ends_when_the_trust_ends(stub, monkeypatch):
+    assert stub.c.post("/setup/api/trust", json={"code": CODE}, headers={**H, **AGENT}).status_code == 200
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2)
+    end = time.monotonic() + 8                       # a stream nothing ends stops here, so the test fails and does not hang
+    stub.cam.src.alive = lambda: time.monotonic() < end
+    stub.cam.src.frame = lambda: (int(time.monotonic() * 10), b"jpeg")
+    revoke = threading.Timer(1.0, trusted.revoke_all)
+    revoke.start()
+    started = time.monotonic()
+    try:
+        r = _stream(stub, SERIAL)
+    finally:
+        revoke.cancel()
+    assert r.status_code == 200 and time.monotonic() - started < 5
+
+
+def test_an_open_stream_of_a_trusted_computer_outlasts_a_helper_that_does_not_answer(stub, monkeypatch):
+    assert stub.c.post("/setup/api/trust", json={"code": CODE}, headers={**H, **AGENT}).status_code == 200
+    monkeypatch.setattr(camera, "STILL_SECONDS", 0.2)
+    end = time.monotonic() + 8
+    stub.cam.src.alive = lambda: time.monotonic() < end
+    stub.cam.src.frame = lambda: (int(time.monotonic() * 10), b"jpeg")
+    real, asked = stub.page.helper, []
+
+    def helper(req):
+        if req.get("op") == "trust_status":
+            asked.append(1)
+            if 2 <= len(asked) <= 4:                 # the opening check is answered; the three after it are not
+                return {"ok": False, "status": 503, "error": "the setup helper did not answer"}
+        return real(req)
+    monkeypatch.setattr(stub.page, "helper", helper)
+    revoke = threading.Timer(1.6, trusted.revoke_all)
+    revoke.start()
+    started = time.monotonic()
+    try:
+        r = _stream(stub, SERIAL)
+    finally:
+        revoke.cancel()
+    assert r.status_code == 200 and 1.5 < time.monotonic() - started < 6 and len(asked) > 4
+
+
+def test_a_load_preview_says_there_is_no_preset_and_names_the_nozzle(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+unlock();
+hub.live.status.auto_possible = true;
+const none = { dry_run: true, preset: null, nozzle_mm: 0.4, nozzle_assumed: true, moved_back: [] };
+hub.reply["POST printers/" + SERIAL + "/slots/A1/load"] = [200, none];
+hub.reply["POST printers/" + SERIAL + "/slots/A2/load"] = [200, { ...none, nozzle_mm: 0.6, nozzle_assumed: false }];
+mount();
+await until(() => shown($('[data-action="load-any"]')) && rows().length === 3, "the slots");
+btn(row("A1"), "load").click();
+let d = await dialog();
+await until(() => $$(".plive__pick", d).length === 2, "the spools");
+$$(".plive__pick", d)[0].click();
+d = await next("confirm");
+out.slot = text($(".dialog__body", d));
+await answer("cancel");
+$('[data-action="load-any"]').click();
+d = await dialog();
+await until(() => $$(".plive__pick", d).length === 2, "the spools again");
+$$(".plive__pick", d)[0].click();
+(await until(() => $$(".plive__picks .btn", d).find((b) => b.dataset.slot === "A2"), "slot A2")).click();
+out.any = await until(() => { const x = text($(".plive__lines", d)); return x && x.includes("0.6") ? x : null; }, "the plan");
+""")
+    assert T("printer_load_no_preset") in page["slot"] and T("printer_load_nozzle_assumed", mm=0.4) in page["slot"]
+    assert T("printer_load_no_preset") in page["any"] and T("printer_load_nozzle", mm=0.6) in page["any"]
+
+
+def test_a_klipper_job_whose_usage_never_came_says_so(hub, tmp_path):
+    page = drive(hub, tmp_path, r"""
+Object.assign(hub.usage[2], {grams: null, spool_id: 1});
+unlock();
+mount();
+await until(() => $$(".plive__used").length === 4, "the usage");
+out.row = text($$(".plive__used")[2]);
+""")
+    assert T("printer_usage_note_amount_unknown", id=1) in page["row"] and "? g" not in page["row"]

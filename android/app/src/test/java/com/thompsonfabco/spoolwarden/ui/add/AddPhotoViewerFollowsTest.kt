@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.junit4.StateRestorationTester
+import com.thompsonfabco.spoolwarden.WAIT_MS
 import com.thompsonfabco.spoolwarden.drafts.DraftStore
 import com.thompsonfabco.spoolwarden.ui.theme.Appearance
 import com.thompsonfabco.spoolwarden.ui.theme.Look
@@ -76,7 +77,7 @@ class AddPhotoViewerFollowsTest {
     /** The photo is read and decoded off the UI thread, which waitForIdle does not wait for: wait for it to finish. */
     private fun awaitPhotoLoaded() {
         rule.waitForIdle()
-        rule.waitUntil { rule.onAllNodesWithText("Loading photo…").fetchSemanticsNodes().isEmpty() }
+        rule.waitUntil(WAIT_MS) { rule.onAllNodesWithText("Loading photo…").fetchSemanticsNodes().isEmpty() }
     }
 
     @Test fun removingAnEarlierPhotoKeepsTheShownPhotoAndItsCounter() {

@@ -24,6 +24,7 @@ owner configured and only when the owner asks for a revision. The number kept is
 from __future__ import annotations
 
 from spoolwarden.inventory_port import inventory_provider
+from spoolwarden.inventory_client import InventoryError
 
 import datetime
 import hashlib
@@ -37,7 +38,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, demo, event_sink, read_confidence
+from . import config, datastore_mode, demo, event_sink, moved_store, read_confidence, safe_fs, spool_reuse
 from .pairing import _write_atomic, make_state_dir
 from .profiles import lines as lines_mod, statexml
 
@@ -100,6 +101,55 @@ def _dir(rid: str) -> Path:
     return _root() / rid
 
 
+def _repo():
+    """The intake tables (ENTERPRISE_PG), loaded when first used."""
+    from .enterprise.store.repos import intake_state_a
+    return intake_state_a
+
+
+def _records_in_database() -> bool:
+    return moved_store.in_database("S15")
+
+
+def _pending_in_database() -> bool:
+    return moved_store.in_database("S14")
+
+
+class _StoredPhoto:
+    """A photo in the database, used where the file's path is: `parent` is the folder its record would have."""
+
+    def __init__(self, folder: Path, n: int) -> None:
+        self.parent = folder  # names the record or the read set aside; nothing is there
+        self.n = n  # photo number
+
+    def read_bytes(self) -> bytes:
+        with moved_store.reading() as tx:
+            data = _repo().photo(tx, self.parent.name, self.n, set_aside=self.parent.parent.name == PENDING)
+        if data is None:                    # pruned meanwhile
+            raise FileNotFoundError(str(self))
+        return data
+
+    def __str__(self) -> str:
+        return f"photo{self.n}.jpg (in the database)"
+
+
+def _guard_record(folder: Path) -> Path:
+    if _records_in_database():
+        return folder                       # the store is the table: in_database has guarded it
+    datastore_mode.guard_store("S15", folder.parent)
+    datastore_mode.guard_store("S15", folder)
+    return folder
+
+
+def _guard_pending(folder: Path) -> Path:
+    if _pending_in_database():
+        return folder
+    datastore_mode.guard_store("S14", folder.parent)
+    datastore_mode.guard_store("S14", folder)
+    datastore_mode.guard_store("S15", folder.parent.parent)
+    return folder
+
+
 def _old_form(data) -> bytes:
     """record.json as v0.6.2 wrote it: json.dumps(rec, indent=1), no newline."""
     return json.dumps(data, indent=1).encode("utf-8")
@@ -108,13 +158,19 @@ def _old_form(data) -> bytes:
 def _read_record(path: Path):
     """The record at `path` (given by its JSON name): record.xml, else record.json, moved to XML once. The record's
     own `version` counter is the root's `version`, so a record from before it keeps counting from 0."""
+    if _records_in_database():
+        with moved_store.reading() as tx:
+            return _repo().record(tx, path.parent.name)
+    _guard_record(path.parent)
     if not statexml.xml_path(path).exists():
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             old = None
         if isinstance(old, dict):
+            _guard_record(path.parent)
             statexml.migrate(path, {**old, "version": _version(old)}, mode=0o600, old_format=_old_form)
+    _guard_record(path.parent)
     return statexml.read(path, keep_version=True, mode=0o600)
 
 
@@ -132,25 +188,50 @@ def _version(rec: dict) -> int:
     return v if isinstance(v, int) else 0
 
 
-def _save(rec: dict) -> None:
-    d = _dir(rec["id"])
+def _save(rec: dict, what: str | None = None) -> bool:
+    """Store the record. In the database a `what` record.changed event goes in the same transaction (T05-4) and
+    True is returned; False: the files, where the caller sends the event after the change, as before."""
+    d = _guard_record(_dir(rec["id"]))
+    if _records_in_database():
+        with moved_store.transaction("S15") as tx:
+            _repo().save_record(tx, {**rec, "version": _version(rec)}, time.time())
+            if what is not None:
+                event_sink.emit("record.changed", {"type": "hub"}, {"record": str(rec["id"]), "what": what})
+        return True
     make_state_dir(d)
+    _write_record(_guard_record(d), rec)
+    return False
+
+
+def _write_record(d: Path, rec: dict) -> None:
     out = {**rec, "version": _version(rec)}
     # one release: v0.6.2 lists and reads the records by record.json after a rollback
     statexml.write(d / "record.json", out, mode=0o600, old_format=_old_form)
 
 
 def _photos(d: Path) -> list[Path]:
+    if d.parent.name == PENDING:
+        _guard_pending(d)
+    else:
+        _guard_record(d)
+    set_aside = d.parent.name == PENDING
+    if _pending_in_database() if set_aside else _records_in_database():
+        with moved_store.reading() as tx:
+            return [_StoredPhoto(d, n) for n in _repo().photo_numbers(tx, d.name, set_aside=set_aside)]
     return sorted(d.glob("photo*.jpg"), key=lambda p: int(p.stem[5:]) if p.stem[5:].isdigit() else 0)
 
 
 def _ids_newest_first() -> list[str]:
+    if _records_in_database():
+        with moved_store.reading() as tx:
+            return _repo().record_ids(tx)
     root = _root()
+    datastore_mode.guard_store("S15", root)
     if not root.is_dir():
         return []
     out = []
     for d in root.iterdir():
-        if d.is_dir() and ID.fullmatch(d.name) and statexml.exists(d / "record.json"):
+        if ID.fullmatch(d.name) and _guard_record(d).is_dir() and statexml.exists(d / "record.json"):
             out.append((d.stat().st_mtime if not (d / "made").is_file() else float((d / "made").read_text() or 0),
                         d.name))
     return [rid for _, rid in sorted(out, reverse=True)]
@@ -158,11 +239,37 @@ def _ids_newest_first() -> list[str]:
 
 def prune(cfg: dict | None = None) -> list[str]:
     """Delete the oldest records past the setting; returns the ids deleted."""
+    if _records_in_database():
+        return _prune_in_database(keep(cfg))
+    datastore_mode.guard_store("S15", _root())
     n = keep(cfg)
     with _LOCK:
         gone = _ids_newest_first()[n:]
+        # A record may contain a separately sealed share queue. Preflight the whole batch.
+        from . import share_queue
         for rid in gone:
-            shutil.rmtree(_root() / rid, ignore_errors=True)
+            share_queue._guard_path(rid)
+        for rid in gone:
+            share_queue._guard_path(rid)
+            shutil.rmtree(_guard_record(_dir(rid)), ignore_errors=True)
+            _RECORD_LOCKS.pop(rid, None)
+        try:   # ENTERPRISE_PG: the rows of the records gone
+            share_queue.forget(gone)
+        except share_queue.moved_store.Unreachable as exc:
+            log.warning("intake history: share state of deleted records kept until the next pruning: %s", exc)
+    if gone:
+        log.info("intake history: %d old record(s) deleted (keeping %d)", len(gone), n)
+    return gone
+
+
+def _prune_in_database(n: int) -> list[str]:
+    """Records, photos and share state of the oldest go in one transaction."""
+    from . import share_queue
+    with _LOCK, moved_store.transaction("S15") as tx:
+        gone = _repo().record_ids(tx)[n:]
+        _repo().delete_records(tx, gone)
+        for rid in gone:
+            share_queue._TABLE.delete(tx, {"record_id": rid})
             _RECORD_LOCKS.pop(rid, None)
     if gone:
         log.info("intake history: %d old record(s) deleted (keeping %d)", len(gone), n)
@@ -176,37 +283,52 @@ def _pending(read_id: str) -> Path:
 
 
 def _sweep_pending() -> None:
+    if _pending_in_database():
+        with moved_store.transaction("S14") as tx:
+            _repo().sweep_pending(tx, time.time() - PENDING_TTL)
+        return
     root = _root() / PENDING
+    datastore_mode.guard_store("S14", root)
+    datastore_mode.guard_store("S15", root.parent)
     if not root.is_dir():
         return
     cutoff = time.time() - PENDING_TTL
     for d in root.iterdir():
         try:
             if d.is_dir() and d.stat().st_mtime < cutoff:
-                shutil.rmtree(d, ignore_errors=True)
+                shutil.rmtree(_guard_pending(d), ignore_errors=True)
         except OSError:
             pass
 
 
 def stash_read(read_id: str, images: list[bytes], result: dict, hint: str = "", tag: str | None = None) -> None:
-    """Set a successful read's photos and result aside until a save names it. Never raises (a read must not fail
-    because its history could not be kept); with retention 0 nothing is kept."""
+    """Keep successful reads until a save names them. Only a datastore refusal propagates."""
     try:
         if keep() == 0 or not isinstance(read_id, str) or not READ_ID.fullmatch(read_id):
             return
+        d = _guard_pending(_pending(read_id))
         with _LOCK:
+            _guard_pending(d)
             _sweep_pending()
-            d = _pending(read_id)
-            make_state_dir(d)
-            for i, data in enumerate(images, 1):
-                _write_atomic(d / f"photo{i}.jpg", data, 0o600, state_owned=True)
+            _guard_pending(d)
+            in_db = _pending_in_database()
+            if not in_db:
+                make_state_dir(d)
+                for i, data in enumerate(images, 1):
+                    _write_atomic(_guard_pending(d) / f"photo{i}.jpg", data, 0o600, state_owned=True)
             body = {"items": [{k: it.get(k) for k in (*FIELDS, "count", "sealed", "match", "confidence",
                                                       "confidence_levels", "confidence_filled")}
                               for it in (result.get("items") or []) if isinstance(it, dict)],
                     "hint": hint or "", "tag": tag, "engine": result.get("engine"),
                     "confidence_rated": result.get("confidence_rated")}
+            if in_db:
+                with moved_store.transaction("S14") as tx:
+                    _repo().stash(tx, read_id, body, images, time.time())
+                return
             # one release: v0.6.2 reads read.json when a save names the read, as it wrote it: json.dumps(body), no indent
-            statexml.write(d / "read.json", body, mode=0o600, old_format={})
+            statexml.write(_guard_pending(d) / "read.json", body, mode=0o600, old_format={})
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - history is a convenience; the read itself succeeded
         log.exception("intake history: cannot keep read %s", read_id)
 
@@ -214,50 +336,155 @@ def stash_read(read_id: str, images: list[bytes], result: dict, hint: str = "", 
 # ---------------------------------------------------------------- a save becomes a record
 
 def record_save(saved: list[dict], *, source: str, device: str | None = None, read_id: str | None = None,
-                tag: str | None = None, weight: float | None = None) -> str | None:
+                tag: str | None = None, weight: float | None = None, save_key: str | None = None,
+                at: str | None = None) -> str | None:
     """A record for a save that wrote spools. `saved`: [{values: <the item as added>, spool_ids, filament_id}] in the
-    add's order (inventory.AddResult.saved). None when retention is 0 or nothing was written. Never raises."""
+    add's order (inventory.AddResult.saved). None when retention is 0 or nothing was written. Datastore refusals propagate.
+    `save_key`: the save has one record under a fixed id, however often this is asked; its errors propagate, so that the
+    caller asks again. `at`: when the spools were saved, if not now."""
     try:
         saved = [s for s in saved if isinstance(s, dict) and s.get("spool_ids")]
         if not saved or keep() == 0:
             return None
-        rid = secrets.token_hex(6)
+        rid = secrets.token_hex(6) if save_key is None else _fixed_id(save_key)
+        d = _guard_record(_dir(rid))
+        from . import share_queue
+        share_queue._guard_path(rid)
+        p = _guard_pending(_pending(read_id)) if isinstance(read_id, str) and READ_ID.fullmatch(read_id) else None
+        if _records_in_database():
+            made = _publish_in_database(rid, None if p is None else read_id, saved, source=source, device=device,
+                                        tag=tag, weight=weight, save_key=save_key, at=at)
+            if made is not None:
+                log.info("intake history: record %s (%s, %d spool(s))", rid, made["source"],
+                         sum(len(s["spool_ids"]) for s in made["saved"]))
+            _follow_up(rid)
+            return rid
         with _LOCK:
-            d = _dir(rid)
-            make_state_dir(d)
-            read = None
-            if isinstance(read_id, str) and READ_ID.fullmatch(read_id) and _pending(read_id).is_dir():
-                p = _pending(read_id)
-                for i, ph in enumerate(_photos(p), 1):
-                    shutil.move(str(ph), str(d / f"photo{i}.jpg"))
-                read = statexml.read(p / "read.json", mode=0o600)
-                shutil.rmtree(p, ignore_errors=True)         # both forms of the read go with the folder
-            rec = {"id": rid, "at": _now(), "source": source if source in SOURCES else "phone",
-                   "device": (device or "")[:80], "state": "detected", "read_id": read_id if read else None,
-                   "read": ({"items": read.get("items") or [], "hint": read.get("hint") or "",
-                             "engine": read.get("engine"),
-                             "confidence_rated": read.get("confidence_rated")} if read else None),
-                   "weight": weight if isinstance(weight, (int, float)) and not isinstance(weight, bool) else None,
-                   "tag": tag or (read or {}).get("tag") or None,
-                   "saved": [{"item": i, "values": {k: s["values"].get(k) for k in FIELDS},
-                              "spool_ids": [int(x) for x in s["spool_ids"]], "filament_id": s.get("filament_id")}
-                             for i, s in enumerate(saved)],
-                   "revisions": [], "proposals": {}}
-            from . import pairing
-            _save(rec)
-            pairing._write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
-        prune()
+            share_queue._guard_path(rid)
+            if p is not None and not _guard_pending(p).is_dir():
+                p = None
+            if save_key is not None and d.is_dir():
+                _complete(d, save_key)
+                _follow_up(rid)
+                return rid
+            # Keep partial photos private. A refusal must never remove an existing record or its seal.
+            stage = d.with_name(".record-" + (secrets.token_urlsafe(16) if save_key is None else rid))
+            if save_key is not None:
+                safe_fs.rmtree(stage)           # a stop left it; only this save uses the name
+            if stage.exists():
+                raise FileExistsError(stage)
+            make_state_dir(stage)
+            try:
+                read = None
+                if p is not None:
+                    for i, ph in enumerate(_photos(p), 1):
+                        # Keep the originals until the record has been published.
+                        share_queue._guard_path(rid)
+                        _guard_pending(p)
+                        data = ph.read_bytes()
+                        share_queue._guard_path(rid)
+                        _write_atomic(stage / f"photo{i}.jpg", data, 0o600, state_owned=True)
+                    read = statexml.read(_guard_pending(p) / "read.json", mode=0o600)
+                rec = _new_record(rid, saved, read_id, read, source=source, device=device, tag=tag,
+                                  weight=weight, save_key=save_key, at=at)
+                share_queue._guard_path(rid)
+                _write_record(stage, rec)
+                if p is not None:
+                    _guard_pending(p)
+                share_queue._guard_path(rid)
+                safe_fs.rename(stage, d)
+            except BaseException:
+                safe_fs.rmtree(stage)
+                raise
+            # The marker dates publication in the final folder. Keep the pending originals until it succeeds.
+            share_queue._guard_path(rid)
+            _write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
+            if p is not None:
+                shutil.rmtree(_guard_pending(p), ignore_errors=True)
         log.info("intake history: record %s (%s, %d spool(s))", rid, rec["source"],
                  sum(len(s["spool_ids"]) for s in rec["saved"]))
-        _share(rid)                     # a field changed before Add: Share corrections (after the save)
+        _follow_up(rid)
         return rid
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - the spools were written; a missing record must not fail the save
+        if save_key is not None:
+            raise
         log.exception("intake history: cannot record a save")
         return None
 
 
+def _new_record(rid: str, saved: list[dict], read_id: str | None, read: dict | None, *, source: str,
+                device: str | None, tag: str | None, weight: float | None, save_key: str | None,
+                at: str | None) -> dict:
+    """The record of a save; `read`: what was set aside for `read_id`, or None."""
+    registered = {k: v for s in saved for k, v in (s.get("registered") or {}).items()}  # tells each spool from a later one
+    return {**({"registered": registered} if registered else {}),"id": rid, "at": at or _now(), "source": source if source in SOURCES else "phone",
+            "device": (device or "")[:80], "state": "detected", "read_id": read_id if read else None,
+            "read": ({"items": read.get("items") or [], "hint": read.get("hint") or "",
+                      "engine": read.get("engine"),
+                      "confidence_rated": read.get("confidence_rated")} if read else None),
+            "weight": weight if isinstance(weight, (int, float)) and not isinstance(weight, bool) else None,
+            "tag": tag or (read or {}).get("tag") or None,
+            "saved": [{"item": i, "values": {k: s["values"].get(k) for k in FIELDS},
+                       "spool_ids": [int(x) for x in s["spool_ids"]], "filament_id": s.get("filament_id")}
+                      for i, s in enumerate(saved)],
+            "revisions": [], "proposals": {}, **({} if save_key is None else {"save": save_key})}
+
+
+def _publish_in_database(rid: str, read_id: str | None, saved: list[dict], *, save_key: str | None,
+                         **facts) -> dict | None:
+    """The record, its photos and the end of the read set aside, in one transaction. None: an earlier try of this
+    save made the record."""
+    with _LOCK, moved_store.transaction("S15") as tx:
+        if save_key is not None:
+            earlier = _repo().record(tx, rid)
+            if earlier is not None:
+                if earlier.get("save") != save_key:
+                    raise ValueError(f"the history record {rid} belongs to another save")
+                return None
+        kept = None if read_id is None else _repo().pending(tx, read_id, lock=True)
+        read, images = kept if kept is not None else (None, [])
+        rec = {**_new_record(rid, saved, read_id, read, save_key=save_key, **facts), "version": 0}
+        _repo().publish(tx, rec, images, time.time())
+        if kept is not None:
+            _repo().drop_pending(tx, read_id)
+    return rec
+
+
+def _fixed_id(save_key: str) -> str:
+    return hashlib.sha256(f"history:{save_key}".encode()).hexdigest()[:12]
+
+
+def _complete(d: Path, save_key: str) -> None:
+    """Finish the record an earlier try of this save made: its marker. The read it was made from goes with PENDING_TTL."""
+    try:
+        owner = _load(d.name).get("save")
+    except HistoryError:            # damaged since: there is no second one for the save
+        return
+    if owner != save_key:
+        raise ValueError(f"the history record {d.name} belongs to another save")
+    if not (d / "made").exists():
+        _write_atomic(d / "made", str(time.time()).encode("utf-8"), 0o644, state_owned=True)
+
+
+def _follow_up(rid: str) -> None:
+    _after_save("retention", prune)
+    _after_save("sharing", _share, rid)   # a field changed before Add: Share corrections (after the save)
+
+
+def _after_save(operation, fn, *args):
+    """The inventory and its history are already committed. Keep follow-up refusals independent."""
+    try:
+        fn(*args)
+    except datastore_mode.DatastoreRefused as exc:
+        log.warning("intake history: saved but %s refused (%s). %s", operation, exc.reason, exc.action)
+    except moved_store.Unreachable as exc:
+        log.warning("intake history: saved but %s failed: %s", operation, exc)
+
+
 def _share(rid: str) -> None:
-    """Queue the record's correction when Share corrections applies (share_queue.py): in the background, never raises."""
+    """Queue the correction in the background when sharing applies and the store allows it."""
     from . import share_queue
     share_queue.schedule(rid)
 
@@ -295,8 +522,14 @@ def _read_facts(rec: dict) -> dict:
 
 
 def _size() -> int:
+    if _records_in_database():
+        with moved_store.reading() as tx:
+            return _repo().photo_bytes(tx)
     total = 0
-    for p in _root().glob("*/photo*.jpg") if _root().is_dir() else []:
+    root = _root()
+    datastore_mode.guard_store("S15", root)
+    for p in root.glob("*/photo*.jpg") if root.is_dir() else []:
+        _guard_record(p.parent)
         try:
             total += p.stat().st_size
         except OSError:                 # pruned meanwhile
@@ -309,6 +542,8 @@ def list_records(ai: bool) -> dict:
     for rid in _ids_newest_first():
         try:
             recs.append(_summary(_load(rid)))
+        except moved_store.Unreachable:
+            raise                           # never a shorter list
         except (HistoryError, OSError):
             continue
     size = _size()
@@ -321,6 +556,8 @@ def newest_spool() -> tuple[int, str] | None:
         try:
             rec = _load(rid)
             spools = _summary(rec)["spools"]
+        except moved_store.Unreachable:
+            raise
         except (HistoryError, OSError):
             continue
         if spools:
@@ -348,6 +585,7 @@ def photo(rid: str, n: int) -> bytes:
     ps = _photos(_dir(rid))
     if not isinstance(n, int) or not 1 <= n <= len(ps):
         raise HistoryError(404, "not_found", "no such photo")
+    _guard_record(ps[n - 1].parent)
     return ps[n - 1].read_bytes()
 
 
@@ -456,10 +694,13 @@ def _spools_on(sm, fid: int) -> list[int]:
             if ((s.get("filament") or {}).get("id")) == fid]
 
 
-def _vendor(sm, name: str, tare) -> dict:
+def _vendor(sm, name: str, tare, *, rid: str | None = None) -> dict:
     for v in inventory_provider(sm).list_vendors():
         if (v.get("name") or "").lower() == name.lower():
             return v
+    if rid is not None:
+        from . import share_queue
+        share_queue._guard_path(rid)
     return inventory_provider(sm).create_vendor({"name": name, **({"empty_spool_weight": tare} if tare else {})})
 
 
@@ -477,7 +718,7 @@ def _find_filament(sm, values: dict, not_id: int | None = None) -> dict | None:
     return None
 
 
-def _new_filament(sm, values: dict) -> dict:
+def _new_filament(sm, values: dict, rid: str) -> dict:
     from .inventory import _new_filament as make
     it = {"name": values["name"], "material": values.get("material") or "PLA",
           "density": values.get("density") or 1.24, "net": values.get("net") or 1000, "tare": values.get("tare") or 0,
@@ -485,13 +726,18 @@ def _new_filament(sm, values: dict) -> dict:
           "nozzle_range": values.get("nozzle_range"), "bed_range": values.get("bed_range"),
           "price_per_kg": values.get("price_per_kg"), "line": values.get("line"),
           "note": "corrected in the intake history"}
-    return make(sm, it, _vendor(sm, values["vendor"], values.get("tare")), False)
+    from . import share_queue
+    vendor = _vendor(sm, values["vendor"], values.get("tare"), rid=rid)
+    share_queue._guard_path(rid)
+    return make(sm, it, vendor, False)
 
 
 def _rebuild(changed: list[str]) -> None:
     try:
         from .profiles import builds
         builds.request_rebuild("intake history revision")
+    except datastore_mode.DatastoreRefused:
+        raise
     except Exception:  # noqa: BLE001 - the spools are right; presets follow at the next build
         log.exception("intake history: cannot request a preset build")
 
@@ -523,7 +769,10 @@ def revise(sm, rid: str, note: str, item=None, *, client=None, ai_on: bool = Tru
         rec = _load(rid)
         it = _item(rec, item)
         ver = _version(rec)
-    images = [p.read_bytes() for p in _photos(_dir(rid))]
+    images = []
+    for p in _photos(_dir(rid)):
+        _guard_record(p.parent)
+        images.append(p.read_bytes())
     hint = (f"Correction from the owner: {note.strip()}\nThe values saved from the first reading of this spool "
             f"were: {json.dumps(it['values'])}\nRead the photos again with the correction and give this one item "
             "with every value that follows from it corrected (temperatures, density, spool weight, line).")
@@ -567,13 +816,29 @@ def _changed_fields(rev: dict) -> set:
     return {c["field"] for c in rev.get("changes") or []}
 
 
+def _refuse_reused(sm, rec: dict, spool_ids: list) -> None:
+    """Before any write of a change or an undo: a number may belong to another spool by now."""
+    for s in spool_ids:
+        try:
+            spool = inventory_provider(sm).get_spool(s)
+        except InventoryError as e:
+            if e.status != 404:
+                raise
+            continue
+        if spool_reuse.other_than_saved(rec, spool):
+            raise HistoryError(409, "spool_changed", f"spool {s} is not the spool of this entry: its number was "
+                                                     "given to another spool since; nothing was changed")
+
+
 def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict | None = None,
           spool_ids: list | None = None, device: str | None = None) -> dict:
     """Write a change to the record's spools in Spoolman (see the module docstring) and add it as a revision. A change
     to some of an item's spools splits them into an item of their own, so the record says what each spool is."""
     if proposal is not None and not isinstance(proposal, str):
         raise HistoryError(400, "bad_request", "proposal must be the id a revision gave")
+    from . import share_queue
     with _record_lock(rid):
+        share_queue._guard_path(rid)
         rec = _load(rid)
         by, note = "hand", ""
         if proposal is not None:
@@ -601,6 +866,7 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
                     or any(isinstance(s, bool) or s not in targets for s in spool_ids)):
                 raise HistoryError(400, "bad_request", f"spool_ids must be some of {targets}")
             targets = [s for s in it["spool_ids"] if s in spool_ids]
+        _refuse_reused(sm, rec, targets)
         spools = {s: inventory_provider(sm).get_spool(s) for s in targets}
         fids = {((sp.get("filament") or {}).get("id")) for sp in spools.values()}
         if len(fids) != 1 or None in fids:
@@ -619,9 +885,10 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
             # a new identity joins the filament that has it (its values win, as on an add); the same identity on a
             # shared filament gets its own copy with the new values, so the other spools keep theirs
             f = _find_filament(sm, new, fid) if any(k in IDENTITY for k in changed) else None
+            share_queue._guard_path(rid)
             created = f is None
             if created:
-                f = _new_filament(sm, new)
+                f = _new_filament(sm, new, rid)
             for s in targets:
                 patch = {"filament_id": f["id"]}
                 if "tare" in changed and new.get("tare"):
@@ -638,6 +905,7 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
             body = _filament_patch(new, changed)
             cur = inventory_provider(sm).get_filament(fid)
             rev["filaments"]["edited"] = {k: (cur.get("extra") or {}) if k == "extra" else cur.get(k) for k in body}
+            share_queue._guard_path(rid)
             if body:
                 inventory_provider(sm).update_filament(fid, body)
             if "tare" in changed and new.get("tare"):
@@ -658,14 +926,16 @@ def apply(sm, rid: str, *, proposal: str | None = None, item=None, values: dict 
         rec["state"] = "revised_ai" if by == "ai" else "edited"
         rec["proposals"] = {}
         rec["version"] = _version(rec) + 1
-        _save(rec)
+        sent = _save(rec, "revised")    # True: the event went in with the record
         log.info("intake history: record %s revision %d by %s (%s; filament %s -> %s%s)", rid, rev["n"], by,
                  ",".join(changed), fid, rev["filaments"]["to"],
                  f"; {len(targets)} of {len(targets) + len(it['spool_ids'])} spools" if rev["split_from"] is not None
                  else "")
-    _rebuild(changed)
-    _share(rid)                         # a hand edit or an accepted suggestion
-    event_sink.emit("record.changed", {"type": "hub"}, {"record": str(rid), "what": "revised"})
+    _after_save("preset build", _rebuild, changed)
+    _after_save("sharing", _share, rid)
+    if not sent:
+        _after_save("event", event_sink.emit, "record.changed", {"type": "hub"},
+                    {"record": str(rid), "what": "revised"})
     return get(rid)
 
 
@@ -673,7 +943,9 @@ def undo(sm, rid: str, revision) -> dict:
     """Undo the newest revision that is not undone yet. A filament the revision edited in place that other spools use
     by now is not edited back: these spools get a copy with the earlier values (the module's rule for a shared
     filament). The spool weight is put back only when the revision changed it."""
+    from . import share_queue
     with _record_lock(rid):
+        share_queue._guard_path(rid)
         rec = _load(rid)
         live = [r for r in rec.get("revisions") or [] if not r.get("undone")]
         if not live:
@@ -685,6 +957,7 @@ def undo(sm, rid: str, revision) -> dict:
         tare = "tare" in _changed_fields(rev)
         weights = rev.get("spool_weights") or {}
         targets = rev["spool_ids"]
+        _refuse_reused(sm, rec, targets)
 
         def put_weight(patch: dict, s) -> dict:
             if tare and weights.get(str(s)) is not None:
@@ -692,6 +965,7 @@ def undo(sm, rid: str, revision) -> dict:
             elif tare and rev["values_before"].get("tare"):
                 patch["spool_weight"] = rev["values_before"]["tare"]
             return patch
+        share_queue._guard_path(rid)
         if fl["to"] != fl["from"]:
             for s in targets:
                 inventory_provider(sm).update_spool(s, put_weight({"filament_id": fl["from"]}, s))
@@ -699,8 +973,9 @@ def undo(sm, rid: str, revision) -> dict:
                 fl["orphaned_by_undo"] = [fl["to"]]
         elif fl.get("edited"):
             others = [u for u in _spools_on(sm, fl["from"]) if u not in targets]
+            share_queue._guard_path(rid)
             if others:                  # shared by now: a copy with the earlier values for these spools only
-                f = _new_filament(sm, rev["values_before"])
+                f = _new_filament(sm, rev["values_before"], rid)
                 for s in targets:
                     inventory_provider(sm).update_spool(s, put_weight({"filament_id": f["id"]}, s))
                 fl["undo_to"] = f["id"]
@@ -727,9 +1002,11 @@ def undo(sm, rid: str, revision) -> dict:
         rec["state"] = rev.get("state_before") or "detected"
         rec["proposals"] = {}
         rec["version"] = _version(rec) + 1
-        _save(rec)
+        sent = _save(rec, "undone")     # True: the event went in with the record
         log.info("intake history: record %s revision %d undone", rid, rev["n"])
-    _rebuild([])
-    _share(rid)                         # the waiting correction follows the record's values again
-    event_sink.emit("record.changed", {"type": "hub"}, {"record": str(rid), "what": "undone"})
+    _after_save("preset build", _rebuild, [])
+    _after_save("sharing", _share, rid)
+    if not sent:
+        _after_save("event", event_sink.emit, "record.changed", {"type": "hub"},
+                    {"record": str(rid), "what": "undone"})
     return get(rid)

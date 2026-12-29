@@ -11,9 +11,10 @@ from uuid import UUID
 
 from ... import config, demo, modules
 from ...bridge.klipper import moonraker
+from ...datastore_mode import DatastoreRefused, guard_store
 from ...enterprise import store
 from ...enterprise.store.repos import production_dispatch
-from . import admission_anchor, automation, control_gate, dispatch_ports as ports, external_exclusion, service
+from . import admission_anchor, artifact_store, automation, control_gate, dispatch_ports as ports, external_exclusion, service
 
 
 log = logging.getLogger(__name__)  # Keep private printer identifiers and upstream exceptions out of shared logs.
@@ -37,7 +38,15 @@ def _review_from_claim(claim):
 
 
 def _open_artifact(artifact_digest, byte_count):
-    path = config.paths().state / "production" / "artifacts" / artifact_digest
+    if artifact_store.in_database():
+        try:
+            with artifact_store.large_turn(byte_count), store.get("service").write.task(_TASK_DISPATCH) as tx:
+                return artifact_store.open_stored(tx, artifact_digest, byte_count)
+        except (store.StoreError, artifact_store.PayloadDamaged, OSError) as exc:
+            raise ports.PreSendAborted("approved artifact unavailable") from exc
+    artifacts_dir = config.paths().state / "production" / "artifacts"
+    guard_store("O40", artifacts_dir, backend="file")
+    path = artifacts_dir / artifact_digest
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except (FileNotFoundError, OSError) as exc:
@@ -156,6 +165,11 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
 
             observed_config_digest = preflight["configuration_digest"]
 
+            if operation == "stage" and not artifact_store.in_database():
+                # Refuse a sealed store before admission. Validate the file after admission so
+                # rejection can cancel the staging attempt and release its reservations.
+                guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
+
             with store.get("service").write.task(_TASK_DISPATCH) as tx:
                 admitted = production_dispatch.admit_send(
                     tx,
@@ -172,8 +186,12 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                 outcome_recorded = True
                 return admitted
             admitted_send = True
+            io_started = False
 
             def _pre_send_check():
+                nonlocal io_started
+                if operation == "stage" and not artifact_store.in_database():
+                    guard_store("O40", config.paths().state / "production" / "artifacts", backend="file")
                 try:
                     service.require_capability("manual_execution", during_drain=during_drain)
                     if _read_epoch() != epoch:
@@ -218,9 +236,16 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                         raise ports.PreSendAborted(str(exc) or "external_exclusion_unqualified") from None
                 if pre_send_hook is not None:
                     pre_send_hook()
+                io_started = True
 
             try:
-                port_result = _execute_port_io(port, attempt_id, operation, review, _pre_send_check)
+                port_result = _execute_port_io(
+                    port,
+                    attempt_id,
+                    operation,
+                    review,
+                    _pre_send_check,
+                )
                 if operation == "stage":
                     outcome_state = "confirmed"
                     detail = {"stage": port_result}
@@ -234,6 +259,17 @@ def execute_command(printers, command_id, *, worker_id, lease_s=30, review_loade
                     http.client.HTTPException, moonraker.MoonrakerError) as exc:
                 outcome_state = "uncertain"
                 detail = {"reason": str(exc)}
+            except DatastoreRefused as exc:
+                post_admit_state = "uncertain" if io_started else "rejected"
+                try:
+                    with store.get("service").write.task(_TASK_DISPATCH) as tx:
+                        production_dispatch.record_outcome(
+                            tx, command_id, lease_gen, worker_id, post_admit_state, {"reason": str(exc)}
+                        )
+                    outcome_recorded = True
+                except store.StoreError:
+                    log.warning("failed to record dispatch refusal outcome")
+                raise
             except Exception as exc:
                 outcome_state = "uncertain"
                 detail = {"reason": str(exc)}

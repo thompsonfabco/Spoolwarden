@@ -57,7 +57,7 @@ def test_the_main_list_has_the_hub_pages_groups_in_order_then_printers_and_featu
     assert run(monkeypatch, "q\n") == 0
     out = capsys.readouterr().out
     names = ["Appearance", "General", "Storage locations", "Alerts", "Label Reader", "Backups and restore",
-             "Network and addresses", "Web passphrase", "Filament Catalog", "Weigh Station voice", "Printers", "Features"]
+             "Network and addresses", "Security", "Filament Catalog", "Weigh Station voice", "Printers", "Features"]
     rows = [ln for ln in out.splitlines() if ln[:4].strip().isdigit()]
     assert [r.split("  ")[2].strip() for r in rows] == names and [int(r[:4]) for r in rows] == list(range(1, 13))
     assert "These open their own screens; changes there apply at once:" in out
@@ -73,6 +73,15 @@ def test_a_group_screen_is_headed_by_its_place_and_ends_with_the_actions_that_ar
     assert "Settings > Network and addresses" in out and "Firewall rules: spoolwarden remote firewall" in out
     assert "Settings > Filament Catalog" in out and "Update now: sudo spoolwarden catalog update" in out
     assert "Catalog token: sudo spoolwarden catalog token" in out        # the token is a command, not a menu item
+
+
+def test_a_hub_on_postgresql_is_offered_no_restore_while_that_command_is_closed(capsys, monkeypatch):
+    from spoolwarden.enterprise.store.restore import command
+    monkeypatch.setattr(command, "closed_here", lambda: True)
+    assert run(monkeypatch, "6\nq\nq\n") == 0
+    out = say(capsys.readouterr().out)
+    assert "Back up now: sudo spoolwarden backup create" in out and "Restore: sudo" not in out
+    assert "not finished in this release" in out
 
 
 def test_a_staged_change_is_saved_with_s_and_the_group_shows_what_is_stored(capsys, monkeypatch):
@@ -305,8 +314,8 @@ def test_the_public_address_and_the_station_address_are_checked_and_cleared_with
     assert run(monkeypatch, "7\n1\nhttp://plain\nhttps://hub.example/filament\n2\nhttp://station.example:5003\nq\nq\ny\n") == 5
     err = say(capsys.readouterr().err)
     assert "Error: the public address must start with https://, e.g. https://hub.example/filament." in err
-    assert run(monkeypatch, "7\n1\nhttps://hub.example/filament\n2\nhttp://station.example:5003\n3\nhub.example "
-                            "alt.example\nq\ns\nq\n") == 0
+    assert run(monkeypatch, "7\n1\nhttps://hub.example/filament\n2\nhttp://station.example:5003\nq\n8\n3\n"
+                            "hub.example alt.example\nq\ns\nq\n") == 0
     cfg = stored()
     assert cfg["web"]["public_url"] == "https://hub.example/filament" and cfg["station"]["url"] == "http://station.example:5003"
     assert cfg["setup"]["hosts"] == ["hub.example", "alt.example"]
@@ -315,11 +324,23 @@ def test_the_public_address_and_the_station_address_are_checked_and_cleared_with
 
 
 def test_allow_printer_changes_is_switched_by_its_number_and_only_shown_with_web_access(capsys, monkeypatch):
-    assert "Allow printer changes" not in say(_after(monkeypatch, capsys, "6\nq\nq\n"))
+    assert "Allow changes from" not in say(_after(monkeypatch, capsys, "8\nq\nq\n"))
     all_features()
     monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
-    assert run(monkeypatch, "7\n4\nq\ns\nq\n") == 0
-    assert stored()["web"]["printer_changes"] is True
+    assert run(monkeypatch, "8\n4\ny\nq\ns\nq\n") == 0
+    assert stored()["web"]["printer_changes"] is True and stored()["web"]["public_changes"] is True
+
+
+@pytest.mark.parametrize("answer, both", [("1", True), ("2", False)])
+def test_printers_only_offers_to_allow_the_rest_or_turn_off(capsys, monkeypatch, answer, both):
+    all_features()
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    cfg = config.load()
+    cfg["web"] = {**cfg.get("web", {}), "printer_changes": True}
+    config.save(cfg)
+    assert run(monkeypatch, f"8\n4\n{answer}\nq\ns\nq\n") == 0
+    assert "On for printers only" in say(capsys.readouterr().out)
+    assert [stored()["web"][k] for k in ("printer_changes", "public_changes")] == [both, both]
 
 
 def _after(monkeypatch, capsys, script):
@@ -402,7 +423,7 @@ def test_the_passphrase_is_asked_twice_a_mismatch_asks_both_again_and_a_short_on
     given += ["short", "a long example passphrase", "another long passphrase", "a long example passphrase",
               "a long example passphrase"]
     all_features()
-    assert run(monkeypatch, "8\n1\nq\ns\nq\n") == 0
+    assert run(monkeypatch, "8\n5\nq\ns\nq\n") == 0
     err = say(capsys.readouterr().err)
     assert "Error: use at least 12 characters. This one has 5." in err
     assert "Error: the two passphrases do not match. Type them again." in err
