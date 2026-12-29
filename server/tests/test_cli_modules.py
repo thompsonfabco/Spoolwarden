@@ -328,6 +328,13 @@ def test_modules_menu_raw_prints_choice_only_on_stdout(monkeypatch, capsys):
     assert "modules" not in config.load()          # --raw changes nothing
 
 
+def test_the_menu_says_that_a_first_enterprise_may_not_be_undone(monkeypatch, capsys):
+    said = context._hub_catalogue()["features_enterprise_first_on"]  # the catalogue's sentence
+    _stdin(monkeypatch, f"{_n('enterprise')}\nq\n")
+    cli.main(["modules", "menu", "--raw", "--numbered"])
+    assert said in " ".join(capsys.readouterr().err.split())
+
+
 def test_modules_menu_raw_cancel(monkeypatch, capsys):
     _stdin(monkeypatch, "q\n")
     assert cli.main(["modules", "menu", "--raw", "--numbered"]) == 1
