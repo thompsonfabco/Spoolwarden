@@ -187,6 +187,7 @@ class ServerSessionTest {
 
         await { s.connection.first { it == Connection.Online("127.0.0.6") } }
         assertEquals("https://127.0.0.6:$port", s.baseUrl())
+        await { configs.first { it?.endpoints?.first() == "127.0.0.6" } } // the session is online before the address is saved
         assertEquals("127.0.0.6", saved.last().endpoints.first())
     }
 
