@@ -409,10 +409,10 @@ class MrAtX0040Test {
 
     @Test fun normalSessionAnswerStillAppliesTheToken() {
         respond("""{"token":"user-tok","user":{"id":"u1","username":"alice"},"role":"operator","permissions":["spools:write"]}""")
-        var done = false
-        vm.loginWithPassword("alice", "pw") { done = true }
+        val done = MutableStateFlow(false)
+        vm.loginWithPassword("alice", "pw") { done.value = true }
         awaitApplied("user-tok")
-        assertTrue(done)
+        runBlocking { withTimeout(WAIT_MS) { done.first { it } } }
         assertFalse(vm.state.value.mfaRequired)
         assertEquals(listOf(UserSession("alice", "operator", listOf("spools:write"))), savedSessions)
     }
