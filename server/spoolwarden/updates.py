@@ -113,7 +113,7 @@ def newest_published(cfg: dict, *, fetcher: release.Fetcher | None = None) -> st
 
 
 # The newest published release when this build was made: a build from unstable judges by it until a check is stored.
-LAST_PUBLISHED = "0.8.2"
+LAST_PUBLISHED = "0.9.0"
 
 
 def client_offer(hub: str) -> str:

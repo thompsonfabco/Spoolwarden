@@ -9,8 +9,8 @@ from pathlib import Path
 
 from spoolwarden import release
 
-ROOT = Path(__file__).resolve().parents[2]
-WF = ROOT / ".github" / "workflows"
+ROOT = Path(__file__).resolve().parents[2]  # the repository
+WF = ROOT / ".github" / "workflows"  # where the CI workflows are
 
 
 def _uninstall_defaults() -> str:
@@ -188,7 +188,7 @@ def test_task_runs_every_ten_minutes():
 
 
 def test_server_and_pc_sync_versions_match():
-    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.9.0"
+    assert _version("server/spoolwarden/__init__.py") == _version("pc-sync/sw_sync/__init__.py") == "0.9.90"
     # both wheels read __version__: one number, typed once
     pc_sync = _read("pc-sync/pyproject.toml")
     assert not re.search(r'^version = ', pc_sync.split("[project.optional-dependencies]")[0], re.M)
@@ -723,7 +723,7 @@ def test_install_set_station_allow_refused_when_server_in_list(tmp_path):
     assert ok.returncode == 0
 
 
-SAVED_NOTE = "using the station's saved server address kit.example.lan"
+SAVED_NOTE = "using the station's saved server address kit.example.lan"  # what the station says when it uses a saved address
 
 
 def _saved_station_etc(tmp_path, allow=("127.0.0.1", "kit.example.lan")):

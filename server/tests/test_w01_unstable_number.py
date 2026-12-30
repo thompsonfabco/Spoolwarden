@@ -29,8 +29,8 @@ def _words(text: str) -> str:
     return " ".join(text.split())    # the messages are wrapped to the terminal
 
 
-def test_an_unstable_number_is_never_published_and_the_shipped_release_number_is():
-    assert release.unpublished(UNSTABLE) and not release.unpublished(RUNNING)
+def test_the_shipped_number_is_never_published_and_a_release_number_is():
+    assert release.unpublished(UNSTABLE) and release.unpublished(RUNNING)
     assert release.unpublished("0.8.90") and release.unpublished("1.0.99")
     assert not release.unpublished("0.8.89") and not release.unpublished("0.9.0") and not release.unpublished("0.90.0")
 
@@ -150,21 +150,21 @@ def test_the_add_on_of_an_unstable_build_is_the_newest_published_one(env, srv, k
 
 def test_a_client_on_the_newest_published_release_is_not_out_of_date(env, monkeypatch):
     monkeypatch.setattr(device_tab, "__version__", "0.8.90")
-    paired = [{"id": "a", "name": "PC", "kind": "slicer-sync", "version": "0.8.2"},
-              {"id": "b", "name": "old", "kind": "weigh-station", "version": "0.8.1"}]
+    paired = [{"id": "a", "name": "PC", "kind": "slicer-sync", "version": "0.9.0"},
+              {"id": "b", "name": "old", "kind": "weigh-station", "version": "0.8.2"}]
 
     def rows():
         found = hub_view.devices({}, hub_version="0.8.90", paired=paired, readers=[])
         return {r["name"]: r["out_of_date"] for r in found}
 
     # before any check the last published release is the one judged by
-    assert rows() == {"PC": False, "old": True} and not device_tab._judge("pc", "0.8.2")["out_of_date"]
-    updates._write_state(latest={"version": "0.8.2"})
+    assert rows() == {"PC": False, "old": True} and not device_tab._judge("pc", "0.9.0")["out_of_date"]
+    updates._write_state(latest={"version": "0.9.0"})
     assert rows() == {"PC": False, "old": True}
-    assert not device_tab._judge("pc", "0.8.2")["out_of_date"]
-    assert not device_tab._judge("station", "0.8.2")["out_of_date"]
-    old = device_tab._judge("station", "0.8.1")
-    assert old["newest_release"] is True and "the newest release is 0.8.2" in old["advice"], old
+    assert not device_tab._judge("pc", "0.9.0")["out_of_date"]
+    assert not device_tab._judge("station", "0.9.0")["out_of_date"]
+    old = device_tab._judge("station", "0.8.2")
+    assert old["newest_release"] is True and "the newest release is 0.9.0" in old["advice"], old
     # a published Hub judges by its own number, as before
     monkeypatch.setattr(device_tab, "__version__", "0.9.0")
     said = device_tab._judge("station", "0.8.2")
@@ -183,9 +183,9 @@ def test_an_unstable_hub_that_never_checked_judges_by_the_last_published_release
         assert judged == [rows[0]["out_of_date"]] * 2, (version, judged, rows)
         return rows[0]["out_of_date"]
 
-    assert late("0.6.2") and not late("0.8.2")
-    updates._write_state(latest={"version": "0.8.3"})      # a stored check wins
-    assert late("0.8.2") and updates.client_offer("0.8.90") == "0.8.3"
+    assert late("0.8.2") and not late("0.9.0")
+    updates._write_state(latest={"version": "0.9.1"})      # a stored check wins
+    assert late("0.9.0") and updates.client_offer("0.8.90") == "0.9.1"
     assert updates.client_offer("0.9.0") == "0.9.0"        # a published Hub judges by its own number
 
 
