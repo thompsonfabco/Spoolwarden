@@ -73,3 +73,21 @@ return { text: await until(() => panel.textContent.includes("UTC:") && panel.tex
 def test_a_day_of_unchecked_readings_is_not_told_as_none_valid(hub, tmp_path):
     text = drive(hub, tmp_path, "sensor_unchecked", UNCHECKED)["text"]
     assert "1 readings, none of them checked" in text and "0 of 1" not in text and "—–—" not in text, text
+
+
+UNPAIRED = """
+await pageUp();
+await unlockWithCode();
+const { environmentSensors } = await import("/setup/setup_environment_sensors.js");
+const panel = environmentSensors(async () => ({ stations: [{ id: "bench", name: "Bench" }],
+  bindings: [{ device: "32fd24d0cd73", revision: 1, location: "Dry box", model: "BME280" }] }));
+document.body.append(panel);
+$("summary", panel).click();
+const pick = await until(() => $("select", panel), "station selector");
+return { options: Object.fromEntries([...pick.options].filter(o => o.value).map(o => [o.value, o.textContent])) };
+"""
+
+
+def test_an_unpaired_station_is_named_in_words(hub, tmp_path):
+    options = drive(hub, tmp_path, "sensor_unpaired", UNPAIRED)["options"]
+    assert options == {"bench": "Bench", "32fd24d0cd73": "Unpaired station 32fd24d0cd73"}

@@ -453,6 +453,7 @@
   "env_sensor_title": "Наблюдения и калибровка датчиков",
   "env_no_station": "Нет сопряжённых станций.",
   "env_station": "Сопряжённая станция",
+  "env_station_unpaired": "Отвязанная станция {id}",
   "env_select_station": "Выберите станцию",
   "env_cal_history": "Версия {revision} · {location} · калибровка {date} · поправки {degrees} °C и {humidity} % ОВ · {reference}",
   "env_obs_summary": "Последние сохранённые наблюдения: {count} · получены с {from} по {to}",

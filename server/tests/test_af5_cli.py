@@ -10,6 +10,7 @@ import pytest
 from fakes.hub_settings import NATIVE
 from spoolwarden import cli, config, firstrun, getting_started, hubport, output, pairing
 from spoolwarden.cli import cmd_spools
+from spoolwarden.enterprise.store import audit_spool
 
 
 @pytest.fixture(autouse=True)
@@ -169,6 +170,15 @@ def hub_on():
 
 def status_out(capsys, *extra):
     return run(capsys, ["status", *extra])[1]
+
+
+def test_no_start_step_is_claimed_while_a_restore_runs(capsys, monkeypatch):
+    hub_on()
+    firstrun.install_first(["name"])
+    monkeypatch.setattr(audit_spool, "restore_running", lambda: True)
+    out = status_out(capsys)
+    assert "Getting started" not in out and "first backup" not in out
+    assert json.loads(status_out(capsys, "--json"))["getting_started"] is None
 
 
 def test_a_new_hub_shows_the_block_with_the_next_step_and_its_command(capsys, monkeypatch):

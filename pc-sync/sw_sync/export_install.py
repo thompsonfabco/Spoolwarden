@@ -361,7 +361,8 @@ def reconcile(adapter, state_dir, *, apply=False, say=lambda text: None):
     if fault:
         if apply:
             change()
-            say(f"{reason}; it was set aside as {_set_aside(ledger).name}.")
+            say(f"{reason}; it was set aside as {_set_aside(ledger).name}. A preset already in {adapter.name} now "
+                "counts as yours: an install reports it as a conflict and updates it no more until you delete it.")
         else:
             say(f"{reason}; {again} to set it aside and start an empty one.")
         return "damaged" if fault == "damaged" else "new_folder"

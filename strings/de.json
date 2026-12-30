@@ -453,6 +453,7 @@
   "env_sensor_title": "Sensorbeobachtungen und Kalibrierung",
   "env_no_station": "Keine gekoppelte Station verfügbar.",
   "env_station": "Gekoppelte Station",
+  "env_station_unpaired": "Entkoppelte Station {id}",
   "env_select_station": "Station auswählen",
   "env_cal_history": "Version {revision} · {location} · kalibriert {date} · Korrekturen {degrees} °C und {humidity} % rF · {reference}",
   "env_obs_summary": "Letzte {count} gespeicherte Beobachtungen · empfangen von {from} bis {to}",

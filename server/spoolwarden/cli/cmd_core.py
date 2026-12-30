@@ -32,7 +32,7 @@ def _status(client_factory, station_pairing: str | None, master_key: str | None)
                                      device_names=not output.json_mode() and context._is_root(), master_key=master_key))
     hub = "server" in modules.enabled(cfg)
     # the start steps are read from what the database holds: none are claimed without it
-    steps_known = hub and not database_away
+    steps_known = hub and not database_away and not status_rows._restoring()    # nor while a restore replaces it
     backup_done: bool | None = None
     if steps_known and not context._is_root() and not context._no_systemd():
         from .. import setup_page
