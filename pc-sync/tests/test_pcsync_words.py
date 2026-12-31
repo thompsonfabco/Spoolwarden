@@ -144,8 +144,17 @@ def test_a_damaged_note_is_finished_and_backups_stay_under_their_folder(tmp_path
         else:
             st["moving"][key] = value
     sync_io.save_state(dirs, st)
+    if damage.get("dest") == damage.get("old_key") == "Foreign-1":
+        # "old moved" stops before the state write. Stable still wins the tie with the two foreign fields.
+        # At "end" the note can name Foreign, but the old records have already moved and must stay put.
+        saved = sync_io.load_state(dirs)
+        assert saved["folder"]["key"] == (BETA_KEY if at == "end" else STABLE_KEY)
+        job = sync_io.read_note(dirs, saved, T0 + HOUR * 2)
+        assert job["old_moved"] == (at == "end")
+        assert job["dest"] == job["old_key"] == ("Foreign-1" if at == "end" else STABLE_KEY)
     _change(folders, dirs, c)
     assert "moving" not in sync_io.load_state(dirs)
+    assert not (dirs.base / "folders" / "Foreign-1").exists()
     assert _kept(dirs) == {"backups": before[f"folders/{BETA_KEY}/backups"],
                            f"folders/{STABLE_KEY}/backups": before["backups"]}
 
@@ -266,8 +275,6 @@ def test_a_hub_that_cannot_be_asked_for_its_certificate_is_told_the_same_way(mon
     {"dest": "Foreign-1", "old_key": "Foreign-1"},
 ], ids=repr)
 def test_the_states_own_folder_settles_which_name_is_right(tmp_path, damage, at):
-    if at != "noted" and damage["old_key"] == "Foreign-1":
-        pytest.skip("two fields agree on the foreign name and the state names the new folder by then")
     test_a_damaged_note_is_finished_and_backups_stay_under_their_folder(tmp_path, damage, at)
 
 

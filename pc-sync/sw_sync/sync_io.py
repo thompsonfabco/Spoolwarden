@@ -435,7 +435,7 @@ def _move_backups(source: Path, target: Path, names: dict[str, str], together: b
     try:
         for backup in sorted(store.win_long_path(source, tree=True).iterdir()):
             dest, n = target / names.get(backup.name, backup.name), 1
-            while store.win_long_path(dest).exists():
+            while os.path.lexists(store.win_long_path(dest)):
                 n += 1
                 dest = target / f"{backup.name}-{n}"
             os.replace(backup, store.win_long_path(dest, tree=True))
@@ -443,6 +443,8 @@ def _move_backups(source: Path, target: Path, names: dict[str, str], together: b
     except OSError:
         if together:
             for backup, dest in reversed(moved):
+                if os.path.lexists(backup):
+                    raise FileExistsError(f"backup reappeared during rollback: {backup}")
                 os.replace(store.win_long_path(dest, tree=True), backup)
         raise
 
@@ -512,6 +514,34 @@ def move_still_holds(st: dict) -> bool:
     return _folder_key_of(st) == (job["new"]["key"] if job["old_moved"] else job["from"])
 
 
+def _incoming(dirs: store.AppDirs, key: str) -> Path:
+    """Outside both places v0.8.2 removes when changing the first folder."""
+    if not _is_key(key):
+        raise ValueError("invalid backup folder key")
+    path = dirs.base / f".incoming-{key}"
+    folder = store.win_long_path(path)
+    if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+        raise OSError(f"redirected backup folder: {path}")
+    return path
+
+
+def recover_incoming(dirs: store.AppDirs, st: dict) -> None:
+    """Drain a stopped handover before dropping or reconciling its note.
+
+    An older Sync may have changed the first folder in either direction.
+    Use the current owner, never a guessed source inferred from backup names.
+    """
+    job = st["moving"]
+    key = job["new"]["key"]
+    pending = _incoming(dirs, key)
+    if not os.path.lexists(store.win_long_path(pending)):
+        return
+    primary = _folder_key_of(st) == key
+    target = dirs.backups if primary else dirs.base / "folders" / key / "backups"
+    _move_backups(pending, target, job["backups"]["new"] if primary else {})
+    store.win_long_path(pending).rmdir()
+
+
 def forget_gone_backups(dirs: store.AppDirs, st: dict) -> list[str]:
     """Take out of the note the backups that are neither where they were nor where the change puts them, and return
     each as "name (its folder)". Those moved with the old folder's records are not looked for again."""
@@ -551,6 +581,9 @@ def migrate_primary_records(
     folders = dirs.base / "folders"
     job = read_note(dirs, st, now) if st.get("moving") else None
     if not job:
+        pending = _incoming(dirs, new_folder_rec["key"])
+        if os.path.lexists(store.win_long_path(pending)):
+            raise FileExistsError(f"backup handover has no matching change record: {pending}")
         dest_name = old_key or f"unknown-{format_backup_stamp(now)}"  # the old folder's directory in `folders`
         own = _backup_names(dirs.backups)
         job = {
@@ -583,27 +616,41 @@ def migrate_primary_records(
         dest.ensure()
         if store.win_long_path(held_dir(dest)).exists():  # while a copy stays, the change waits and names it
             shutil.rmtree(store.win_long_path(held_dir(dest), tree=True))
-        _move_snapshot(dirs, dest, job["snapshot"])
-        if not job["marked"]:
-            clear_marker(dest)  # left from earlier
-        # An interrupted install may have written to Orca Slicer too: its marker stays here for that part alone, and
-        # one that an Orca Slicer run has finished since is not written again.
-        marker = read_marker(dirs)
-        if marker is not None and marker.get("trees") != ["orca"]:
-            if marker.get("orca", True) is False:
-                move_marker(dirs, dest)
-            else:
-                statexml.write(marker_path(dest), marker, old_format={})
-                statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})
-        inst = st.get("installed")
+        # A downgrade must never see the new folder named as primary while
+        # its only copies are still in the directory it will delete on return.
+        # Take custody before disturbing the old records. A held backup leaves
+        # the previous primary intact, including its normal retention history.
+        incoming = folders / new_folder_rec["key"] / "backups"
         if old_key:
-            _move_backups(dirs.backups, dest.backups, job["backups"]["old"], together=True)
-            rec = {**job["old"], "differing": list(st.get("differing") or [])}
-            if isinstance(inst, dict) and inst.get("stamp"):
-                rec["installed"] = {"stamp": inst["stamp"], "at": inst.get("at")}
-        else:
-            rec = {"installed": inst} if isinstance(inst, dict) else {}
-        save_state(dest, rec)
+            _move_backups(incoming, _incoming(dirs, new_folder_rec["key"]), {}, together=True)
+        try:
+            _move_snapshot(dirs, dest, job["snapshot"])
+            if not job["marked"]:
+                clear_marker(dest)  # left from earlier
+            # An interrupted install may have written to Orca Slicer too: its marker stays here for that part alone, and
+            # one that an Orca Slicer run has finished since is not written again.
+            marker = read_marker(dirs)
+            if marker is not None and marker.get("trees") != ["orca"]:
+                if marker.get("orca", True) is False:
+                    move_marker(dirs, dest)
+                else:
+                    statexml.write(marker_path(dest), marker, old_format={})
+                    statexml.write(marker_path(dirs), {**marker, "trees": ["orca"]}, old_format={})
+            inst = st.get("installed")
+            if old_key:
+                _move_backups(dirs.backups, dest.backups, job["backups"]["old"], together=True)
+                rec = {**job["old"], "differing": list(st.get("differing") or [])}
+                if isinstance(inst, dict) and inst.get("stamp"):
+                    rec["installed"] = {"stamp": inst["stamp"], "at": inst.get("at")}
+            else:
+                rec = {"installed": inst} if isinstance(inst, dict) else {}
+            save_state(dest, rec)
+        except BaseException:
+            # On an orderly interruption give the incoming folder its own
+            # history back. On process loss the durable note does this on retry.
+            if old_key:
+                recover_incoming(dirs, st)
+            raise
 
     # The second test: an unreleased build noted the old records as moved before it named the new folder.
     if not job["old_moved"] or _folder_key_of(st) != new_folder_rec["key"]:
@@ -628,6 +675,7 @@ def migrate_primary_records(
         job["old_moved"] = True
         save_state(dirs, st)  # before the new folder's backups come in: the old ones are not looked for again
 
+    recover_incoming(dirs, st)
     new_dir = store.AppDirs(folders / new_folder_rec["key"])
     if store.win_long_path(new_dir.base).is_dir():
         _move_backups(new_dir.backups, dirs.backups, job["backups"]["new"])  # raises before the folder goes if one stays behind
