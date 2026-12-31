@@ -39,6 +39,7 @@ from .inventory_database import (LIST_FILTERS, InventoryInUse, NativeInventory, 
 from . import (address_cli, config, datastore_mode, demo, hostlayout, http_body, hubport, inventory_api_clients,
                inventory_meta, moonraker_takeover as takeover, moved_store, reused_usage, tags)
 from .api.commit_unknown import TellUnconfirmed
+from .enterprise.store.errors import UNCONFIRMED_CODE, UNCONFIRMED_TEXT
 from .inventory import observations
 from .inventory.repository import StoreProvider
 from .inventory.sqlite_repository import SqliteStoreProvider
@@ -401,20 +402,61 @@ TLS_CLOSE_LIMIT = 2
 STOPPING = "the inventory service is restarting; send the request again"    # to a request whose body was not all sent
 
 
+class _WriteInterrupted(Exception):
+    """Grace expired before the service could confirm the write."""
+
+    def response(self):
+        return JSONResponse({"code": UNCONFIRMED_CODE, "error": UNCONFIRMED_CODE, "message": UNCONFIRMED_TEXT},
+                            status_code=500, headers={"Cache-Control": "no-store"})
+
+
+async def _dispatch_in_pool(ending, write, function, *args):
+    if not write or ending is None:
+        return await run_in_threadpool(function, *args)
+
+    # Uvicorn cancels the request at the end of grace. AnyIO can defer delivery
+    # of that cancellation until the worker returns, even past our hard exit.
+    # Keep the HTTP task separate. Only it can start a response, and the worker
+    # still owns its transaction and admission lease until it actually returns.
+    closed = threading.Event()
+    work = asyncio.create_task(run_in_threadpool(function, *args, closed))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        closed.set()
+        if ending.is_set() and work.done() and not work.cancelled():
+            # A completed result (including a refusal) won the race with grace.
+            return work.result()
+        work.cancel()
+        if not ending.is_set():
+            raise
+        raise _WriteInterrupted from None
+
+
 def _still_running() -> str:
-    """The product calls other threads are in now, the innermost of each, for the log line of a hard end."""
-    product = str(Path(__file__).parent)    # the product's folder
+    """Show each blocked product call and its nearest inventory service caller, if present."""
+    product = str(Path(__file__).parent) + os.sep
     names = {thread.ident: thread.name for thread in threading.enumerate()}
-    found = []    # one entry for each thread that is inside the product
+    found = []
     for ident, frame in sys._current_frames().items():
-        while not str(names.get(ident)).startswith("hard-end") and frame is not None:    # not the hard end itself
+        name = names.get(ident, ident)
+        if str(name).startswith("hard-end"):
+            continue
+        calls = []
+        while frame is not None:
             code = frame.f_code
-            if code.co_name in _LOOK_THREADS:    # only waiting for the next look; a look that hangs is further in
+            if code.co_name in _LOOK_THREADS:    # ignore an idle watcher
                 break
-            if code.co_filename.startswith(product):
-                found.append(f"{names.get(ident, ident)} in {Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
-                break
+            # The server loop may already be gone. Read the operation from this
+            # worker's own stack, keeping the inner wait and no argument values.
+            in_service = frame.f_globals is globals()
+            if in_service or (not calls and code.co_filename.startswith(product)):
+                calls.append(f"{Path(code.co_filename).name}:{frame.f_lineno} {code.co_name}")
+                if in_service:
+                    break
             frame = frame.f_back
+        if calls:
+            found.append(f"{name} in " + " called by ".join(calls))
     return "; ".join(found) or "no call of the inventory service"
 
 
@@ -1092,13 +1134,15 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 return usage.record(cursor, claim, body.get("usage"), state=body.get("state", "noted"))
         raise InventoryError("unsupported inventory operation", 405)
 
-    def dispatch_admitted(request, body):
+    def dispatch_admitted(request, body, closed=None):
         if request.method in ("GET", "HEAD"):
             return dispatch(request, body)
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
+                if closed is not None and closed.is_set():    # still queued when the request ended
+                    return None
                 return dispatch(request, body)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
@@ -1218,13 +1262,15 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                     raise InventoryError(f"No {kind} with ID {key} found.", 404) from None
                 raise
 
-    def client_dispatch_admitted(method, operation, query, body, usage_claim=None, reuse_check=None):
+    def client_dispatch_admitted(method, operation, query, body, usage_claim=None, reuse_check=None, closed=None):
         if method == "GET":
             return client_dispatch(method, operation, query, body)
         guard()     # before the admission lease, whose lock file is made in the store's folder
         from . import work_admission
         try:
             with nullcontext() if in_database else work_admission.lease(work_admission.inventory_lock(database)):
+                if closed is not None and closed.is_set():    # still queued when the request ended
+                    return None
                 return client_dispatch(method, operation, query, body, usage_claim, reuse_check)
         except work_admission.WorkBusy:
             raise InventoryError("Inventory maintenance is in progress", 503, {"code": MAINTENANCE_CODE}) from None
@@ -1310,12 +1356,14 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 # a registered printer that writes as a client is still a printer to the reused-number check
                 if getattr(request.state, "printer", False) and _is_id(operation[1]):
                     reuse_check = functools.partial(refuse_reused, request, int(operation[1]), body)
-            answer, events = await run_in_threadpool(client_dispatch_admitted, method, operation,
+            answer, events = await _dispatch_in_pool(ending, write, client_dispatch_admitted, method, operation,
                                                      dict(request.query_params), body, usage_claim, reuse_check)
             if write:
                 log.info("Inventory write accepted: peer=%s %s %s", request.client.host, method, "/".join(operation))
             await publish(events)
             return answer if isinstance(answer, Response) else JSONResponse(answer)
+        except _WriteInterrupted as exc:
+            return exc.response()
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
         except http_body.BodyStopped:
@@ -1380,7 +1428,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
                 body = await http_body.read_json_object(request, cap=cap, stop=ending)
             if legacy and request.method in ("PUT", "PATCH") and (lost := await run_in_threadpool(write_refusal, request, False)):
                 return lost
-            result = await run_in_threadpool(dispatch_admitted, request, body)
+            result = await _dispatch_in_pool(ending, request.method not in ("GET", "HEAD"), dispatch_admitted,
+                                             request, body)
             if legacy and request.method in ("PUT", "PATCH"):
                 await publish([("spool", "updated", compat_record("spool", result))])
             if legacy and request.method == "PUT":
@@ -1389,6 +1438,8 @@ def create_app(database: Path, *, moonraker_only=False, legacy_policy: Path | No
             if moonraker_only and not legacy:
                 return JSONResponse({"id": result["id"]})
             return result if isinstance(result, Response) else JSONResponse(result)
+        except _WriteInterrupted as exc:
+            return exc.response()
         except datastore_mode.DatastoreRefused as exc:
             return refused(exc)
         except InventoryError as exc:
