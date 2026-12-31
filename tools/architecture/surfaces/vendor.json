@@ -1,0 +1,9 @@
+{
+  "server/spoolwarden/setup_static/esptool.bundle.js": "00ebe6fb0b202976d3e2a3c6b9a6bd438c26a81d2af6739c95ac276a64c1a84e",
+  "server/spoolwarden/shared_static/hls.min.js": "484054e8cd03d3f6d1781fb7f402bdc318d8a4c527f933a95c624e27cc9a9470",
+  "web-shared/hls.min.js": "484054e8cd03d3f6d1781fb7f402bdc318d8a4c527f933a95c624e27cc9a9470",
+  "android/gradle/wrapper/gradle-wrapper.jar": "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98",
+  "reader/firmware/printer-station.bin": "d8db4e992d2c0e1cddfd172ada8a24f62a5d6f4415f724a92cdfd9a16a8d821d",
+  "station/panel/firmware/intake-panel-program.bin": "6976bbdb1e1b61c189c4f1d288f439a31d8100eb40f18df0209e417473ab5b7b",
+  "station/panel/firmware/intake-panel.bin": "c5ef175719dc75de0437425fe7ab5c50b3413fdd0742cea556ac2d261afef912"
+}

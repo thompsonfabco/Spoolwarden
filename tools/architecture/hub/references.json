@@ -1,0 +1,233 @@
+{
+  "audit-config-alias": {
+    "column": 31,
+    "length": 9,
+    "line": 202,
+    "path": "server/spoolwarden/enterprise/siem/config.py",
+    "sha256": "8119a43d131fae5fac9241623d3635208dce00d2d3a4e7a923bf5061191bc36a"
+  },
+  "backend-name": {
+    "column": 5,
+    "length": 14,
+    "line": 93,
+    "path": "server/spoolwarden/inventory_backends.py",
+    "sha256": "8bced05a58774ade9c0474ec628e82c71be5dec4af75ab6052dbb9f25fb56d1a"
+  },
+  "backup-convert": {
+    "column": 5,
+    "length": 24,
+    "line": 561,
+    "path": "server/spoolwarden/backup/restore_flow.py",
+    "sha256": "33d0a405d0cbd727d192c8543239c05b1e5776e46500914b99f97a180ec81c2f"
+  },
+  "backup-copy": {
+    "column": 5,
+    "length": 14,
+    "line": 582,
+    "path": "server/spoolwarden/backup/archive.py",
+    "sha256": "540d4baf9e3f1f0eff8ca306b4784948844eef05a4f3e96c67e63b39f6fb1415"
+  },
+  "backup-db-path": {
+    "column": 5,
+    "length": 11,
+    "line": 269,
+    "path": "server/spoolwarden/backup/policy.py",
+    "sha256": "99a1a43f1fada297cc038310bcd44c32618a16694c04a3adf7d3e17aab368833"
+  },
+  "backup-db-restore": {
+    "column": 5,
+    "length": 16,
+    "line": 97,
+    "path": "server/spoolwarden/backup/restore_flow.py",
+    "sha256": "84345d3b8f7b2a53ec9024a31b1080c966e3e7556b560525c4cb58486271c9fa"
+  },
+  "backup-db-write": {
+    "column": 5,
+    "length": 15,
+    "line": 1444,
+    "path": "server/spoolwarden/backup_io.py",
+    "sha256": "9064662c6fd7de027137e83df55b6223078c6a0a7eadee5dda6fbf0965033ab2"
+  },
+  "backup-format": {
+    "column": 1,
+    "length": 18,
+    "line": 15,
+    "path": "server/spoolwarden/backup/policy.py",
+    "sha256": "e8279f41715e560a10540a1f6cefd50b26b252e3e9c9f53de88e2bf24cc44c11"
+  },
+  "backup-pin": {
+    "column": 5,
+    "length": 13,
+    "line": 530,
+    "path": "server/spoolwarden/backup/archive.py",
+    "sha256": "9e08c584d343c5b08e91c4d7515f7ad027cba408da98c9cf67b489d5aaa7d45b"
+  },
+  "backup-user": {
+    "column": 1,
+    "length": 13,
+    "line": 91,
+    "path": "server/spoolwarden/backup/policy.py",
+    "sha256": "2f476dfe0374895f7a8136d38622a159fb527ae7e17dbc9c96cc6a4722ae01f1"
+  },
+  "bridge-address": {
+    "column": 5,
+    "length": 16,
+    "line": 700,
+    "path": "server/spoolwarden/bridge/klipper/usage.py",
+    "sha256": "18b0be71247bd9f13f284b5bb7751edd84c689d2cc8522ef56c3492ec37fbdc6"
+  },
+  "bridge-client": {
+    "column": 5,
+    "length": 9,
+    "line": 211,
+    "path": "server/spoolwarden/klipper_cli.py",
+    "sha256": "856baefb2ee04321624c2f23500de79c1399628660020cdb43df3c48192be8b2"
+  },
+  "bridge-comparison": {
+    "column": 5,
+    "length": 16,
+    "line": 728,
+    "path": "server/spoolwarden/bridge/klipper/usage.py",
+    "sha256": "4462ddf8bb3381c690b912aa9f475f567f778f3e76eda338f0c7ce8bf79e8fef"
+  },
+  "bridge-connected": {
+    "column": 5,
+    "length": 18,
+    "line": 812,
+    "path": "server/spoolwarden/bridge/klipper/usage.py",
+    "sha256": "a766dac676bd0be47bb364d63b752e8054385b654cfb265ca1122298aec1444a"
+  },
+  "bridge-pack": {
+    "column": 5,
+    "length": 13,
+    "line": 70,
+    "path": "server/spoolwarden/klipper_cli.py",
+    "sha256": "d3e645497f7f88bed236d36550d07afe87b74de5cbbff8289c1028bd0c9d7959"
+  },
+  "bridge-report": {
+    "column": 5,
+    "length": 15,
+    "line": 780,
+    "path": "server/spoolwarden/bridge/klipper/usage.py",
+    "sha256": "924089defadbe6548051ea12acbe1bdc0f61f91a8f641c5491d1c9b12665c99e"
+  },
+  "cli-address": {
+    "column": 5,
+    "length": 20,
+    "line": 66,
+    "path": "server/spoolwarden/cli/cmd_spools.py",
+    "sha256": "7e0600870491c86675d9f095d4fb576e1c4c5829050cd7f6a92d3564253928b1"
+  },
+  "cli-default": {
+    "column": 5,
+    "length": 17,
+    "line": 159,
+    "path": "server/spoolwarden/cli/context.py",
+    "sha256": "fcbef6283e254c6c79aba20ddf0b875af871fe44e695ed587607387f13e03b47"
+  },
+  "demo-client-error": {
+    "column": 7,
+    "length": 17,
+    "line": 38,
+    "path": "server/spoolwarden/demo/inventory.py",
+    "sha256": "117b65b4af06d2160f9e7eebf4e0ac6077605fd0dc76ee72a4c200cfa21f68c6"
+  },
+  "intake-cap": {
+    "column": 7,
+    "length": 6,
+    "line": 143,
+    "path": "server/spoolwarden/web/intake/state.py",
+    "sha256": "d47b95a644c56ede647251dd4e2379ffd18cf81811f47045577303f6b00f8807"
+  },
+  "legacy-client-class": {
+    "column": 23,
+    "length": 8,
+    "line": 47,
+    "path": "server/spoolwarden/csv_io.py",
+    "sha256": "d9f66b3f85b7f9063a3803db1e573fa56ff34233bd2b4c5906e3b6c05274f004"
+  },
+  "legacy-client-error": {
+    "column": 33,
+    "length": 13,
+    "line": 47,
+    "path": "server/spoolwarden/csv_io.py",
+    "sha256": "3e28c043863bc981da73e8e567fd4a719bd2c0b7bfd6858d472b3b9cd7cb2711"
+  },
+  "legacy-client-module": {
+    "column": 7,
+    "length": 8,
+    "line": 47,
+    "path": "server/spoolwarden/csv_io.py",
+    "sha256": "0c371fb13acac117ee967c66c52b785c8d70dfacf7c4e4f09f30b3ef33b4a6ec"
+  },
+  "legacy-export-error": {
+    "column": 7,
+    "length": 25,
+    "line": 104,
+    "path": "server/spoolwarden/csv_io.py",
+    "sha256": "05ab664a886ea2be35e0f6f7d505ea97f079bd8ccd0d56b52cdd22f7dfbb6f96"
+  },
+  "legacy-export-function": {
+    "column": 5,
+    "length": 16,
+    "line": 466,
+    "path": "server/spoolwarden/csv_io.py",
+    "sha256": "ac651cbd718547d8bd8d6f96361376c49bd5756565161ca48bb24a6076eb88d4"
+  },
+  "legacy-open": {
+    "column": 5,
+    "length": 13,
+    "line": 129,
+    "path": "server/spoolwarden/apply/systemd_units.py",
+    "sha256": "bbc32e4bb325574295133ff521e3bb3ad060f6e0bb7993152cb544ba5bfa0772"
+  },
+  "legacy-port-adapter": {
+    "column": 7,
+    "length": 17,
+    "line": 29,
+    "path": "server/spoolwarden/inventory_port.py",
+    "sha256": "accba8aa5fe8a101fc1ed061bf4b0e4138988e4ac00b5c0f8032ec765ef6cb38"
+  },
+  "legacy-provider-module": {
+    "column": 7,
+    "length": 15,
+    "line": 13,
+    "path": "server/spoolwarden/inventory/bulk.py",
+    "sha256": "efb7cae9c1bbc0b50a201a2c1f5813b4220bba913f9e12188affbd3466286996"
+  },
+  "legacy-url": {
+    "column": 5,
+    "length": 13,
+    "line": 30,
+    "path": "server/spoolwarden/helper/ops_printers.py",
+    "sha256": "c0b79f458765ab81fc397041269dd8958fc4d539347f1f9dad7198ce5dbfad5b"
+  },
+  "location-default": {
+    "column": 5,
+    "length": 16,
+    "line": 142,
+    "path": "server/spoolwarden/locations_cli.py",
+    "sha256": "a0ae96b4502cfe7f391bec36c9804e98f9972fff41c452ea5e690b855efb6a60"
+  },
+  "module-url-required": {
+    "column": 5,
+    "length": 18,
+    "line": 536,
+    "path": "server/spoolwarden/modules.py",
+    "sha256": "12699753c8a041d6d38d97b2c45bf3be75fc7cf1a93e6e49b59320dca2c6649d"
+  },
+  "reorder-provider": {
+    "column": 5,
+    "length": 12,
+    "line": 215,
+    "path": "server/spoolwarden/reorder.py",
+    "sha256": "e5ba46119716a96b564d3b4baa33f963a1a41623217af5bec84e42d51560d913"
+  },
+  "web-slot-api": {
+    "column": 7,
+    "length": 6,
+    "line": 133,
+    "path": "server/spoolwarden/web/slots.py",
+    "sha256": "0bc6f759dd50b89a5271b0e996b1de0bdbe9b77c33a34a74122ae7ef05a90c38"
+  }
+}

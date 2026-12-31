@@ -1,0 +1,135 @@
+{
+  "inventory-database-current": {
+    "path": "install/migrate_preflight.py",
+    "line": 697,
+    "column": 19,
+    "length": 23,
+    "sha256": "c712a24eb5c5ae265e5ef1e55679b153c02e287ab453448446d77a8a0f3dadda"
+  },
+  "inventory-database-legacy": {
+    "path": "install/migrate_preflight.py",
+    "line": 697,
+    "column": 46,
+    "length": 14,
+    "sha256": "c02f6e846e999ba15795fd8e0e042c8756d393c7f11e0544a87039615217c06e"
+  },
+  "legacy-environment-prefix": {
+    "path": "server/spoolwarden/envnames.py",
+    "line": 18,
+    "column": 35,
+    "length": 3,
+    "sha256": "2218d42985f4e4d5379c60d3e9980b01db311d61419da2d3c5725a4fa81bc49b"
+  },
+  "legacy-environment-stem": {
+    "path": "server/spoolwarden/envnames.py",
+    "line": 18,
+    "column": 18,
+    "length": 12,
+    "sha256": "7b170328b3cac9e1a42452aca454ff00e03af16b567371c23ee7ddbce42ae947"
+  },
+  "legacy-distribution": {
+    "path": "tools/make_release.sh",
+    "line": 25,
+    "column": 10,
+    "length": 12,
+    "sha256": "7ea3115fc59d1c1f688f08e8270ba14113fa493cf06e17fe123e3c014a39221a"
+  },
+  "legacy-android-package": {
+    "path": "android/app/src/main/AndroidManifest.xml",
+    "line": 52,
+    "column": 45,
+    "length": 11,
+    "sha256": "b812b4097c5c43afb8a398f16bb8f3e6fbe574ff2342d8d69dd93747a32d5536"
+  },
+  "legacy-sync-module": {
+    "path": "tools/rename/move_package.py",
+    "line": 99,
+    "column": 15,
+    "length": 6,
+    "sha256": "8fb1cf481e5d4a8b0008e0a531f0a00d268b98e39684a85e9298f2739dcb07c1"
+  },
+  "legacy-pack-module": {
+    "path": "tools/rename/move_package.py",
+    "line": 103,
+    "column": 20,
+    "length": 6,
+    "sha256": "83f52918f3e1b4ff359aef76920ef729517ee2a135669939e500af2efbbf0fb1"
+  },
+  "android-dependency-task": {
+    "path": ".github/workflows/android.yml",
+    "line": 36,
+    "column": 29,
+    "length": 21,
+    "sha256": "6e1832511283a6173c1108d92d9bfcb5cf0587223090e28da60836ea5b9571f0"
+  },
+  "printer-archive-root": {
+    "path": "tools/build_printer_pack.py",
+    "line": 29,
+    "column": 29,
+    "length": 15,
+    "sha256": "5675a4d54fea391cd694b8e041629474e96d4bfcd1a311641ac780b9305b1e95"
+  },
+  "printer-active-spool": {
+    "path": "printer-pack/sw_pack.py",
+    "line": 394,
+    "column": 18,
+    "length": 15,
+    "sha256": "cce28d4f0b667ac5304c760f9b2ac28806a58b10a4c4d67b608c13327eb8f52f"
+  },
+  "printer-load-temperature": {
+    "path": "tools/build_printer_pack.py",
+    "line": 44,
+    "column": 32,
+    "length": 12,
+    "sha256": "6d0fb02c839e9281e8bda2c528bb8ef3f8df9a2bc8934a0f9f1b56ea1f2ac8b9"
+  },
+  "printer-scan-feedback": {
+    "path": "tools/build_printer_pack.py",
+    "line": 42,
+    "column": 21,
+    "length": 16,
+    "sha256": "915224433c745ff787f9f25582558bd3c5104fcca09e98dcf195020983283571"
+  },
+  "printer-spool-check": {
+    "path": "tools/build_printer_pack.py",
+    "line": 43,
+    "column": 32,
+    "length": 14,
+    "sha256": "fa0ac11b04747ca3727d90c02a6a4ae0195feab0ff0944a3ee995d28859d2d39"
+  },
+  "printer-spool": {
+    "path": "tools/build_printer_pack.py",
+    "line": 38,
+    "column": 32,
+    "length": 8,
+    "sha256": "6cc4aa6b0d501dac60a1d10aeafa330a714ca349256e226d5616a4330081f085"
+  },
+  "release-check-module": {
+    "path": "tools/sign_release.py",
+    "line": 92,
+    "column": 52,
+    "length": 17,
+    "sha256": "fab82835daf5cf35e6365e1ddb4c3b97536e71d347b1b9659da4436d9c2a719b"
+  },
+  "inventory-compatibility-route": {
+    "path": "printer-pack/nfc2klipper/patches/0003-native-nfc-lookup.patch",
+    "line": 43,
+    "column": 28,
+    "length": 8,
+    "sha256": "78cb8487ef8b1af943fbc4bdf74ea75f900582f7dc979bfa4ec7944418d5bf01"
+  },
+  "inventory-provider": {
+    "path": "server/spoolwarden/apply/systemd_units.py",
+    "line": 31,
+    "column": 40,
+    "length": 8,
+    "sha256": "0c371fb13acac117ee967c66c52b785c8d70dfacf7c4e4f09f30b3ef33b4a6ec"
+  },
+  "inventory-provider-label": {
+    "path": "server/spoolwarden/apply/systemd_units.py",
+    "line": 114,
+    "column": 62,
+    "length": 8,
+    "sha256": "d9f66b3f85b7f9063a3803db1e573fa56ff34233bd2b4c5906e3b6c05274f004"
+  }
+}

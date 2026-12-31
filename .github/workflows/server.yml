@@ -35,10 +35,80 @@ concurrency:
 # [web] the web module's tests skip themselves, and that is the module facing the internet. Run whole on a 4-core runner the server
 # suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 32 shards (--shard I/32, a fixed
 # split of the test files), the browser_audit tests in twelve jobs of their own, and the other suites in a third. Each job is to end
-# within 15 minutes; the max-parallel values keep the jobs at once at 13 of the box's 16 runners. The job `test` at the
-# end is what a required check names: it passes only when all of them did. server/tests/test_testenv_shards.py proves that the
+# within 15 minutes; the max-parallel values keep the jobs at once at 13 of the box's 16 runners. The job with ID `test` at the
+# end passes only when all four dependencies passed. server/tests/test_testenv_shards.py proves that the
 # shards, the audit job and the rest together run every test file and that this file runs every one of them.
 jobs:
+  architecture:
+    runs-on: [self-hosted, Linux, X64, testbox-linux]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+        id: architecture_python
+      - name: Check the ownership policy against the trusted revision
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          ARCH_REVIEW: ${{ vars.SW_ARCHITECTURE_REVIEW }}
+        run: |
+          set -euo pipefail
+          # Begin trusted base selection
+          on_history() {
+            git rev-list --first-parent "refs/remotes/origin/$1" | grep -Fx "$2" >/dev/null
+          }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            ARCH_BASE="$PR_BASE"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+            tagged=$(git rev-parse --verify 'HEAD^{commit}')
+            [[ "$tagged" == "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" ]]
+            if ! on_history main "$tagged"; then
+              [[ "$GITHUB_REF" != refs/tags/v* ]]
+              on_history unstable "$tagged"
+            fi
+            ARCH_BASE=$(git rev-parse --verify 'HEAD^1')
+          elif [[ "$GITHUB_REF" == refs/heads/* ]]; then
+            if [[ "$BEFORE" == 0000000000000000000000000000000000000000 ]]; then
+              # The branch being created cannot vouch for its own history.
+              anchor=main
+              if [[ "$GITHUB_REF" == refs/heads/main ]]; then anchor=unstable; fi
+              ARCH_BASE=$(git rev-parse --verify 'HEAD^1')
+              if ! on_history "$anchor" "$ARCH_BASE"; then
+                [[ "$GITHUB_REF" == refs/heads/unstable-crowpanel-p4 ]]
+                on_history unstable "$ARCH_BASE"
+              fi
+            else
+              ARCH_BASE="$BEFORE"
+            fi
+          else
+            exit 1
+          fi
+          export ARCH_BASE
+          [[ "$ARCH_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$ARCH_BASE^{commit}"
+          git merge-base --is-ancestor "$ARCH_BASE" HEAD
+          # End trusted base selection
+          if git cat-file -e "$ARCH_BASE:tools/architecture/check.py" 2>/dev/null; then
+            git show "$ARCH_BASE:tools/architecture/check.py" | python -I -B - --guard
+          else
+            # First adoption only. A deleted or incomplete guard cannot bootstrap itself.
+            previous=$(git ls-tree "$ARCH_BASE" -- tools/architecture)
+            [[ -z "$previous" ]]
+            tree=$(git rev-parse 'HEAD^{tree}')
+            echo "Initial architecture review required for $ARCH_BASE:$tree"
+            [[ "$ARCH_REVIEW" == "$ARCH_BASE:$tree" ]]
+          fi
+      - name: Validate both owners and run all architecture controls
+        if: ${{ !cancelled() && steps.architecture_python.outcome == 'success' }}
+        run: python -B tools/architecture/check.py
+
   server-shard:
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
@@ -175,9 +245,10 @@ jobs:
       - name: pc-sync, printer-pack, the design tokens, get.sh, the root tests and shellcheck
         run: bash tools/testenv.sh --only pc-sync,other,get --root --lint
 
-  # The required check: its name is the one the single job had before the split.
+  # Keep the required Server check distinct from the Vision job named test.
   test:
-    needs: [server-shard, server-audit, other-suites]
+    name: spoolwarden-server-required
+    needs: [server-shard, server-audit, other-suites, architecture]
     if: ${{ always() }}
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 5
