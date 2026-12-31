@@ -590,7 +590,7 @@
       "until": "",
       "checked_for": "0.9.0",
       "state": "built-not-qualified",
-      "sentence": "Board sales are paused. The boards return after their tests.",
+      "sentence": "Boards are not for sale. The designs are open, so you can build your own.",
       "platforms": [
         "Hardware"
       ],
@@ -609,7 +609,7 @@
       "test_result": "not run for this row",
       "limit": "Not on sale. Building one from the published designs stays possible.",
       "wording": [
-        "Board sales are paused. The boards return after their tests."
+        "Boards are not for sale. The designs are open, so you can build your own."
       ],
       "places": [
         {
@@ -633,7 +633,7 @@
           "file": "guides/nfc-filament-spool-tracking.html"
         }
       ],
-      "date": "2026-12-28"
+      "date": "2026-12-31"
     },
     {
       "id": "hub-platform",
