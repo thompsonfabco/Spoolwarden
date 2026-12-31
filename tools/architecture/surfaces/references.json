@@ -37,9 +37,9 @@
   "legacy-android-package": {
     "path": "android/app/src/main/AndroidManifest.xml",
     "line": 52,
-    "column": 45,
-    "length": 11,
-    "sha256": "b812b4097c5c43afb8a398f16bb8f3e6fbe574ff2342d8d69dd93747a32d5536"
+    "column": 27,
+    "length": 29,
+    "sha256": "dd7a69f858422122327fccd346e3716d32b1a84126ef74acea7b58f7ce51b860"
   },
   "legacy-sync-module": {
     "path": "tools/rename/move_package.py",

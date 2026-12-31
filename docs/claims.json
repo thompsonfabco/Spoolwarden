@@ -67,6 +67,14 @@
       "reason": "Rules for contributors."
     },
     {
+      "file": "docs/architecture/PRE-010-TARGETS.md",
+      "reason": "Engineering targets for test turnaround and the sampling plan for measuring them."
+    },
+    {
+      "file": "docs/architecture/PRE-010.md",
+      "reason": "Architecture rules and evidence maintainers must collect before qualifying each pilot."
+    },
+    {
       "file": "docs/architecture/REFACTOR_LOG.md",
       "reason": "A log for contributors."
     },
@@ -105,6 +113,10 @@
     {
       "file": "tokens/ADJUSTMENTS.md",
       "reason": "For contributors: colour changes."
+    },
+    {
+      "file": "tools/architecture/README.md",
+      "reason": "Instructions for running the architecture checks and reviewing changes to CI policy."
     }
   ],
   "claims": [

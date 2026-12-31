@@ -370,7 +370,7 @@
       "android:name=\"android.intent.category.DEFAULT\" />",
       "android:name=\"android.intent.category.BROWSABLE\" />",
       "android:scheme=\"spoolwarden\" android:host=\"auth\" android:pathPrefix=\"/callback\" />",
-      "android:name=\"com.thompsonfabco.[[ref:legacy-android-package]].MainActivity\"",
+      "android:name=\"[[ref:legacy-android-package]].MainActivity\"",
       "android:name=\"android.intent.action.MAIN\" />",
       "android:name=\"android.intent.category.LAUNCHER\" />",
       "android:name=\".update.InstallResultReceiver\"",
