@@ -50,10 +50,10 @@ def test_the_environments_own_sitecustomize_still_runs(tmp_path):
 
 
 def test_an_isolated_child_needs_its_named_launch_line():
-    assert _run(["-I", "-c", PRINT_PATH])[-1] == str(dm.AUTHORITY_DIR / dm.RECORD_NAME)    # -I ignores PYTHONPATH
+    assert _run(["-I", "-B", "-c", PRINT_PATH])[-1] == str(dm.AUTHORITY_DIR / dm.RECORD_NAME)    # -I ignores PYTHONPATH
     line = (f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import spoolwarden_record_hook; spoolwarden_record_hook.install(); "
             + PRINT_PATH)
-    assert _run(["-I", "-c", line])[-1] == str(dm.record_path())
+    assert _run(["-I", "-B", "-c", line])[-1] == str(dm.record_path())
 
 
 def test_a_child_without_the_variable_is_left_alone():
