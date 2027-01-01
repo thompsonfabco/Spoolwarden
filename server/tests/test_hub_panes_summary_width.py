@@ -19,11 +19,46 @@ const LONG = ["Automatic: On this Hub first, Cloud when it is unsure or fails", 
 const CELLS = '.settings__state, .coll__item > .coll__row:first-child > .coll__cell:not([data-col="title"], [data-col="actions"], [data-col="expand"], [data-col="visual"], [data-col="select"], [data-col="go"], [aria-colspan])';
 const out = {};
 // a section whose rows arrive from a read: measured once its list is painted, not after a guess at how long that takes
-const READY = { spools: () => { const l = d.querySelector(".spools-listbox"); return !!l && !l.hasAttribute("aria-busy") && !!l.querySelector(".coll__item"); } };
+const currentRows = (old) => {
+  const lists = $$(".spools-listbox");
+  if (location.hash !== "#spools" || lists.length !== 1) return null;
+  const list = lists[0], box = list.closest(".spools");
+  const input = box?.querySelector(".spools-toolbar input[type=search]");
+  if (!input || input.value !== "" || box.querySelector('.spools-chip[aria-pressed="true"]') ||
+      list.dataset.renderedQuery !== "" || list.dataset.renderedFilter !== "" ||
+      list.getAttribute("aria-busy") !== "false" || list.closest("[hidden]") ||
+      !list.getClientRects().length) return null;
+  const rows = $$(".coll--spools > .coll__item", list);
+  if (!rows.length || rows.some(row => old.has(row) || !row.dataset.id ||
+      !row.querySelector(".coll__title")?.textContent.trim())) return null;
+  return rows;
+};
+const waitForSpools = async (old) => {
+  const until = performance.now() + 20000;
+  while (performance.now() < until) {
+    const rows = currentRows(old);
+    if (rows) {
+      const ids = rows.map(row => row.dataset.id);
+      let timer;
+      try {
+        await Promise.race([
+          new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("spools paint deadline")), until - performance.now()); })
+        ]);
+      } finally { clearTimeout(timer); }
+      const now = currentRows(old);
+      if (now && now.length === rows.length && now.every((row, i) => row === rows[i] && row.dataset.id === ids[i]) &&
+          performance.now() < until) return;
+    }
+    await sleep(Math.min(100, Math.max(0, until - performance.now())));
+  }
+  throw new Error("spools readiness deadline: expected fresh idle rows for the current query and filter");
+};
 for (const section of __SECTIONS__) {
+  const old = section === "spools" ? new Set($$(".spools-listbox .coll__item")) : null;
   location.hash = "#" + section;
   await sleep(1200);
-  for (const until = Date.now() + 20000; READY[section] && !READY[section]() && Date.now() < until;) await sleep(100);
+  if (old) await waitForSpools(old);
   const found = [];
   const measure = (label) => {
     for (const el of $$(CELLS)) {

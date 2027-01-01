@@ -67,6 +67,10 @@
       "reason": "Rules for contributors."
     },
     {
+      "file": "docs/architecture/PRE-010-QUALIFICATION.md",
+      "reason": "Operator instructions for reviewing test plans, evidence and recovery decisions."
+    },
+    {
       "file": "docs/architecture/PRE-010-TARGETS.md",
       "reason": "Engineering targets for test turnaround and the sampling plan for measuring them."
     },

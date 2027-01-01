@@ -8372,6 +8372,65 @@
       "read_bytes("
     ]
   },
+  "tools/qualification/contracts.py": {
+    "format": [
+      "PETG.ini",
+      "EXPORT.json"
+    ]
+  },
+  "tools/qualification/evidence.py": {
+    "format": [
+      "request.json",
+      "request.json"
+    ]
+  },
+  "tools/qualification/fixtures.py": {
+    "config": [
+      "environ[\"SYSTEMROOT\"]"
+    ]
+  },
+  "tools/qualification/impact.py": {
+    "request": [
+      "/plugins/"
+    ]
+  },
+  "tools/qualification/measurement.py": {
+    "format": [
+      "cells.csv"
+    ]
+  },
+  "tools/qualification/mutations.py": {
+    "asset": [
+      "server/spoolwarden/plugins/print_management/permissions.py",
+      "server/spoolwarden/bridge/settlement.py",
+      "pc-sync/sw_sync/sync_io.py"
+    ],
+    "binding": [
+      "read_bytes(",
+      "read_bytes(",
+      "read_bytes(",
+      "read_bytes(",
+      "write_bytes(changed"
+    ],
+    "internal": [
+      "server/spoolwarden/plugins/print_management/permissions.py\",",
+      "server/spoolwarden/bridge/settlement.py\",",
+      "pc-sync/sw_sync/sync_io.py\", \"5d300b20fd298bbc0adaeb8d802e4f09a4656684\", 444,"
+    ],
+    "request": [
+      "/plugins/print_management/permissions.py"
+    ]
+  },
+  "tools/qualification/plan.py": {
+    "binding": [
+      "read_text(encoding=\"utf-8\""
+    ]
+  },
+  "tools/qualification/shards.py": {
+    "binding": [
+      "read_bytes("
+    ]
+  },
   "tools/qualify-telemetry.py": {
     "format": [
       "history.json"

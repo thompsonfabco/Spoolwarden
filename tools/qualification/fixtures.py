@@ -1,0 +1,159 @@
+"""Opt-in local contexts for trusted tests under an assigned disposable parent.
+
+No process-wide environment or cwd changes. Finish children before leaving their
+scope. Database ownership and authority records stay with the caller's harness.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import tempfile
+
+
+LOCATIONS = {  # synthetic subdirectories and the environment keys using each one
+    "home": ("HOME", "USERPROFILE"),
+    "roaming": ("APPDATA",),
+    "local": ("LOCALAPPDATA",),
+    "programs": ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"),
+    "config": ("XDG_CONFIG_HOME",),
+    "data": ("XDG_DATA_HOME",),
+    "cache": ("XDG_CACHE_HOME",),
+    "state": ("XDG_STATE_HOME",),
+    "runtime": ("XDG_RUNTIME_DIR",),
+    "tmp": ("TMPDIR", "TEMP", "TMP"),
+}
+
+
+def _plain(info):
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError("redirected fixture directory")
+
+
+def _directory(path):
+    """Capture the absolute chain, including the caller's disposable parent."""
+    if not path.is_absolute() or path == path.parent or ".." in path.parts:
+        raise ValueError("need an absolute disposable directory")
+    chain = {}
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        _plain(info)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("redirected fixture directory")
+        chain[part] = info
+    return chain
+
+
+def _check_tree(path):
+    """Preflight before any removal. Never descend through a junction or link."""
+    for item in path.iterdir():
+        info = item.lstat()
+        _plain(info)
+        if stat.S_ISDIR(info.st_mode):
+            _check_tree(item)
+
+
+class _Family:
+    """A refused child may have been moved into any live sibling."""
+
+    def __init__(self, chain):
+        self.chain = chain  # original ancestor identities
+        self.live = {}  # active roots and their allocation identities
+        self.refused = False  # sticky even when the caller catches the first refusal
+
+    def check(self):
+        if self.refused:
+            raise RuntimeError("fixture family preserved after cleanup refusal")
+        try:
+            for path, expected in (*self.chain.items(), *self.live.items()):
+                current = path.lstat()
+                _plain(current)
+                if not os.path.samestat(expected, current):
+                    raise RuntimeError("fixture root replaced")
+        except BaseException:
+            self.refused = True
+            raise
+
+    def retire(self, root):
+        try:
+            self.check()
+            if any(path != root and path.is_relative_to(root) for path in self.live):
+                raise RuntimeError("fixture still has a live child")
+            # The first allocation encloses every live sibling. A link elsewhere
+            # in the family could point into the subtree about to be removed.
+            _check_tree(next(iter(self.live)))
+            shutil.rmtree(root)
+            del self.live[root]
+        except BaseException:
+            self.refused = True
+            raise
+
+
+@dataclass(frozen=True)
+class Context:
+    """A single worker invocation or nested child."""
+
+    root: Path  # owned working directory
+    worker: str  # pytest worker or serial identity
+    mode: str  # explicit requested datastore classification
+    identity: os.stat_result  # allocation identity, also used as a lifetime token
+    family: _Family = field(repr=False, compare=False)  # common cleanup responsibility
+
+    def check(self):
+        if self.family.live.get(self.root) is not self.identity:
+            raise FileNotFoundError("fixture retired")
+        self.family.check()
+
+    def child(self):
+        """Check both at request and on delayed entry, before allocating."""
+        self.check()
+        return _allocate(self.root, self.worker, self.mode, self.family, self)
+
+    def environment(self):
+        """Return an independent mapping for an absolute executable and cwd=root."""
+        self.check()
+        env = {}
+        if os.name == "nt":
+            system = os.environ["SYSTEMROOT"]
+            env.update(SYSTEMROOT=system, WINDIR=system)
+        for folder, keys in LOCATIONS.items():
+            path = self.root / folder
+            _directory(path)
+            env.update(dict.fromkeys(keys, str(path)))
+        if os.name == "nt":
+            home = Path(env["HOME"])
+            env.update(HOMEDRIVE=home.drive, HOMEPATH=str(home)[len(home.drive):])
+        return env
+
+
+@contextmanager
+def isolated(parent: Path, *, worker: str, mode: str):
+    """Use a fresh random allocation even on restart with the same worker."""
+    if not isinstance(worker, str) or not re.fullmatch("[A-Za-z0-9_-]{1,32}", worker):
+        raise ValueError("invalid worker")
+    if mode not in ("HOME", "LEGACY_SPLIT", "ENTERPRISE_PG"):
+        raise ValueError("unknown datastore mode")
+    with _allocate(parent, worker, mode, _Family(_directory(parent)), None) as context:
+        yield context
+
+
+@contextmanager
+def _allocate(parent, worker, mode, family, owner):
+    if owner is not None:
+        owner.check()
+    root = Path(tempfile.mkdtemp(dir=parent, prefix=worker + "-"))
+    identity = _directory(root)[root]
+    family.live[root] = identity
+    try:
+        for folder in LOCATIONS:
+            (root / folder).mkdir(mode=0o700)
+        yield Context(root, worker, mode, identity, family)
+    except BaseException:
+        # Keep the first refusal visible while it propagates through ancestors.
+        if not family.refused:
+            family.retire(root)
+        raise
+    else:
+        family.retire(root)

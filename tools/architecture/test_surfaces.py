@@ -35,6 +35,139 @@ class SurfaceControls(unittest.TestCase):
         errors, _ = self.audit()
         self.assertTrue(any(fragment in e for e in errors), errors)
 
+    def test_qualification_environment_read(self):
+        path = "tools/qualification/fixtures.py"
+        token = 'environ["SYSTEMROOT"]'
+        line = 'root = os.' + token
+        self.write("tests/test_pre010_fixtures.py", line)
+        self.assertEqual(self.audit()[0], [])
+        self.write(path, line)
+        self.reject(f"{path}:1:11 Tooling undeclared config: {token}")
+        self.policy["inputs"][path] = "Tooling"
+        self.reject("Tooling undeclared config")
+        self.contracts[path] = {"config": [token]}
+        self.assertEqual(self.audit()[0], [])
+        self.write(path, line + "\n" + line)
+        self.reject(f"{path}:2:11 Tooling undeclared config")
+        self.write(path, line.replace("SYSTEMROOT", "OTHER"))
+        self.reject('undeclared config: environ["OTHER"]')
+        self.reject(f"stale config declaration x1: {token}")
+        self.write(path, "pass")
+        self.reject(f"stale config declaration x1: {token}")
+
+    def test_qualification_input_identity(self):
+        path = "tools/qualification/contracts.py"
+        self.write(path, 'names = ["Spoolwarden 7 PETG.ini", "EXPORT.json"]')
+        self.policy["inputs"][path] = "Tooling"
+        self.contracts[path] = {"format": ["PETG.ini", "EXPORT.json"]}
+        self.assertEqual(self.audit()[0], [])
+        self.contracts[path]["format"].pop()
+        self.reject("undeclared format: EXPORT.json")
+        self.contracts[path]["format"].append("EXPORT.json")
+        self.policy["inputs"][path] = "Hub"
+        self.reject(f"{path}: missing input or changed owner Hub")
+        self.policy["inputs"][path] = "Tooling"
+        (self.root / path).unlink()
+        self.reject(f"{path}: missing declared input")
+        self.reject(f"{path}: missing input or changed owner Tooling")
+
+    def test_qualification_duplicate_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = "tools/qualification/fixtures.py"
+            (folder / "policy.json").write_text(
+                '{"inputs":{"%s":"Tooling","%s":"Tooling"}}' % (path, path), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate declaration"):
+                surfaces.read_policy(folder)
+
+    def test_qualification_plugin_fragment(self):
+        path = "tools/qualification/impact.py"
+        self.write(path, 'item = f"{hub.ROOT}/plugins/{key}/plugin.py"')
+        self.policy["inputs"][path] = "Tooling"
+        self.reject("Tooling undeclared request: /plugins/")
+        self.contracts[path] = {"request": ["/plugins/"]}
+        self.assertEqual(self.audit()[0], [])
+        self.write(path, 'item = f"{hub.ROOT}/plugins/new/{key}/plugin.py"')
+        self.reject("Tooling undeclared request: /plugins/new/")
+
+    def test_qualification_literal_path_and_read_counts(self):
+        path = "tools/qualification/mutations.py"
+        source = "server/spoolwarden/plugins/print_management/permissions.py"
+        self.write(path, f'paths = ("{source}",\n)\na = p.read_bytes() or q.read_bytes()')
+        self.policy["inputs"][path] = "Tooling"
+        self.contracts[path] = {
+            "asset": [source],
+            "internal": [source + '",'],
+            "request": ["/plugins/print_management/permissions.py"],
+            "binding": ["read_bytes(", "read_bytes("],
+        }
+        self.assertEqual(self.audit()[0], [])
+        self.contracts[path]["binding"].pop()
+        self.reject("undeclared binding: read_bytes(")
+        self.contracts[path]["internal"] = [source]
+        self.reject('undeclared internal: ' + source + '",')
+
+    def test_qualification_tooling_owners(self):
+        policy, *_ = surfaces.read_policy(surfaces.HERE / "surfaces")
+        names = ("admission", "combinations", "contracts", "evidence", "fixtures",
+                 "impact", "measurement", "mutations", "plan", "qualification", "replay", "shards")
+        paths = [f"tools/qualification/{name}.py" for name in names] + ["tools/recovery/recovery.py"]
+        for path in paths:
+            self.assertEqual(policy["inputs"][path], "Tooling")
+            self.policy["inputs"][path] = "Tooling"
+            self.write(path, "pass")
+        self.assertEqual(self.audit()[0], [])
+        for path in paths:
+            with self.subTest(path=path):
+                self.policy["inputs"][path] = "Hub"
+                self.reject(f"{path}: missing input or changed owner Hub")
+                self.policy["inputs"][path] = "Tooling"
+                (self.root / path).unlink()
+                self.reject(f"{path}: missing input or changed owner Tooling")
+                self.write(path, "pass")
+
+    def test_qualification_reviewed_occurrences(self):
+        _, contracts, *_ = surfaces.read_policy(surfaces.HERE / "surfaces")
+        samples = {
+            "contracts": 'names = ["Spoolwarden 7 PETG.ini", "EXPORT.json"]',
+            "evidence": 'data = files["request.json"]\nsource = "request.json"',
+            "fixtures": 'system = os.environ["SYSTEMROOT"]',
+            "impact": 'path = f"{base}/plugins/{key}/plugin.py"',
+            "measurement": 'shares = {}  # original cells.csv class codes',
+            "mutations": (
+                'cases = (\n'
+                '    "server/spoolwarden/plugins/print_management/permissions.py",\n'
+                '    "server/spoolwarden/bridge/settlement.py",\n'
+                '    "pc-sync/sw_sync/sync_io.py", "5d300b20fd298bbc0adaeb8d802e4f09a4656684", 444,\n'
+                ')\n' + 'a = path.read_bytes()\n' * 4 + 'path.write_bytes(changed)'
+            ),
+            "plan": 'text = path.read_text(encoding="utf-8")',
+            "shards": 'data = source.read_bytes()',
+        }
+        for name, text in samples.items():
+            path = f"tools/qualification/{name}.py"
+            self.write(path, text)
+            self.policy["inputs"][path] = "Tooling"
+            self.contracts[path] = contracts[path]
+        self.assertEqual(self.audit()[0], [])
+        for name, text in samples.items():
+            with self.subTest(name=name):
+                path = f"tools/qualification/{name}.py"
+                self.write(path, "pass")
+                self.reject(f"{path}: stale ")
+                self.write(path, text)
+        self.write("tools/qualification/evidence.py", 'data = files["request.json"]')
+        self.reject("stale format declaration x1: request.json")
+        self.write("tools/qualification/measurement.py", "# cells.csv")
+        self.reject("stale format declaration x1: cells.csv")
+        self.write("tools/qualification/plan.py", 'text = path.read_text(encoding="ascii")')
+        self.reject('undeclared binding: read_text(encoding="ascii"')
+        self.write("tools/qualification/shards.py", "a = p.read_bytes() + q.read_bytes()")
+        self.reject("undeclared binding: read_bytes(")
+        self.write("tools/qualification/mutations.py", samples["mutations"].replace("changed", "content"))
+        self.reject("undeclared binding: write_bytes(content")
+        self.reject("stale binding declaration x1: write_bytes(changed")
+
     def test_allowed_contract_and_local_code(self):
         self.write("pc-sync/sw_sync/helper.py", "from pathlib import Path")
         errors, edges = self.audit()
