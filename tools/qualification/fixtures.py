@@ -94,14 +94,21 @@ class _Family:
 
 def _runtime_library(base, executable, soname, mappings, fixture):
     """Recognize only the running interpreter's private Linux lib directory."""
-    directory = base / "lib"
+    # A venv can name an alias of the tool cache. Only the kernel's executable
+    # path chooses the library directory. The logical prefix can only veto it.
+    physical = executable.parent.parent
+    directory = physical / "lib"
     library = directory / soname
-    if (not base.is_absolute() or base in (Path("/"), Path("/usr"), Path("/usr/local"))
-            or ".." in base.parts or re.search(r"[:;$\x00-\x1f]", str(base))
-            or base.is_relative_to(fixture) or base.is_relative_to(Path(__file__).resolve().parents[2])):
-        return None
+    workspace = Path(__file__).resolve().parents[2]
+    for prefix in (base, physical):
+        if (not prefix.is_absolute() or prefix in (Path("/"), Path("/usr"), Path("/usr/local"))
+                or ".." in prefix.parts or re.search(r"[:;$\x00-\x1f]", str(prefix))
+                or prefix.is_relative_to(fixture) or prefix.is_relative_to(workspace)):
+            return None
     try:
-        if executable.parent != base / "bin" or not executable.samefile("/proc/self/exe"):
+        if executable.parent != physical / "bin" or not executable.samefile("/proc/self/exe"):
+            return None
+        if base != physical and (not stat.S_ISDIR(base.lstat().st_mode) or base.resolve(strict=True) != physical):
             return None
         # Do not follow a replacement link or use a tree writable by another user.
         trusted = {0, os.geteuid()}
@@ -126,8 +133,11 @@ def _runtime_library(base, executable, soname, mappings, fixture):
             current = path.lstat()
             if not os.path.samestat(current, prior) or (current.st_mode, current.st_uid) != (prior.st_mode, prior.st_uid):
                 return None
+        if base != physical:
+            if base.resolve(strict=True) != physical or not os.path.samestat(base.lstat(), inspected[physical]):
+                return None
         return str(directory)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         pass
     return None
 

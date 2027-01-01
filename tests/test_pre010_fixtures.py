@@ -40,7 +40,7 @@ def test_child_environment_ignores_ambient_search_paths(isolated, tmp_path, monk
         assert not any(k.startswith(("LD_", "DYLD_")) and k != "LD_LIBRARY_PATH" for k in clean)
         if "LD_LIBRARY_PATH" in clean:
             assert sys.platform == "linux"
-            assert clean["LD_LIBRARY_PATH"] == str(Path(sys.base_prefix) / "lib")
+            assert clean["LD_LIBRARY_PATH"] == str(Path("/proc/self/exe").resolve(strict=True).parent.parent / "lib")
         if os.name == "nt":
             assert clean["WINDIR"] == clean["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
 
@@ -77,6 +77,8 @@ def test_only_trusted_mapped_runtime_is_eligible(isolated, tmp_path, monkeypatch
     assert select((row.rstrip() + " (deleted)\n",)) is None
     assert select(program=base / "bin/other") is None
     assert select(root=base.parent) is None
+    assert select(prefix=Path(fixtures.__file__).resolve().parents[2] / "tool") is None
+    assert select(prefix=tmp_path / "tool") is None
     for prefix in ("relative", "/x/../y", "/x:y", "/x;y", "/$ORIGIN"):
         assert select(prefix=Path(prefix)) is None
     for path, mode in ((library.parent, 0o40777), (base.parent, 0o40775),
@@ -90,6 +92,58 @@ def test_only_trusted_mapped_runtime_is_eligible(isolated, tmp_path, monkeypatch
         modes[library.parent] = 0o120777
 
     assert select(replaced()) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux tool-cache alias")
+def test_tool_cache_alias_never_becomes_a_loader_path(isolated, tmp_path, monkeypatch):
+    from qualification import fixtures
+
+    # A real intermediate link, as in a venv whose home names another runner's
+    # tool cache. No Python or library is executed from this synthetic tree.
+    tool = tmp_path / "runner" / "_work" / "_tool"
+    suffix = Path("Python/3.12.16/x64")
+    physical = tool / suffix
+    program = physical / "bin/python3.12"
+    library = physical / "lib/libpython3.12.so.1.0"
+    for path in (program, library):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    alias = tmp_path / "runner-5" / "_work" / "_tool"
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to(tool, target_is_directory=True)
+    logical = alias / suffix
+    assert logical != physical and logical.samefile(physical)
+    info = library.stat()
+    device = f"{os.major(info.st_dev):x}:{os.minor(info.st_dev):x}"
+    row = f"1000-2000 r-xp 0000 {device} {info.st_ino} {library}\n"
+    original = Path.lstat
+    writable = {alias.parent}
+
+    def metadata(path):
+        # Model protected physical ancestry even under a shared pytest temp
+        # parent. Keep actual inode, device and file type, including links.
+        data = list(original(path))
+        data[0] = (data[0] & ~0o022) | (0o020 if path in writable else 0)
+        return os.stat_result(data)
+
+    def select(prefix=logical, mapping=row, fixture=tmp_path / "case"):
+        return fixtures._runtime_library(prefix, program, library.name, [mapping], fixture)
+
+    monkeypatch.setattr(Path, "lstat", metadata)
+    monkeypatch.setattr(Path, "samefile", lambda path, other: path == program and other == "/proc/self/exe")
+    assert select() == select(physical) == str(library.parent)
+    assert select(mapping=row.replace(str(physical), str(logical))) is None
+    assert select(fixture=tool) is None
+    assert select(fixture=alias.parent) is None
+    writable.add(tool.parent)
+    assert select() is None
+    writable.clear()
+    other = tmp_path / "another" / suffix
+    other.mkdir(parents=True)
+    alias.unlink()
+    alias.symlink_to(tmp_path / "another", target_is_directory=True)
+    assert select() is None
+    alias.unlink()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux shared Python loader")
@@ -141,7 +195,11 @@ if "LD_LIBRARY_PATH" in os.environ:
             if require_gap or before.returncode:
                 assert before.returncode == 127 and not before.stdout, before
                 assert f"{name}: cannot open shared object file".encode() in before.stderr
-                assert env == {**bare, "LD_LIBRARY_PATH": str(Path(sys.base_prefix) / "lib")}
+                physical = original.parent.parent
+                assert Path(sys.base_prefix).resolve(strict=True) == physical
+                assert env == {**bare, "LD_LIBRARY_PATH": str(physical / "lib")}
+                record_testsuite_property("pre010_loader_base", sys.base_prefix)
+                record_testsuite_property("pre010_loader_physical", str(physical))
             after = launch(env)
             record_testsuite_property("pre010_loader_positive_exit", after.returncode)
             assert after.returncode == 0 and after.stdout == b"entered\n", after
