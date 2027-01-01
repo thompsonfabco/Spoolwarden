@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
 
 
@@ -91,6 +92,58 @@ class _Family:
             raise
 
 
+def _runtime_library(base, executable, soname, mappings, fixture):
+    """Recognize only the running interpreter's private Linux lib directory."""
+    directory = base / "lib"
+    library = directory / soname
+    if (not base.is_absolute() or base in (Path("/"), Path("/usr"), Path("/usr/local"))
+            or ".." in base.parts or re.search(r"[:;$\x00-\x1f]", str(base))
+            or base.is_relative_to(fixture) or base.is_relative_to(Path(__file__).resolve().parents[2])):
+        return None
+    try:
+        if executable.parent != base / "bin" or not executable.samefile("/proc/self/exe"):
+            return None
+        # Do not follow a replacement link or use a tree writable by another user.
+        trusted = {0, os.geteuid()}
+        inspected = {}
+        for path in (library, executable, executable.parent, directory, *directory.parents):
+            info = path.lstat()
+            kind = stat.S_ISREG if path in (library, executable) else stat.S_ISDIR
+            if not kind(info.st_mode) or info.st_uid not in trusted or info.st_mode & 0o022:
+                return None
+            inspected[path] = info
+        expected = inspected[library]
+        mapped = set()
+        for line in mappings:
+            fields = line.split(None, 5)
+            if len(fields) == 6 and Path(fields[5].rstrip("\n")).name == soname:
+                major, minor = fields[3].split(":")
+                mapped.add((int(major, 16), int(minor, 16), int(fields[4]), fields[5].rstrip("\n")))
+        identity = (os.major(expected.st_dev), os.minor(expected.st_dev), expected.st_ino, str(library))
+        if mapped != {identity}:
+            return None
+        for path, prior in inspected.items():
+            current = path.lstat()
+            if not os.path.samestat(current, prior) or (current.st_mode, current.st_uid) != (prior.st_mode, prior.st_uid):
+                return None
+        return str(directory)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _python_library(fixture):
+    if sys.platform != "linux" or sys.implementation.name != "cpython":
+        return None
+    soname = f"libpython{sys.version_info.major}.{sys.version_info.minor}{sys.abiflags}.so.1.0"
+    try:
+        with open("/proc/self/maps", encoding="utf-8", errors="surrogateescape") as mappings:
+            return _runtime_library(Path(sys.base_prefix), Path("/proc/self/exe").resolve(strict=True),
+                                    soname, mappings, fixture)
+    except OSError:
+        return None
+
+
 @dataclass(frozen=True)
 class Context:
     """A single worker invocation or nested child."""
@@ -118,6 +171,8 @@ class Context:
         if os.name == "nt":
             system = os.environ["SYSTEMROOT"]
             env.update(SYSTEMROOT=system, WINDIR=system)
+        elif library := _python_library(next(reversed(self.family.chain))):
+            env["LD_LIBRARY_PATH"] = library
         for folder, keys in LOCATIONS.items():
             path = self.root / folder
             _directory(path)

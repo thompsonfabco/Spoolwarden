@@ -30,6 +30,125 @@ def test_reject_implicit_mode_and_unscoped_paths(isolated, tmp_path):
             pytest.fail("unsafe allocation")
 
 
+def test_child_environment_ignores_ambient_search_paths(isolated, tmp_path, monkeypatch):
+    with isolated(tmp_path, worker="env", mode="HOME") as box:
+        clean = box.environment()
+        for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT", "DYLD_LIBRARY_PATH",
+                    "DYLD_INSERT_LIBRARIES", "PATH", "PYTHONHOME", "PYTHONPATH", "PGDATABASE"):
+            monkeypatch.setenv(key, f":.:{box.root}:$ORIGIN:{box.root}::")
+        assert box.environment() == clean
+        assert not any(k.startswith(("LD_", "DYLD_")) and k != "LD_LIBRARY_PATH" for k in clean)
+        if "LD_LIBRARY_PATH" in clean:
+            assert sys.platform == "linux"
+            assert clean["LD_LIBRARY_PATH"] == str(Path(sys.base_prefix) / "lib")
+        if os.name == "nt":
+            assert clean["WINDIR"] == clean["SYSTEMROOT"] == os.environ["SYSTEMROOT"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux runtime mapping")
+def test_only_trusted_mapped_runtime_is_eligible(isolated, tmp_path, monkeypatch):
+    from qualification import fixtures
+
+    # Model a private tool cache without installing or loading a substitute library.
+    base = Path("/opt/fixture-tool/Python/3.12.16/x64")
+    binary = base / "bin/python3.12"
+    soname = "libpython3.12.so.1.0"
+    library = base / "lib" / soname
+    row = f"1000-2000 r-xp 0000 08:02 27 {library}\n"
+    modes = {binary: 0o100755, library: 0o100644}
+    original = Path.lstat
+
+    def info(path):
+        if path in modes or path in library.parents or path == binary.parent:
+            return os.stat_result((modes.get(path, 0o40755), 27, os.makedev(8, 2), 1, 0, 0, 0, 0, 0, 0))
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", info)
+    monkeypatch.setattr(Path, "samefile", lambda path, other: path == binary and other == "/proc/self/exe")
+
+    def select(rows=(row,), prefix=base, program=binary, root=tmp_path):
+        return fixtures._runtime_library(prefix, program, soname, rows, root)
+
+    assert select((row, row)) == str(base / "lib")
+    assert select(()) is None
+    assert select((row.replace("08:02", "08:03"),)) is None
+    assert select((row.replace(" 27 ", " 28 "),)) is None
+    assert select((row, row.replace(str(base), "/other"))) is None
+    assert select((row.rstrip() + " (deleted)\n",)) is None
+    assert select(program=base / "bin/other") is None
+    assert select(root=base.parent) is None
+    for prefix in ("relative", "/x/../y", "/x:y", "/x;y", "/$ORIGIN"):
+        assert select(prefix=Path(prefix)) is None
+    for path, mode in ((library.parent, 0o40777), (base.parent, 0o40775),
+                       (library, 0o120777), (binary, 0o100777)):
+        with monkeypatch.context() as patch:
+            patch.setitem(modes, path, mode)
+            assert select() is None
+
+    def replaced():
+        yield row
+        modes[library.parent] = 0o120777
+
+    assert select(replaced()) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux shared Python loader")
+def test_relocated_python_child(isolated, tmp_path, record_testsuite_property):
+    """A copied venv launcher loses its installation-relative library lookup."""
+    import shutil
+
+    require_gap = os.environ.get("PRE010_REQUIRE_LOADER_GAP") == "1"
+    if require_gap:
+        assert sys.version_info[:3] == (3, 12, 16)
+    original = Path("/proc/self/exe").resolve(strict=True)
+    with isolated(tmp_path, worker="relocated", mode="HOME") as parent:
+        with parent.child() as child:
+            scripts = child.root / "bin"
+            scripts.mkdir(mode=0o700)
+            copy = scripts / "python"
+            shutil.copyfile(original, copy)
+            copy.chmod(0o700)
+            (child.root / "pyvenv.cfg").write_text(
+                f"home = {original.parent}\ninclude-system-site-packages = false\n", encoding="utf-8")
+            env = child.environment()
+            witness = """
+import os, sys, tempfile
+from pathlib import Path
+print("entered", flush=True)
+assert sys.flags.isolated and sys.dont_write_bytecode
+assert Path.home() == Path.cwd() / "home"
+assert Path(tempfile.gettempdir()) == Path.cwd() / "tmp"
+assert sys.version.split()[0] == sys.argv[1]
+if "LD_LIBRARY_PATH" in os.environ:
+    path = Path(os.environ["LD_LIBRARY_PATH"]) / sys.argv[2]
+    info = path.stat()
+    rows = [line.split(None, 5) for line in Path("/proc/self/maps").read_bytes().splitlines()]
+    assert any(len(r) == 6 and r[5] == os.fsencode(path) and int(r[4]) == info.st_ino
+               and tuple(int(x, 16) for x in r[3].split(b":")) == (os.major(info.st_dev), os.minor(info.st_dev))
+               for r in rows)
+"""
+            name = f"libpython{sys.version_info.major}.{sys.version_info.minor}{sys.abiflags}.so.1.0"
+
+            def launch(mapping):
+                return subprocess.run([str(copy), "-I", "-B", "-c", witness, sys.version.split()[0], name],
+                                      env=mapping, cwd=child.root, stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=60, check=False)
+
+            assert copy.read_bytes() == original.read_bytes()
+            bare = {k: v for k, v in env.items() if k != "LD_LIBRARY_PATH"}
+            before = launch(bare)
+            record_testsuite_property("pre010_loader_negative_exit", before.returncode)
+            if require_gap or before.returncode:
+                assert before.returncode == 127 and not before.stdout, before
+                assert f"{name}: cannot open shared object file".encode() in before.stderr
+                assert env == {**bare, "LD_LIBRARY_PATH": str(Path(sys.base_prefix) / "lib")}
+            after = launch(env)
+            record_testsuite_property("pre010_loader_positive_exit", after.returncode)
+            assert after.returncode == 0 and after.stdout == b"entered\n", after
+            assert copy.read_bytes() == original.read_bytes()
+        assert not child.root.exists()
+
+
 def test_concurrent_invocations_and_children(isolated, tmp_path, monkeypatch):
     monkeypatch.setenv("PGDATABASE", "not-a-fixture")
     monkeypatch.setenv("PYTHONPATH", "not-a-fixture")
