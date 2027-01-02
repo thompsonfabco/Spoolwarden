@@ -121,7 +121,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 - Acceptance: the second exits non-zero with `FAIL: ...` and writes no image (the check runs before the images are merged).
 
 ## Known and not measured
-- Image size: the program image of firmware 15 is 1,151,648 bytes of the 1,310,720-byte application slot (87.9 %), above the provisional 80 % target; an earlier build measured 85.5 %, while `build.sh` rejects images above 95 % (B12). There is no over-the-air update, the slot is fixed by the partition table, and USB flashing does not need headroom, so
+- Image size: the program image of firmware 15 is 1,151,632 bytes of the 1,310,720-byte application slot (87.9 %), above the provisional 80 % target; an earlier build measured 85.5 %, while `build.sh` rejects images above 95 % (B12). There is no over-the-air update, the slot is fixed by the partition table, and USB flashing does not need headroom, so
   this is a margin, not a failure, and remaining capacity is limited. Runtime free heap has not been measured.
 - The loop's own work never waits on the network (the link runs in its own task), but a lookup or handshake that never ends is only
   abandoned at its bound (2 s and 3 s), not killed, until it returns; at most one lookup task runs at a time.
