@@ -147,8 +147,4 @@ size_t helloLine(char *out, size_t n, const char *version, const char *token) {
   return written(snprintf(out, n, "HELLO intake-panel %s esp32c3%s%s", version, token ? " " : "", token ? token : ""), n);
 }
 
-const char *refusedReason(const char *line) {
-  return strncmp(line, "REFUSED ", 8) == 0 ? line + 8 : nullptr;
-}
-
 }  // namespace panel

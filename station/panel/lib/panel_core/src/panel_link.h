@@ -94,7 +94,7 @@ class Link {
   bool configured() const { return cfg_.configured(); }
   const Settings &settings() const { return cfg_; }
   uint32_t failures() const { return failures_; }
-  uint32_t waitUntil() const { return waitUntil_; }
+  uint32_t waitUntil() const { return waitFrom_ + waitMs_; }
 
  private:
   static const size_t REPLY_MAX = 40;  // how much of the station's first line is looked at
@@ -130,7 +130,8 @@ class Link {
   Phase phase_ = Phase::Off;           // where the link is
   Why why_ = Why::None;                // why the last attempt ended
   uint32_t phaseAt_ = 0;               // when the phase began
-  uint32_t waitUntil_ = 0;             // no dial before this
+  uint32_t waitFrom_ = 0;              // when the latest wait between two dials began
+  uint32_t waitMs_ = 0;                // and how long it is; 0: dial at once
   uint32_t failures_ = 0;              // failed connections in a row
   uint32_t upCount_ = 0;               // times the link came up
   uint32_t lastTx_ = 0;                // when something was last written

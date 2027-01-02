@@ -64,8 +64,4 @@ bool fingerprintMatches(const char *hex, const uint8_t sha[32]);
 // link to the station service). Returns the length.
 size_t helloLine(char *out, size_t n, const char *version, const char *token);
 
-// The reason word of a "REFUSED <reason>" line from the station service, or null when the line is not one. It points
-// into the line.
-const char *refusedReason(const char *line);
-
 }  // namespace panel

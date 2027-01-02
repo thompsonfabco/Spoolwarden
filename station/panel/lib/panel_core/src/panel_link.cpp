@@ -17,7 +17,8 @@ void Link::drop(LinkIo &io, Why why, uint32_t waitMs) {
   helloSent_ = false;
   replyLen_ = 0;
   uint32_t now = io.now();
-  waitUntil_ = now + waitMs;
+  waitFrom_ = now;
+  waitMs_ = waitMs;
   go(Phase::Waiting, now);
 }
 
@@ -72,7 +73,7 @@ void Link::step(LinkIo &io) {
   }
   if (phase_ == Phase::Off || phase_ == Phase::UsbWins) {  // to work, or back to it (the radio may be on already)
     failures_ = 0;
-    waitUntil_ = now;
+    waitMs_ = 0;
     join(now);
   }
   switch (phase_) {
@@ -114,7 +115,7 @@ void Link::waitStep(LinkIo &io, uint32_t now) {
   joined_ = io.wifiConnected();
   if (!joined_) {
     join(now);
-  } else if ((int32_t)(now - waitUntil_) >= 0) {
+  } else if (now - waitFrom_ >= waitMs_) {
     io.lookupStart(cfg_.addr);
     go(Phase::Resolving, now);
   }
@@ -219,6 +220,7 @@ void Link::upStep(LinkIo &io) {
   if (!io.wifiConnected()) {  // the network is gone: join again, then dial
     io.close();
     joined_ = false;
+    waitMs_ = 0;  // the last wait is long over, and may be so old that the clock has wrapped since
     why_ = Why::Closed;
     join(now);
     return;
