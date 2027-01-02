@@ -207,12 +207,14 @@ test_environment_visibility_upstream.py
 test_epg_fixture.py
 test_hub_enterprise_lock.py
 test_hub_enterprise_passkeys.py
+test_inventory_provider_contract_pg.py
 test_journal_commit.py
 test_journal_order.py
 test_moved_store.py
 test_mr_w4l_gateway_client_revoke.py
 test_mr_w4l_x0176_service_token_refusal_pg.py
 test_pc_sync_scoped_pairing.py
+test_pre010_print_usage.py
 test_print_management_admission_anchor.py
 test_print_management_assignment.py
 test_print_management_circuits.py

@@ -514,7 +514,24 @@ NEEDS = {  # the commands (and `submit`) that read each queue file, so that they
 @pytest.mark.parametrize("how", ["damaged", "folder", "closed"])
 def test_every_command_with_a_damaged_queue_file(pc, hub, name, how):
     if name == "journal.lock" and how == "damaged":
-        pytest.skip("a lock file holds nothing")
+        # The lock serialises access. An empty file is valid even when the journal has pending work.
+        pc.dirs.ensure()
+        lock = pc.dirs.queue_dir / submit_store.JOURNAL_LOCK
+        lock.touch()
+        assert lock.read_bytes() == b""
+        digest = pc.file("a.gcode")
+        source = pc.folder / "a.gcode"
+        pending = submit_queue.enqueue(pc.dirs, None, source, context=_context())
+        assert pending.status == "pending" and pending.artifact_sha256 == digest
+        journal = pc.dirs.journal_file.read_bytes()
+        code, text = pc.run("submit-queue", "list")
+        assert code == 0 and pending.queue_id in text and "pending" in text and source.name in text, text
+        again = submit_queue.enqueue(pc.dirs, None, source, context=_context())
+        assert again.queue_id == pending.queue_id and pc.queued() == [source.name]
+        assert pc.dirs.journal_file.read_bytes() == journal and lock.read_bytes() == b""
+        assert pc.staged() == 1 and Path(pending.staged_path).read_bytes() == source.read_bytes()
+        assert hub.requests == 0
+        return
     path = pc.dirs.config if name == "submit_config.json" else pc.dirs.queue_dir / name
     pc.dirs.ensure()
     pc.file("a.gcode")

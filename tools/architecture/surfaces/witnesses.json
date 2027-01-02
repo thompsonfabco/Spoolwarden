@@ -1,0 +1,137 @@
+[
+  [
+    "Android",
+    "Hub",
+    "GET spools",
+    "android/app/src/main/java/com/thompsonfabco/spoolwarden/net/ApiEndpoints.kt",
+    "val SPOOLS = listOf(\"api\", \"spools\")",
+    "server/spoolwarden/api/routes_spools.py",
+    "route(\"GET\", \"/api/spools\", spool_search)"
+  ],
+  [
+    "Web",
+    "Hub",
+    "POST intake spool weight",
+    "server/spoolwarden/web/static/app-spools-sheet.js",
+    "api(`spools/${id}`, { body: { gross: value, dry_run: dry } })",
+    "server/spoolwarden/web/intake/routes.py",
+    "(\"/intake/api/spools/{id:int}\", self.spool_edit, [\"POST\"])"
+  ],
+  [
+    "Web",
+    "Shared",
+    "SW components",
+    "server/spoolwarden/setup_static/setup_display.js",
+    "import { SW } from \"./shared/components.js\"",
+    "server/spoolwarden/shared_static/components.js",
+    "export const SW = Object.freeze("
+  ],
+  [
+    "Sync",
+    "Hub",
+    "Discovery",
+    "pc-sync/sw_sync/client.py",
+    "_request(\"GET\", \"/api/info\", auth=False)",
+    "server/spoolwarden/api/routes_core.py",
+    "route(\"GET\", \"/api/info\", info, auth_policy=\"public\")"
+  ],
+  [
+    "Sync",
+    "Hub",
+    "State XML",
+    "pc-sync/sw_sync/statexml.py",
+    "def dumps(tag: str, obj: dict, *, version: int | None = None) -> bytes:",
+    "server/spoolwarden/profiles/statexml.py",
+    "def dumps(tag: str, obj: dict, *, version: int | None = None) -> bytes:"
+  ],
+  [
+    "Clients",
+    "Hub",
+    "Gateway enumeration",
+    "clients/orca-spoolwarden-agent/orca_spoolwarden_agent/client.py",
+    "_request(\"GET\", \"/api/production/v1/gateway/endpoints\")",
+    "server/spoolwarden/plugins/print_management/gateway/protocols/orca_agent_api.py",
+    "RouteSpec(\"GET\", \"/api/production/v1/gateway/endpoints\", \"status\", \"list_endpoints\")"
+  ],
+  [
+    "Reader",
+    "Hub",
+    "OTA manifest",
+    "reader/src/hub_client.cpp",
+    "joinUrl(base, \"fw/manifest.json\")",
+    "server/spoolwarden/reader_api.py",
+    "FW_FILES = {\"manifest.json\": \"application/json\""
+  ],
+  [
+    "Panel",
+    "Hub",
+    "Station TLS greeting",
+    "station/panel/lib/panel_core/src/panel_cfg.cpp",
+    "HELLO intake-panel %s esp32c3 %s",
+    "server/spoolwarden/station/panel.py",
+    "hello[:2] == [b\"HELLO\", b\"intake-panel\"]"
+  ],
+  [
+    "Station",
+    "Hub",
+    "Page state",
+    "server/spoolwarden/station/static/station.js",
+    "fetch(\"state?page=1\"",
+    "server/spoolwarden/station/http.py",
+    "if path == \"/state\":"
+  ],
+  [
+    "Hub",
+    "Vision",
+    "Health",
+    "server/spoolwarden/local_reader.py",
+    "/v1/health\", body=None",
+    "services/vision/src/spoolwarden_vision/service/daemon.py",
+    "if parsed.path in (\"/v1/health\", \"/health\")"
+  ],
+  [
+    "PrinterPack",
+    "Hub",
+    "NFC lookup",
+    "printer-pack/nfc2klipper/patches/0003-native-nfc-lookup.patch",
+    "\"[[ref:inventory-compatibility-route]]nfc/\" + quote(nfc_id",
+    "server/spoolwarden/native_inventory_service.py",
+    "Route(\"[[ref:inventory-compatibility-route]]nfc/{uid}\", nfc_lookup, methods=[\"GET\"])"
+  ],
+  [
+    "Release",
+    "PrinterPack",
+    "ZIP payload",
+    "tools/build_printer_pack.py",
+    "default=Path(\"printer-pack\")",
+    "printer-pack/nfc2klipper/patches/0003-native-nfc-lookup.patch",
+    "\"[[ref:inventory-compatibility-route]]nfc/\""
+  ],
+  [
+    "Installer",
+    "Hub",
+    "Backup CLI",
+    "install/backup.sh",
+    "-m spoolwarden.backup nightly-tar",
+    "server/spoolwarden/backup/__main__.py",
+    "args[0] == \"nightly-tar\""
+  ],
+  [
+    "Integrations",
+    "Moonraker",
+    "[[ref:inventory-provider-label]] proxy",
+    "integrations/orca-spool-sync/spool_sync.py",
+    "http_json(base + \"/server/[[ref:inventory-provider]]/proxy\"",
+    "integrations/orca-spool-sync/spool_sync.py",
+    "\"request_method\": \"GET\", \"path\": f\"/v1/spool/{spool_id}\""
+  ],
+  [
+    "Web",
+    "Shared",
+    "Body defaults to POST",
+    "server/spoolwarden/web/static/app-core.js",
+    "SW.api(path, { ...opts, signal: stop.signal })",
+    "server/spoolwarden/shared_static/components-core.js",
+    "o.method || (o.body !== undefined || o.form ? \"POST\" : \"GET\")"
+  ]
+]

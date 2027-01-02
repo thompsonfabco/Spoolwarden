@@ -1,0 +1,128 @@
+{
+  "format": 1,
+  "adapters": {
+    "bambu": {
+      "key": "bambu",
+      "app_name": "BAMBU",
+      "tree_name": "base",
+      "live_kind": "live",
+      "system_kind": "system",
+      "live_subpath": [
+        "base"
+      ],
+      "preset_format": "json",
+      "server_live_hash_key": "live_hash",
+      "server_system_hash_key": "system_hash",
+      "server_target_key": null,
+      "supports_secondaries": true,
+      "supports_system_fingerprint": false,
+      "native": null
+    },
+    "orca": {
+      "key": "orca",
+      "app_name": "ORCA",
+      "tree_name": "orca",
+      "live_kind": "orca_live",
+      "system_kind": "orca_system",
+      "live_subpath": [],
+      "preset_format": "json",
+      "server_live_hash_key": "orca_live_hash",
+      "server_system_hash_key": "orca_system_hash",
+      "server_target_key": "orca_target",
+      "supports_secondaries": false,
+      "supports_system_fingerprint": true,
+      "native": null
+    },
+    "prusa": {
+      "key": "prusa",
+      "app_name": "PRUSA",
+      "tree_name": "prusa",
+      "live_kind": "prusa_live",
+      "system_kind": "prusa_system",
+      "live_subpath": [
+        "filament"
+      ],
+      "preset_format": "ini",
+      "server_live_hash_key": "prusa_live_hash",
+      "server_system_hash_key": "prusa_system_hash",
+      "server_target_key": "prusa_target",
+      "supports_secondaries": false,
+      "supports_system_fingerprint": false,
+      "native": "prusa.ADAPTER"
+    },
+    "superslicer": {
+      "key": "superslicer",
+      "app_name": "\"SuperSlicer\"",
+      "tree_name": "superslicer",
+      "live_kind": "superslicer_live",
+      "system_kind": "superslicer_system",
+      "live_subpath": [
+        "filament"
+      ],
+      "preset_format": "ini",
+      "server_live_hash_key": "superslicer_live_hash",
+      "server_system_hash_key": "superslicer_system_hash",
+      "server_target_key": null,
+      "supports_secondaries": false,
+      "supports_system_fingerprint": false,
+      "native": "superslicer.ADAPTER"
+    }
+  },
+  "remote": {
+    "live_hash": "held.get(\"live_hash\")",
+    "system_hash": "_system_hash(held)",
+    "orca_live_hash": "held.get(\"orca_live_hash\")",
+    "orca_system_hash": "_system_hash(held, \"orca_system\")",
+    "orca_target": "_orca_config() is not None"
+  },
+  "native": {
+    "prusa": "NativeAdapter(\"prusa\", \"ini\", 1, destination, running, validate, \"PrusaSlicer\", first_layer)",
+    "superslicer": "NativeAdapter(\"superslicer\", \"ini\", 1, destination, running, prusa.validate, \"SuperSlicer\", prusa.first_layer)"
+  },
+  "exports": {
+    "constants.js": [
+      "ANNOUNCE_DELAY_MS",
+      "TOOLTIP_SHOW_DELAY_MS",
+      "TOOLTIP_HIDE_DELAY_MS",
+      "TOAST_DURATION_MS",
+      "TOAST_LONG_DURATION_MS",
+      "TOAST_MIN_REMAINING_MS",
+      "MENU_TYPEAHEAD_MS",
+      "SEARCH_DEBOUNCE_MS",
+      "COPY_RESET_MS",
+      "LOADING_SLOW_MS",
+      "LOADING_TIMEOUT_MS",
+      "API_TIMEOUT_MS",
+      "DAY_MS",
+      "WEEK_MS",
+      "ALERTS_SKEW_MS",
+      "ALERTS_POLL_INTERVAL_MS",
+      "ALERTS_PAINT_INTERVAL_MS",
+      "ALERTS_ROLE_CLEAR_MS",
+      "ALERTS_DEFAULT_LIMIT",
+      "JOB_POLL_MS",
+      "JOB_START_WAIT_MS",
+      "JOB_LATE_POLL_MS",
+      "JOB_RESTART_SWITCH_MS",
+      "JOB_RESTART_POLL_MS",
+      "JOB_RESTART_LATE_MS",
+      "JOB_DOWN_PROBE_MS",
+      "JOB_BACK_HIDE_MS",
+      "JOB_UPDATED_TOAST_MS",
+      "PROFILES",
+      "WORDS",
+      "KIND_SHAPE",
+      "BANNER_ICON",
+      "APPEAR",
+      "THEMES",
+      "LOCK_STATES",
+      "JOB_STATUS_WORD"
+    ],
+    "components.js": [
+      "SW"
+    ],
+    "datastore-status.js": [
+      "databaseStatus"
+    ]
+  }
+}

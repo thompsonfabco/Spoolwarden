@@ -67,6 +67,18 @@
       "reason": "Rules for contributors."
     },
     {
+      "file": "docs/architecture/PRE-010-QUALIFICATION.md",
+      "reason": "Operator instructions for reviewing test plans, evidence and recovery decisions."
+    },
+    {
+      "file": "docs/architecture/PRE-010-TARGETS.md",
+      "reason": "Engineering targets for test turnaround and the sampling plan for measuring them."
+    },
+    {
+      "file": "docs/architecture/PRE-010.md",
+      "reason": "Architecture rules and evidence maintainers must collect before qualifying each pilot."
+    },
+    {
       "file": "docs/architecture/REFACTOR_LOG.md",
       "reason": "A log for contributors."
     },
@@ -105,6 +117,10 @@
     {
       "file": "tokens/ADJUSTMENTS.md",
       "reason": "For contributors: colour changes."
+    },
+    {
+      "file": "tools/architecture/README.md",
+      "reason": "Instructions for running the architecture checks and reviewing changes to CI policy."
     }
   ],
   "claims": [
@@ -578,7 +594,7 @@
       "until": "",
       "checked_for": "0.9.0",
       "state": "built-not-qualified",
-      "sentence": "Board sales are paused. The boards return after their tests.",
+      "sentence": "Boards are not for sale. The designs are open, so you can build your own.",
       "platforms": [
         "Hardware"
       ],
@@ -597,7 +613,7 @@
       "test_result": "not run for this row",
       "limit": "Not on sale. Building one from the published designs stays possible.",
       "wording": [
-        "Board sales are paused. The boards return after their tests."
+        "Boards are not for sale. The designs are open, so you can build your own."
       ],
       "places": [
         {
@@ -621,7 +637,7 @@
           "file": "guides/nfc-filament-spool-tracking.html"
         }
       ],
-      "date": "2026-12-28"
+      "date": "2026-12-31"
     },
     {
       "id": "hub-platform",

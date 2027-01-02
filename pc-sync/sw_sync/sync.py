@@ -1372,6 +1372,7 @@ class Run:
             self.log("the note of an unfinished change of Bambu Studio folder does not name the new folder; dropped")
             return
         to = job["new"]  # the folder record of the new first folder
+        sync_io.recover_incoming(self.d, self.st)
         if not sync_io.move_still_holds(self.st):
             self.st.pop("moving")
             self.save()

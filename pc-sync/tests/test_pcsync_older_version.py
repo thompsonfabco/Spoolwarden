@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from sw_sync import studio, sync_io
+from sw_sync import store, studio, sync_io
 from test_both_studios import (NEW, T0, _build, _build2, _live, _p, _run, _sec,
                                _both_have_build1, _two, _zip)
 from test_pcsync_owed import HOUR, STABLE_KEY, STAMP3, Killed, _lock, _stopped_change
@@ -169,14 +169,8 @@ def _locked(what, dirs):
 LOCKS = ["first state", "new state", "old 0", "old 2", "old 4", "new 0", "new 2"]  # what a run finds held
 
 
-# Known and not fixed: a backup of the new first folder is held, and v0.8.2 changes back to Stable before this version
-# runs again. v0.8.2 removes the directory of the folder it goes away from, with what is still in it.
-CHANGED_BACK = pytest.mark.xfail(strict=True, reason="v0.8.2 changing back removes the backups not yet moved")
-
-
 @pytest.mark.parametrize("what,between", [
-    pytest.param(what, between, id=f"{what}-{'there and back' if len(between) == 2 else 'beta'}",
-                 marks=CHANGED_BACK if len(between) == 2 and what in ("new 0", "new 2") else ())
+    pytest.param(what, between, id=f"{what}-{'there and back' if len(between) == 2 else 'beta'}")
     for between in (["beta"], ["beta", "stable"]) for what in LOCKS])
 def test_a_locked_change_then_an_older_version_loses_no_more_than_it_does_alone(old_sync, tmp_path, what, between):
     stable, beta, dirs, c = _world(tmp_path / "alone")
@@ -194,6 +188,64 @@ def test_a_locked_change_then_an_older_version_loses_no_more_than_it_does_alone(
     _back_up(old_sync, c, stable, beta, dirs, tmp_path / "stopped", between)
     _one_more_build(c, beta, stable, dirs)
     assert _kept(dirs) == alone
+    assert not list(dirs.base.glob(".incoming-*"))
+
+
+@pytest.mark.parametrize("at", [0, 2, 4])
+def test_held_incoming_backup_leaves_both_histories_in_place(tmp_path, at):
+    stable, beta, dirs, c = _world(tmp_path)
+    before = _kept(dirs)
+    c.st["live_hash"] = _live(beta)
+    with _locked(f"new {at}", dirs), pytest.raises(PermissionError):
+        _run(c, beta, dirs, [stable], now=T0 + HOUR * 2)
+    st = sync_io.load_state(dirs)
+    assert st["folder"]["key"] == STABLE_KEY and st["moving"]["old_moved"] is False
+    assert _kept(dirs) == before
+    _run(c, beta, dirs, [stable], now=T0 + HOUR * 3)
+    _one_more_build(c, beta, stable, dirs)
+    assert _kept(dirs) == {"backups": before[f"folders/{studio.folder_key(beta)}/backups"][1:],
+                           f"folders/{STABLE_KEY}/backups": before["backups"][1:]}
+
+
+def test_an_unclaimed_incoming_directory_is_not_adopted(tmp_path):
+    stable, beta, dirs, c = _world(tmp_path)
+    pending = dirs.base / f".incoming-{studio.folder_key(beta)}"
+    pending.mkdir()
+    (pending / "other").write_bytes(b"unclaimed")
+    before = _kept(dirs)
+    c.st["live_hash"] = _live(beta)
+    with pytest.raises(FileExistsError):
+        _run(c, beta, dirs, [stable], now=T0 + HOUR * 2)
+    assert (pending / "other").read_bytes() == b"unclaimed"
+    assert "moving" not in sync_io.load_state(dirs)
+    assert _kept(dirs) == before
+
+
+def test_incoming_retry_keeps_a_divergent_backup_and_does_not_repeat_it(tmp_path):
+    stable, beta, dirs, c = _world(tmp_path)
+    name = "20250101-000002"
+    original = _sec(dirs).backups / name
+    before = _all(dirs)
+    replace = os.replace
+
+    def interrupt(src, dst, *args, **kwargs):
+        replace(src, dst, *args, **kwargs)
+        if store.plain_path(src) == original:
+            raise Killed()
+
+    c.st["live_hash"] = _live(beta)
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(Killed):
+        patch.setattr(os, "replace", interrupt)
+        _run(c, beta, dirs, [stable], now=T0 + HOUR * 2)
+    assert not original.exists() and _all(dirs) == before
+    original.mkdir()
+    (original / "which.txt").write_text("replacement", encoding="utf-8")
+    for hour in (3, 4):
+        _run(c, beta, dirs, [stable], now=T0 + HOUR * hour)
+        assert (dirs.backups / name / "which.txt").read_text(encoding="utf-8") == "replacement"
+        assert (dirs.backups / f"{name}-2" / "which.txt").read_text(encoding="utf-8") == f"beta {name}"
+        assert len(list(dirs.base.rglob("which.txt"))) == len(before) + 1
+        assert not list(dirs.base.glob(".incoming-*"))
 
 
 def test_a_killed_change_then_an_older_version_keeps_every_backup_in_its_folder(old_sync, tmp_path):
@@ -268,3 +320,54 @@ def test_a_change_an_older_version_undid_is_not_finished(old_sync, tmp_path):
     st = sync_io.load_state(dirs)
     assert st["folder"]["key"] == STABLE_KEY and "moving" not in st
     assert _kept(dirs) == before
+
+
+def test_resume_refuses_redirected_incoming_backups(tmp_path):
+    stable, beta, dirs, c = _world(tmp_path)
+    def histories():
+        return {p.relative_to(dirs.base): p.read_bytes() if p.is_file() else None
+                for root in (dirs.backups, _sec(dirs).backups) for p in root.rglob("*")}
+
+    before = histories()
+    _stopped_change(dirs, stable, beta, T0 + HOUR * 2, "noted")
+    state = sync_io.load_state(dirs)
+    key = studio.folder_key(beta)
+    assert state["moving"]["new"]["key"] == key
+    assert sync_io.move_still_holds(state) and not state["moving"]["old_moved"]
+    assert histories() == before
+
+    pending = dirs.base / f".incoming-{key}"
+    assert not os.path.lexists(pending)
+    target = tmp_path / "unrelated"
+    backup = target / "20250101-000002"
+    backup.mkdir(parents=True)
+    marker = backup / "which.txt"
+    marker.write_bytes(b"unrelated backup")
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(pending))
+    else:
+        pending.symlink_to(target, target_is_directory=True)
+    try:
+        assert pending.samefile(target)
+        c.st["live_hash"] = _live(beta)
+        with pytest.raises(OSError, match="redirected backup folder") as refused:
+            _run(c, beta, dirs, [stable], now=T0 + HOUR * 3)
+        assert str(refused.value) == f"redirected backup folder: {pending}"
+        assert pending.samefile(target)
+    finally:
+        if os.name == "nt":
+            if pending.is_junction():
+                pending.rmdir()
+        elif pending.is_symlink():
+            pending.unlink()
+
+    assert not os.path.lexists(pending)
+    assert list(target.iterdir()) == [backup]
+    assert list(backup.iterdir()) == [marker]
+    assert marker.read_bytes() == b"unrelated backup"
+    resumed = sync_io.load_state(dirs)
+    assert resumed["moving"] == state["moving"]
+    assert resumed["folder"] == state["folder"]
+    assert histories() == before
