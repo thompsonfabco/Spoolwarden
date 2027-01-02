@@ -484,6 +484,68 @@ static void test_a_chip_gone_at_each_step() {
   }
 }
 
+// One chip of the pair comes and goes: the other is read in every cycle and its reading stays on the screen.
+static void test_one_silent_chip_does_not_stop_the_other() {
+  for (int which = 0; which < 2; which++) {
+    FakeBosch bmp(0x58);
+    FakeAht aht;
+    FakeChip &flaky = which ? static_cast<FakeChip &>(aht) : static_cast<FakeChip &>(bmp);
+    const char *alone = which ? "AIR 25.08 - 1006.53" : "AIR 25.00 50.0 -";  // what the other one gives
+    Rig r;
+    r.add(0x76, bmp);
+    r.add(0x38, aht);
+    r.run(200);
+    for (int i = 0; i < 40; i++) {  // off and on every 7 s: gone at a trigger in some cycles, at a read in others
+      flaky.present = i % 2;
+      for (int ms = 0; ms < 7000; ms += 10) {
+        r.run(10);
+        TEST_ASSERT_TRUE_MESSAGE(r.air.shown()[0] != 0, at("the screen line was cleared", which));
+      }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(r.lines.size() >= 27, at("lines missing", which));
+    for (size_t i = 1; i < r.times.size(); i++)
+      TEST_ASSERT_UINT32_WITHIN_MESSAGE(50, 10100, r.times[i] - r.times[i - 1], at("a cycle without a line", which));
+
+    flaky.present = false;
+    r.run(45000);
+    TEST_ASSERT_EQUAL_STRING(alone, r.lines.back().c_str());
+  }
+}
+
+// A chip that was dropped is looked for again 30 s later, not at the next reading.
+static void test_a_dropped_chip_is_looked_for_after_30_s() {
+  for (int which = 0; which < 2; which++) {
+    FakeBosch bmp(0x58);
+    FakeAht aht;
+    FakeChip &gone = which ? static_cast<FakeChip &>(aht) : static_cast<FakeChip &>(bmp);
+    const char *alone = which ? "AIR 25.08 - 1006.53" : "AIR 25.00 50.0 -";
+    Rig r;
+    r.add(0x76, bmp);
+    r.add(0x38, aht);
+    r.run(45000);  // past the first look's 30 s
+    const size_t before = r.lines.size();
+    gone.present = false;
+    while (r.lines.size() == before) r.run(10);
+    if (which) r.run(10100);  // the AHT20 is dropped at the trigger, not at the read that missed it
+    gone.present = true;
+    const size_t dropped = r.lines.size();
+    r.run(19000);
+    for (size_t i = dropped; i < r.lines.size(); i++) TEST_ASSERT_EQUAL_STRING(alone, r.lines[i].c_str());
+    r.run(22000);
+    TEST_ASSERT_EQUAL_STRING("AIR 25.08 50.0 1006.53", r.lines.back().c_str());
+  }
+}
+
+// Both bytes of the humidity reading count.
+static void test_bme280_humidity_low_byte() {
+  FakeBosch bme(0x60);
+  bme.raw(ADC_T, ADC_P, 0x75FF);
+  Rig r;
+  r.add(0x76, bme);
+  r.run(200);
+  TEST_ASSERT_EQUAL_STRING("AIR 25.08 56.2 1006.53", r.lines.at(0).c_str());
+}
+
 static void test_across_the_clock_wrap() {
   FakeBosch bmp(0x58);
   FakeAht aht;
@@ -527,6 +589,9 @@ int main() {
   RUN_TEST(test_a_failed_data_read_loses_the_sensor);
   RUN_TEST(test_trimming_values_that_cannot_be_read);
   RUN_TEST(test_a_chip_gone_at_each_step);
+  RUN_TEST(test_one_silent_chip_does_not_stop_the_other);
+  RUN_TEST(test_a_dropped_chip_is_looked_for_after_30_s);
+  RUN_TEST(test_bme280_humidity_low_byte);
   RUN_TEST(test_across_the_clock_wrap);
   return UNITY_END();
 }

@@ -58,6 +58,28 @@ static void test_bme280_humidity() {
   TEST_ASSERT_EQUAL_UINT32(100 * 1024, cal.humidity(65535, tf));
 }
 
+// Every humidity term counts: H3 not zero, H5 large and negative. Expected: the data sheet's integer formula, to the bit.
+static void test_bme280_humidity_every_term() {
+  uint8_t c[26] = {0}, h[7];
+  c[25] = 75;                                   // H1
+  put16(h, 362);                                // H2
+  h[2] = 175;                                   // H3
+  h[3] = 313 >> 4;                              // H4 = 313: high eight bits
+  h[4] = (uint8_t)((313 & 0x0F) | (0x8 << 4));  // H4's low four, H5 = -200 (0xF38): low four
+  h[5] = 0xF3;                                  // H5's high eight
+  h[6] = 30;                                    // H6
+  Bme280Calib cal;
+  cal.load(c, h);
+  TEST_ASSERT_EQUAL_UINT8(175, cal.H3);
+  TEST_ASSERT_EQUAL_INT16(-200, cal.H5);
+  static const struct {
+    int32_t adc;    // raw humidity
+    uint32_t want;  // % * 1024
+  } CASES[] = {{24000, 26588}, {26111, 38735}, {28000, 49557}, {30207, 62171},
+               {32000, 72375}, {34000, 83728}, {36000, 95043}};
+  for (const auto &k : CASES) TEST_ASSERT_EQUAL_UINT32(k.want, cal.humidity(k.adc, 128422));
+}
+
 // A busy or damaged AHT20 frame must be thrown away, not shown as a reading.
 static void test_aht20_frames() {
   TEST_ASSERT_EQUAL_HEX8(0xF7, aht20Crc((const uint8_t *)"123456789", 9));  // the CRC's published check value
@@ -167,6 +189,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_bmp280_worked_example);
   RUN_TEST(test_bme280_humidity);
+  RUN_TEST(test_bme280_humidity_every_term);
   RUN_TEST(test_aht20_frames);
   RUN_TEST(test_pn532_frames);
   RUN_TEST(test_pn532_answers);

@@ -42,17 +42,21 @@ bool Air::findAht() {
   return true;
 }
 
-// Starts a measurement on every chip there is.
-bool Air::trigger() {
-  static const uint8_t MEASURE[3] = {0xAC, 0x33, 0x00};  // the AHT20's trigger command
-  if (bme_ && !writeReg(0xF4, 0x25)) return false;       // temperature x1, pressure x1, forced
-  return !aht_ || bus_.write(AHT, MEASURE, sizeof MEASURE);
+// Starts a measurement on every chip there is; false when none is left.
+bool Air::trigger(uint32_t now) {
+  static const uint8_t MEASURE[3] = {0xAC, 0x33, 0x00};     // the AHT20's trigger command
+  if (bme_ && !writeReg(0xF4, 0x25)) lost(false, now);      // temperature x1, pressure x1, forced
+  if (aht_ && !bus_.write(AHT, MEASURE, sizeof MEASURE)) lost(true, now);
+  return bme_ || aht_;
 }
 
-// A chip stopped answering: both are looked for again later, and the old reading leaves the screen.
-void Air::lost(uint32_t now) {
-  bme_ = 0;
-  aht_ = false;
+// A chip stopped answering: it is dropped and looked for again later. With none left, nothing happens until then and
+// the old reading leaves the screen.
+void Air::lost(bool aht, uint32_t now) {
+  if (aht) aht_ = false;
+  else bme_ = 0;
+  lookAt_ = now + LOOK_MS;
+  if (bme_ || aht_) return;
   due_ = now + LOOK_MS;
   if (shown_[0]) {
     shown_[0] = 0;
@@ -73,10 +77,7 @@ const char *Air::poll(uint32_t now) {
         return nullptr;
       }
     }
-    if (!trigger()) {
-      lost(now);
-      return nullptr;
-    }
+    if (!trigger(now)) return nullptr;
     measuring_ = true;
     due_ = now + CONVERT_MS;
     return nullptr;
@@ -87,12 +88,9 @@ const char *Air::poll(uint32_t now) {
   int32_t centiC = 0;
   uint32_t centiHpa = 0, rhTenths = 0;  // 0 hPa: no pressure
   bool haveT = false, haveRh = false;
+  uint8_t d[8];  // pressure, temperature and, on a BME280, humidity
+  if (bme_ && !readRegs(0xF7, d, bmeHumid_ ? 8 : 6)) lost(false, now);
   if (bme_) {
-    uint8_t d[8];  // pressure, temperature and, on a BME280, humidity
-    if (!readRegs(0xF7, d, bmeHumid_ ? 8 : 6)) {
-      lost(now);
-      return nullptr;
-    }
     int32_t adcP = (int32_t)d[0] << 12 | d[1] << 4 | d[2] >> 4;
     int32_t adcT = (int32_t)d[3] << 12 | d[4] << 4 | d[5] >> 4;
     int32_t fine = cal_.tFine(adcT);

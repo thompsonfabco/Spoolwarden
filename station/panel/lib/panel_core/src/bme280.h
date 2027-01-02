@@ -62,22 +62,22 @@ struct Bme280Calib {
   uint32_t pressure(int32_t adcP, int32_t tf) const {
     int64_t var1 = (int64_t)tf - 128000;
     int64_t var2 = var1 * var1 * P6;
-    var2 += (var1 * P5) << 17;
-    var2 += (int64_t)P4 << 35;
-    var1 = ((var1 * var1 * P3) >> 8) + ((var1 * P2) << 12);
+    var2 += (var1 * P5) * ((int64_t)1 << 17);  // times, not shifts: these can be negative
+    var2 += (int64_t)P4 * ((int64_t)1 << 35);
+    var1 = ((var1 * var1 * P3) >> 8) + ((var1 * P2) * 4096);
     var1 = (((int64_t)1 << 47) + var1) * P1 >> 33;
     if (var1 == 0) return 0;
     int64_t p = 1048576 - adcP;
     p = (((p << 31) - var2) * 3125) / var1;
     var1 = ((int64_t)P9 * (p >> 13) * (p >> 13)) >> 25;
     var2 = ((int64_t)P8 * p) >> 19;
-    return (uint32_t)(((p + var1 + var2) >> 8) + ((int64_t)P7 << 4));
+    return (uint32_t)(((p + var1 + var2) >> 8) + ((int64_t)P7 * 16));
   }
 
   // Relative humidity % * 1024, held to 0 ... 100 %.
   uint32_t humidity(int32_t adcH, int32_t tf) const {
     int32_t v = tf - 76800;
-    v = (((((adcH << 14) - ((int32_t)H4 << 20) - ((int32_t)H5 * v)) + 16384) >> 15) *
+    v = (((((adcH << 14) - ((int32_t)H4 * 1048576) - ((int32_t)H5 * v)) + 16384) >> 15) *
          (((((((v * (int32_t)H6) >> 10) * (((v * (int32_t)H3) >> 11) + 32768)) >> 10) + 2097152) *
            (int32_t)H2 + 8192) >> 14));
     v -= ((((v >> 15) * (v >> 15)) >> 7) * (int32_t)H1) >> 4;

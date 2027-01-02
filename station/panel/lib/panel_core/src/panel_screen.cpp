@@ -42,7 +42,6 @@ void StationScreen::poll(uint32_t now, const char *air, uint32_t airRevision) {
     if (!oled_.answers()) return;
     oled_.start();
     present_ = dirty_ = true;
-    probeAt_ = now + PROBE_MS;
   }
   if (airRevision != airRevision_) {
     airRevision_ = airRevision;

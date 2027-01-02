@@ -226,6 +226,45 @@ static void test_a_change_while_unplugged() {
   TEST_ASSERT_EQUAL_STRING("new", r.last().title.c_str());
 }
 
+// Runs until the display is asked again; returns when.
+static uint32_t nextProbe(Rig &r) {
+  const int probes = r.oled.probes;
+  for (int i = 0; i < 5000 && r.oled.probes == probes; i++) r.run(10);
+  TEST_ASSERT_EQUAL(probes + 1, r.oled.probes);
+  return r.t;
+}
+
+static void test_probe_and_retry_times() {
+  Rig r;
+  r.run(200);
+  uint32_t last = nextProbe(r);
+  for (int i = 0; i < 3; i++) {  // a display that works: every 2 s
+    const uint32_t now = nextProbe(r);
+    TEST_ASSERT_EQUAL_UINT32(StationScreen::PROBE_MS, now - last);
+    last = now;
+  }
+  r.oled.present = false;
+  last = nextProbe(r);  // found gone
+  uint32_t now = nextProbe(r);
+  TEST_ASSERT_EQUAL_UINT32(StationScreen::PROBE_MS, now - last);  // looked for 2 s later
+  for (int i = 0; i < 3; i++) {                                   // then every 30 s
+    last = now;
+    now = nextProbe(r);
+    TEST_ASSERT_EQUAL_UINT32(StationScreen::ABSENT_MS, now - last);
+  }
+}
+
+// One picture for one new reading, not one every 100 ms from then on.
+static void test_new_air_is_drawn_once() {
+  Rig r;
+  r.run(200);
+  const size_t drawn = r.oled.drawn.size();
+  r.air = "22.7\xb0" "C";
+  r.revision++;
+  r.run(1000);
+  TEST_ASSERT_EQUAL(drawn + 1, r.oled.drawn.size());
+}
+
 static void test_across_the_clock_wrap() {
   Rig r;
   r.screen.setOffline(false);
@@ -267,6 +306,8 @@ int main() {
   RUN_TEST(test_no_display_at_boot);
   RUN_TEST(test_unplugged_and_back);
   RUN_TEST(test_a_change_while_unplugged);
+  RUN_TEST(test_probe_and_retry_times);
+  RUN_TEST(test_new_air_is_drawn_once);
   RUN_TEST(test_across_the_clock_wrap);
   return UNITY_END();
 }

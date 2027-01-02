@@ -20,6 +20,8 @@ struct FakePn532 : FakeChip {
   std::vector<std::string> frames;  // every frame taken
   std::vector<uint32_t> frameAt;    // when each was taken
   std::vector<uint32_t> tries;      // when each write was tried, taken or not
+  std::vector<uint32_t> readAt;     // when each read was made
+  uint8_t muteCommand = 0;          // this command is acknowledged and never answered; 0: none
   bool booting = false;             // it is still starting up: it takes nothing before awakeFrom
   uint32_t awakeFrom = 0;           // when it is up
   int nacks = 0;                    // writes it will not acknowledge next
@@ -56,6 +58,7 @@ struct FakePn532 : FakeChip {
     return true;
   }
   bool read(uint8_t *d, size_t n, uint32_t now) override {
+    readAt.push_back(now);
     std::string r(1, '\0');  // not ready
     if (stage && (int32_t)(now - readyAt) >= 0) {
       r = BYTES("\x01");
@@ -67,6 +70,7 @@ struct FakePn532 : FakeChip {
           mute--;
           stage = 0;
         }
+        if (command == muteCommand) stage = 0;
       } else {
         r += answer();
         stage = 0;
@@ -324,6 +328,54 @@ static void test_the_look_at_boot() {
   TEST_ASSERT_TRUE(none.bus.calls > calls);
 }
 
+// With a chip that is ready at once: 3 ms to the ACK, 10 ms to the answer, 3 ms to the next command.
+static void test_the_waits_between_the_steps() {
+  Rig r;
+  r.chip.ackMs = r.chip.answerMs = 0;
+  r.setUpReader();
+  TEST_ASSERT_EQUAL_UINT32(3, r.chip.readAt.at(0) - r.chip.frameAt.at(0));
+  TEST_ASSERT_EQUAL_UINT32(10, r.chip.readAt.at(1) - r.chip.readAt.at(0));
+  TEST_ASSERT_EQUAL_UINT32(3, r.chip.frameAt.at(1) - r.chip.readAt.at(1));
+  TEST_ASSERT_EQUAL_UINT32(3, r.chip.frameAt.at(2) - r.chip.readAt.at(3));
+}
+
+// A chip that is not ready yet is not asked again on the next pass, and a failed exchange is not repeated at once.
+static void test_the_waits_before_asking_again() {
+  Rig slow;
+  slow.chip.ackMs = 20;
+  slow.chip.answerMs = 35;
+  slow.setUpReader();
+  const std::vector<uint32_t> &reads = slow.chip.readAt;
+  TEST_ASSERT_EQUAL_UINT32(5, reads.at(1) - reads.at(0));  // no ACK yet
+  size_t ack = 0;
+  while (reads.at(ack) - slow.chip.frameAt.at(0) < 20) ack++;
+  TEST_ASSERT_EQUAL_UINT32(10, reads.at(ack + 2) - reads.at(ack + 1));  // no answer yet
+
+  Rig nack;
+  nack.chip.nacks = 2;
+  nack.setUpReader();
+  TEST_ASSERT_EQUAL_UINT32(2, nack.chip.tries.at(1) - nack.chip.tries.at(0));
+  TEST_ASSERT_EQUAL_UINT32(2, nack.chip.tries.at(2) - nack.chip.tries.at(1));
+
+  Rig bad;
+  bad.setUpReader();
+  bad.chip.broken = 1;
+  const size_t from = bad.chip.frames.size();
+  bad.run(500);
+  size_t abort = from;
+  while (bad.chip.frames.at(abort) != ABORT) abort++;
+  TEST_ASSERT_EQUAL_UINT32(Nfc::POLL_MS, bad.chip.frameAt.at(abort + 1) - bad.chip.frameAt.at(abort));
+}
+
+// "NFC ok" only once both set-up commands were answered.
+static void test_not_ok_before_the_set_up_is_over() {
+  Rig r;
+  r.chip.muteCommand = 0x32;  // RFConfiguration
+  TEST_ASSERT_EQUAL_STRING("", r.next(1000).c_str());
+  TEST_ASSERT_FALSE(r.nfc.ok());
+  TEST_ASSERT_TRUE(r.chip.count(RF) > 0);
+}
+
 static void test_across_the_clock_wrap() {
   Rig r;
   r.setUpReader();
@@ -361,6 +413,9 @@ int main() {
   RUN_TEST(test_a_tag_once_per_presentation);
   RUN_TEST(test_a_clipped_answer);
   RUN_TEST(test_the_look_at_boot);
+  RUN_TEST(test_the_waits_between_the_steps);
+  RUN_TEST(test_the_waits_before_asking_again);
+  RUN_TEST(test_not_ok_before_the_set_up_is_over);
   RUN_TEST(test_across_the_clock_wrap);
   return UNITY_END();
 }

@@ -29,8 +29,8 @@ class Air {
   bool writeReg(uint8_t reg, uint8_t value);
   bool findBme();
   bool findAht();
-  bool trigger();
-  void lost(uint32_t now);
+  bool trigger(uint32_t now);
+  void lost(bool aht, uint32_t now);
   const char *report(int32_t centiC, bool haveRh, uint32_t rhTenths, uint32_t centiHpa);
 
   I2cBus &bus_;  // the bus both air chips are on
