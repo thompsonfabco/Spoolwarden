@@ -97,7 +97,7 @@ Red cancels at any step (except in `camera` with photos taken, where a short red
 | PC → panel | `B <hz> <ms> [count]` | beep(s) |
 | PC → panel | `V <percent>` | speech volume, 0-100 (firmware 10; the station sends it once after finding a C3 panel, and a changed `station.speaker_volume` restarts the station, so it is sent again then) |
 | PC → panel | `A <n>` + n raw bytes | speech, unsigned 8-bit mono at 8 kHz (n ≤ 1024): each byte is one sample, 128 is silence (on firmware 9 and older it is the speaker MOSFET's duty, 0 = off) |
-| panel → PC | `HELLO intake-panel <version> [<chip>]` | at boot and after `?`; firmware 13 answers `HELLO intake-panel 13 esp32c3`, and the chip token is missing on firmware 9 and older, which are ESP8266 (2: speaker and BME280; 3: PWM speaker; 4: AHT20; 5-6: whine-free PWM, 160 MHz; 7: OLED, long press; 8: "Waiting for PC" boot title; 9: long press on both buttons; 10: ESP32-C3, I2S speech, V volume, chip token; 11: PN532 on I2C, TAG and NFC lines; 12: loop clock read after the serial lines, so the 5 s watchdog cannot trip spuriously; 13: a dropped OLED is probed again and redrawn) |
+| panel → PC | `HELLO intake-panel <version> [<chip>]` | at boot and after `?`; the current firmware answers `HELLO intake-panel 15 esp32c3`, and the chip token is missing on firmware 9 and older, which are ESP8266 (2: speaker and BME280; 3: PWM speaker; 4: AHT20; 5-6: whine-free PWM, 160 MHz; 7: OLED, long press; 8: "Waiting for PC" boot title; 9: long press on both buttons; 10: ESP32-C3, I2S speech, V volume, chip token; 11: PN532 on I2C, TAG and NFC lines; 12: loop clock read after the serial lines, so the 5 s watchdog cannot trip spuriously; 13: a dropped OLED is probed again and redrawn; 14: Wi-Fi; 15: an unfinished `A` block from USB is given up after 500 ms without a byte, a missing air sensor of a BMP280 + AHT20 board is looked for every 30 s, and the air line is cleared when the sensor is lost) |
 | panel → PC | `P H` / `P D` | the yellow / red button pressed: sent on release, if held under 0.8 s |
 | panel → PC | `L H` / `L D` | the yellow / red button held 0.8 s (a long press; its release sends nothing). Long red cancels in `camera` and rejects an AI match in `weigh`/`ready`. With station.panel_swap (`STATION_PANEL_SWAP=1`), H is red and D is yellow, and the `L` lamp modes go out swapped. |
 | panel → PC | `AIR <°C> <RH%\|-> <hPa\|->` | room air every 10 s; `-` = that sensor isn't fitted |
@@ -121,7 +121,7 @@ real time, 0.25 s ahead, between the lamp lines. A newer phrase cuts the current
 The C3 plays the bytes over I2S to the MAX98357. Each byte is a sample with 128 as silence; the panel converts it to
 signed 16-bit, applies the volume from the `V` line, and writes it to both channels. The samples wait in a ring buffer
 (1 s). When the stream runs dry, the panel fades to silence over 50 ms instead of holding the last sample, so there is
-no click. Bluetooth is never started. Wi-Fi is off unless the panel was set up for it with `sudo spoolwarden weigh-station panel-wifi` (firmware 14; see [The panel over Wi-Fi](#the-panel-over-wi-fi)); until then the panel only talks over its USB cable.
+no click. Bluetooth is never started. Wi-Fi is off unless the panel was set up for it with `sudo spoolwarden weigh-station panel-wifi` (firmware 14 or later; see [The panel over Wi-Fi](#the-panel-over-wi-fi)); until then the panel only talks over its USB cable.
 
 For an older ESP8266 panel the station keeps its original speech path: a headset driver in open air, so everything
 below 450 Hz is cut, 2.5 kHz is lifted 8 dB and the result is compressed hard. The bytes are a PWM duty (16-240
@@ -144,9 +144,9 @@ Wi-Fi support has been tested on the host, but physical-panel testing, including
 
 **Requirements.**
 
-- Panel firmware **14 or later**. The Weigh Station carries firmware 14 and writes it to an ESP32-C3 panel on older
-  firmware over USB by itself (once per version, unless `"panel_flash"` is `false`); firmware 13 and older has no Wi-Fi. A panel that
-  is not on firmware 14 yet is refused by the set-up with **This panel's firmware is too old for Wi-Fi.**
+- Panel firmware **14 or later**. The Weigh Station carries firmware 15 and writes it to an ESP32-C3 panel on a different
+  firmware over USB by itself (once per version, unless `"panel_flash"` is `false`); firmware 13 and older has no Wi-Fi. A panel on
+  firmware older than 14 is refused by the set-up with **This panel's firmware is too old for Wi-Fi.**
 - A 2.4 GHz Wi-Fi network (the panel's chip has no 5 GHz). The name is 1 to 32 characters. The password is 8 to 63
   characters, or empty for an open network; a 64-digit key cannot be used.
 - The panel plugged into the Weigh Station's computer by USB for the set-up, a Terminal on that computer, and a Weigh
@@ -277,8 +277,9 @@ installs espeak-ng and ffmpeg and gives the service the `video` group for the we
 
 Offline tests (Linux / WSL):
 
-- `panel/test/test_core/test_main.cpp`: the panel_core logic (line parser, lamp and button timing, speech conversion and volume), the BME280
-  compensation against the datasheet example, and the AHT20 CRC and decoding (`pio test -d station/panel -e native`).
+- `panel/test/`: host tests of the logic in `panel/lib/panel_core` (line parser, lamp and button timing, speech conversion
+  and volume, Wi-Fi set-up lines, stored settings, the link, and the sensor decoding, including the BME280 datasheet example
+  and the AHT20 CRC); run them with `pio test -d station/panel -e native`.
 - `server/tests/test_station_flow_panel.py` drives the flow and the panel relay against a fake
   server and a recording serial port; `test_station_flow_e2e.py` runs the flow against the real kit API (TLS, fake
   inventory, fake Claude); `test_station_panel.py` covers speech framing and timing, the photo and AIR; and

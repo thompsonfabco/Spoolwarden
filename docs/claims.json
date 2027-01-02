@@ -1020,11 +1020,11 @@
       "platforms": [
         "Weigh Station"
       ],
-      "scope": "The button panel, firmware 14.",
+      "scope": "The button panel, firmware 15.",
       "proof": [
         {
           "file": "station/panel/firmware/VERSION",
-          "has": "14"
+          "has": "15"
         },
         {
           "file": "server/spoolwarden/cli/cmd_station.py",

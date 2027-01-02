@@ -27,7 +27,7 @@ Applies to [Spoolwarden 0.9.0](../release-notes/v0.9.0.md).
 - **Bambu Lab:** Slot mapping has been physically validated on H2D, X2D and P2S. Other listed models have not yet had the same confirmation. See [supported printers](../README.md#supported-printers).
 - **Prusa CORE One L:** Experimental local PrusaLink integration; physical validation is pending.
 - **Klipper:** Printer-specific behavior depends on the printer's Moonraker configuration and installed components. Follow the [Klipper guide](klipper.md).
-- **Weigh Station panel:** Firmware 14 supports Wi-Fi; host tests do not establish physical-panel link stability during speech. USB remains an alternative. See [panel setup](../station/PANEL.md).
+- **Weigh Station panel:** Firmware 14 and later supports Wi-Fi; host tests do not establish physical-panel link stability during speech. USB remains an alternative. See [panel setup](../station/PANEL.md).
 - **Print Management:** Available actions depend on the selected capabilities, permissions and printer qualification. Software or simulated tests are not physical-printer qualification. See [Print Management](print-management-release-runbook.md).
 - **Boards:** The Tag Reader and Weigh Station display boards published in the [hardware project](https://github.com/thompsonfabco/Spoolwarden-Hardware) (through-hole, JLCPCB and protoboard builds) have no recorded test with Spoolwarden. The same holds for the Tag Reader wired without a board.
 - **Guides:** The guides for the PC (Slicer Sync), the phone and the Weigh Station have not been followed by someone outside the project.

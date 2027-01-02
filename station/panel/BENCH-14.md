@@ -1,11 +1,20 @@
-# Panel firmware 14 (Wi-Fi): hardware validation plan
+# Panel firmware 14 and later (Wi-Fi): hardware validation plan
 
-Host-based tests for firmware 14 cover the line parser, configuration commands and link state machine (timing, backoff, keepalives, refusals, certificate pinning before token transmission and USB priority) using a simulated network (`pio test -e native`). The C3 target compiles and links. **Physical hardware tests remain outstanding.** Each test specifies its procedure, observations and acceptance criteria. Record unperformed tests as SKIPPED. Thresholds marked (est) are provisional acceptance criteria, not measured limits.
+This plan applies to firmware 14 and later; the firmware now carried is 15.
+
+Host-based tests for the firmware cover the line parser, configuration commands and link state machine (timing, backoff, keepalives, refusals, certificate pinning before token transmission and USB priority) using a simulated network (`pio test -e native`). The C3 target compiles and links. **Physical hardware tests remain outstanding.** Each test specifies its procedure, observations and acceptance criteria. Record unperformed tests as SKIPPED. Thresholds marked (est) are provisional acceptance criteria, not measured limits.
 
 Requirements: one panel with the speaker amplifier and OLED fitted, a 5 V USB wall adapter and an A-to-C cable (no computer on the
 panel's USB), the station service on a computer on the same 2.4 GHz network (the C3 has no 5 GHz), esptool 5.6.0, a USB
 serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wifi`. The images are `firmware/intake-panel.bin` (whole, at 0x0) and `firmware/intake-panel-program.bin`
 (program only, at 0x10000).
+
+## Not yet done
+- Any run of firmware 15 on a real panel.
+- Settings stored by firmware 14, read by firmware 15 after a program-only update.
+- M1 on the bench: over USB, stop in the middle of an `A <n>` block; after 500 ms without a byte `?` is answered.
+- M2 on the bench: with a BMP280 + AHT20 board, connect the chip that was missing; it appears within about 30 s plus the next reading.
+- M3 on the bench: disconnect the air sensor; the air line on the screen is cleared.
 
 ## B1. Antenna and range, case closed 
 - Procedure: with the panel in its enclosure, set it up (B7) and let it join. Log the access point's RSSI and retry count for the panel,
@@ -24,7 +33,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
   from the handshake (the link task runs at the loop's priority, below the speech task); minimum free heap at least 40 KB (est).
 
 ## B3. Configuration retention during firmware flashing (priority test)
-- Procedure: panel on firmware 14, set up and linked. (a) Flash the program image only:
+- Procedure: panel on firmware 14 or later, set up and linked. (a) Flash the program image only:
   `python -m esptool --chip esp32c3 --port <port> write-flash 0x10000 intake-panel-program.bin`. (b) Set up again, then flash
   the whole image: `... write-flash 0x0 intake-panel.bin`. Also do (a) and (b) through the station's own flash command
   (`weigh-station flash-display`), which should choose the image by the panel's reported version.
@@ -36,7 +45,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 
 ## B4. Supply with Wi-Fi and the amplifier (H1-H3)
 - Procedure: wall adapter, no computer. Both lamps lit, speech at volume 50 and 100, tag reader on. Measure the 5 V current with a
-  peak-hold meter (or a shunt and scope) and the 3V3 and 5V rails during Wi-Fi transmit bursts. Firmware 14 switches modem
+  peak-hold meter (or a shunt and scope) and the 3V3 and 5V rails during Wi-Fi transmit bursts. The firmware switches modem
   sleep off (`WiFi.setSleep(false)`) so frames are not held back by the access point's DTIM interval: this raises the idle
   current; compare with the default sleep mode.
 - Observations: peak 5 V current, lowest 3V3 and 5V voltage, any brown-out reset (the panel re-announces itself, the display flickers).
@@ -112,7 +121,7 @@ serial terminal (115200). Station side: `sudo spoolwarden weigh-station panel-wi
 - Acceptance: the second exits non-zero with `FAIL: ...` and writes no image (the check runs before the images are merged).
 
 ## Known and not measured
-- Image size: the program image is 1,148,240 bytes of the 1,310,720-byte application slot (87.6 %), above the provisional 80 % target; an earlier build measured 85.5 %, while `build.sh` rejects images above 95 % (B12). There is no over-the-air update, the slot is fixed by the partition table, and USB flashing does not need headroom, so
+- Image size: the program image of firmware 15 is 1,151,648 bytes of the 1,310,720-byte application slot (87.9 %), above the provisional 80 % target; an earlier build measured 85.5 %, while `build.sh` rejects images above 95 % (B12). There is no over-the-air update, the slot is fixed by the partition table, and USB flashing does not need headroom, so
   this is a margin, not a failure, and remaining capacity is limited. Runtime free heap has not been measured.
 - The loop's own work never waits on the network (the link runs in its own task), but a lookup or handshake that never ends is only
   abandoned at its bound (2 s and 3 s), not killed, until it returns; at most one lookup task runs at a time.
