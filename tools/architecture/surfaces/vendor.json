@@ -4,6 +4,6 @@
   "web-shared/hls.min.js": "484054e8cd03d3f6d1781fb7f402bdc318d8a4c527f933a95c624e27cc9a9470",
   "android/gradle/wrapper/gradle-wrapper.jar": "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98",
   "reader/firmware/printer-station.bin": "d8db4e992d2c0e1cddfd172ada8a24f62a5d6f4415f724a92cdfd9a16a8d821d",
-  "station/panel/firmware/intake-panel-program.bin": "6976bbdb1e1b61c189c4f1d288f439a31d8100eb40f18df0209e417473ab5b7b",
-  "station/panel/firmware/intake-panel.bin": "c5ef175719dc75de0437425fe7ab5c50b3413fdd0742cea556ac2d261afef912"
+  "station/panel/firmware/intake-panel-program.bin": "fb0975890a27c1901c8f6d5a198bbc1ca3f3c8428721f1d1435860aa57281045",
+  "station/panel/firmware/intake-panel.bin": "c882c26e84b8da386be6d60e5429f91f2d3682b9382576c00670e61d56558db8"
 }

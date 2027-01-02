@@ -7602,13 +7602,29 @@
       "intake-panel-program.bin"
     ]
   },
+  "station/panel/lib/panel_core/src/panel_air.cpp": {
+    "link": [
+      "#include \"panel_air.h\"",
+      "#include \"aht20.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_air.h": {
+    "link": [
+      "#include \"bme280.h\"",
+      "#include \"panel_i2c.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_carrier.h": {
+    "link": [
+      "#include \"panel_cfg.h\""
+    ]
+  },
   "station/panel/lib/panel_core/src/panel_cfg.cpp": {
     "link": [
       "#include \"panel_cfg.h\""
     ],
     "protocol": [
-      "HELLO intake-panel %s esp32c3 %s",
-      "HELLO intake-panel %s esp32c3"
+      "HELLO intake-panel %s esp32c3%s%s"
     ]
   },
   "station/panel/lib/panel_core/src/panel_core.cpp": {
@@ -7623,7 +7639,36 @@
   },
   "station/panel/lib/panel_core/src/panel_link.h": {
     "link": [
-      "#include \"panel_cfg.h\""
+      "#include \"panel_cfg.h\"",
+      "#include \"panel_ring.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_nfc.cpp": {
+    "link": [
+      "#include \"panel_nfc.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_nfc.h": {
+    "link": [
+      "#include \"panel_i2c.h\"",
+      "#include \"pn532.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_screen.cpp": {
+    "link": [
+      "#include \"panel_screen.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_screen.h": {
+    "link": [
+      "#include \"panel_link.h\""
+    ]
+  },
+  "station/panel/lib/panel_core/src/panel_speech.h": {
+    "link": [
+      "#include \"panel_core.h\"",
+      "#include \"panel_ring.h\"",
+      "from \"V\""
     ]
   },
   "station/panel/lib/panel_core/src/panel_store.cpp": {
@@ -7647,7 +7692,7 @@
     ],
     "package": [
       "extra_scripts = pre:prefix_map.py",
-      "lib_deps = olikraus/U8g2@2.36.5  ; SSD1306 OLED"
+      "lib_deps = olikraus/U8g2@2.36.18  ; SSD1306 OLED"
     ],
     "internal": [
       "server/spoolwarden/station/panel_flash.py."
@@ -7674,21 +7719,26 @@
   },
   "station/panel/src/main.cpp": {
     "link": [
-      "#include \"aht20.h\"",
-      "#include \"bme280.h\"",
-      "#include \"pn532.h\"",
+      "#include \"panel_air.h\"",
+      "#include \"panel_beeper.h\"",
+      "#include \"panel_carrier.h\"",
       "#include \"panel_cfg.h\"",
       "#include \"panel_core.h\"",
       "#include \"panel_link.h\"",
       "#include \"panel_net.h\"",
-      "from \"V\""
+      "#include \"panel_nfc.h\"",
+      "#include \"panel_ring.h\"",
+      "#include \"panel_screen.h\"",
+      "#include \"panel_speech.h\"",
+      "#include \"panel_wire.h\"",
+      "from \"L\""
     ],
     "dispatch": [
       "emit(const char *line",
-      "emit(l",
-      "emit(out",
-      "emit(ok ? \"NFC ok\" : \"NFC none\"",
-      "emit(tag"
+      "emit(line",
+      "emit(line",
+      "emit(line",
+      "emit(nfc.state"
     ],
     "device": [
       "Serial.begin(115200",
@@ -7702,6 +7752,12 @@
     ],
     "device": [
       "WiFi.begin(ssid, s.passLen ? pass : nullptr"
+    ]
+  },
+  "station/panel/src/panel_wire.h": {
+    "link": [
+      "#include \"panel_i2c.h\"",
+      "#include \"panel_screen.h\""
     ]
   },
   "strings/de.json": {

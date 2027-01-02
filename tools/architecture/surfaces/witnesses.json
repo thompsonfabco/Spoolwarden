@@ -67,7 +67,7 @@
     "Hub",
     "Station TLS greeting",
     "station/panel/lib/panel_core/src/panel_cfg.cpp",
-    "HELLO intake-panel %s esp32c3 %s",
+    "HELLO intake-panel %s esp32c3%s%s",
     "server/spoolwarden/station/panel.py",
     "hello[:2] == [b\"HELLO\", b\"intake-panel\"]"
   ],
