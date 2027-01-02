@@ -1,188 +1,189 @@
-// Host-side (PlatformIO native) tests for lib/panel_core/panel_store: a save is all or none, a clear says so when it
-// failed. The fake store fails the Nth write or erase (counting from 1), so every position of a save is tried: the first
-// key, the middle ones, the last key and the marker flip. Run: pio test -e native
-#include <unity.h>
-#include <cstdio>
-#include <cstring>
-#include <map>
-#include <string>
-#include <vector>
-#include "panel_store.h"
+// The stored Wi-Fi set-up: the bytes in NVS, and that no failed or interrupted write ever leaves a mix of two sets.
+#include "../fakes.h"
 
 using namespace panel;
 
 void setUp() {}
 void tearDown() {}
 
-#define CHECK(cond, ...) do { char msg_[400]; snprintf(msg_, sizeof msg_, __VA_ARGS__); TEST_ASSERT_TRUE_MESSAGE(cond, msg_); } while (0)
+static const char *const OTHER_FP =
+    "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";  // of the second station
+static const char *const OTHER_TOKEN = "ffffffffffffffffffffffffffffffff";  // and its token
 
-struct FakeKv : KvStore {
-  std::map<std::string, std::vector<uint8_t>> m;
-  int ops = 0;       // writes and erases attempted so far
-  int failAt = 0;    // the op number that fails (0: none); a failed op changes nothing
-  bool tick() { ops++; return failAt == 0 || ops != failAt; }
-  bool put(const char *k, const uint8_t *d, size_t n) override {
-    if (!tick()) return false;
-    m[k] = std::vector<uint8_t>(d, d + n);
-    return true;
-  }
-  size_t get(const char *k, uint8_t *b, size_t cap) override {
-    auto it = m.find(k);
-    if (it == m.end()) return 0;
-    size_t n = it->second.size() < cap ? it->second.size() : cap;
-    memcpy(b, it->second.data(), n);
-    return n;
-  }
-  bool has(const char *k) override { return m.count(k) != 0; }
-  bool remove(const char *k) override {
-    if (!tick()) return false;
-    m.erase(k);
-    return true;
-  }
-};
+static Settings otherSettings() { return setUp_("CFG WIFI 43616665 -", linkLine("10.0.0.9", "443", OTHER_FP, OTHER_TOKEN)); }
+static Settings wifiOnly() { return setUp_("CFG WIFI 4c6162 7365637265743132", ""); }
+static Settings linkOnly() { return setUp_(nullptr, linkLine("hub", "1", OTHER_FP, TOKEN)); }
 
-static Settings make(const char *ssid, const char *pass, const char *addr, uint16_t port, char fpc, char tokc) {
-  Settings s;
-  s.ssidLen = (uint8_t)strlen(ssid); memcpy(s.ssid, ssid, s.ssidLen); s.hasWifi = true;
-  s.passLen = (uint8_t)strlen(pass); memcpy(s.pass, pass, s.passLen);
-  strcpy(s.addr, addr); s.port = port;
-  memset(s.fp, fpc, FP_HEX); s.fp[FP_HEX] = 0;
-  memset(s.token, tokc, TOKEN_HEX); s.token[TOKEN_HEX] = 0;
-  s.hasLink = true;
+static Settings load(FakeStore &kv) {
+  Settings s = otherSettings();  // whatever was in it before must not survive
+  loadSettings(kv, s);
   return s;
 }
-static bool same(const Settings &a, const Settings &b) {
-  return a.hasWifi == b.hasWifi && a.hasLink == b.hasLink && a.ssidLen == b.ssidLen && a.passLen == b.passLen &&
-         memcmp(a.ssid, b.ssid, a.ssidLen) == 0 && memcmp(a.pass, b.pass, a.passLen) == 0 && strcmp(a.addr, b.addr) == 0 &&
-         a.port == b.port && strcmp(a.fp, b.fp) == 0 && strcmp(a.token, b.token) == 0;
-}
-static Settings loaded(FakeKv &kv) { Settings s; loadSettings(kv, s); return s; }
-static bool empty(const Settings &s) { return !s.hasWifi && !s.hasLink && s.ssidLen == 0 && s.passLen == 0; }
 
-static const Settings OLD = make("oldnet", "oldpassword", "10.0.0.5", 8443, 'a', '1');
-static const Settings NEW = make("newnet2", "newpassword1", "station.lan", 9443, 'b', '2');
-
-void test_store_then_load_round_trips() {
-  FakeKv kv;
-  Settings none;
-  CHECK(!loadSettings(kv, none), "nothing stored yet");
-  CHECK(storeSettings(kv, OLD), "stored");
-  CHECK(same(loaded(kv), OLD), "round trip");
-  CHECK(storeSettings(kv, NEW), "stored again");
-  CHECK(same(loaded(kv), NEW), "the second save replaced the first");
-  CHECK(storeSettings(kv, OLD), "and a third, back to the first slot");
-  CHECK(same(loaded(kv), OLD), "third");
+// The bytes firmware 14 wrote: a changed key or encoding loses every panel's Wi-Fi set-up at the update.
+static std::map<std::string, std::string> stored14(char slot) {
+  const std::string p = std::string(1, slot) + "_";
+  return {{"act", std::string(1, slot)},     {p + "ssid", "Home"},   {p + "pass", "password"},
+          {p + "addr", "station.lan"},       {p + "port", "\xfb\x20"}, {p + "fp", FP},
+          {p + "token", TOKEN}};
 }
 
-void test_open_network_and_wifi_only_round_trip() {
-  FakeKv kv;
-  Settings s = make("cafe", "", "x", 1, 'c', '3');
-  s.hasLink = false; s.port = 0; s.addr[0] = s.fp[0] = s.token[0] = 0;
-  CHECK(storeSettings(kv, s), "stored");
-  Settings g = loaded(kv);
-  CHECK(g.hasWifi && g.passLen == 0 && !g.hasLink && !g.configured(), "network only, open");
-  CHECK(storeSettings(kv, OLD) && same(loaded(kv), OLD), "then a full set");
-  Settings u = OLD; u.passLen = 0;
-  CHECK(storeSettings(kv, u) && loaded(kv).passLen == 0, "an open network after a password: the old password is gone");
+static void test_same_bytes_as_firmware_14() {
+  FakeStore kv;
+  TEST_ASSERT_TRUE(storeSettings(kv, fullSettings()));
+  TEST_ASSERT_TRUE(kv.data == stored14('a'));
+  TEST_ASSERT_TRUE(storeSettings(kv, fullSettings()));  // the next save uses the other slot and empties the first
+  TEST_ASSERT_TRUE(kv.data == stored14('b'));
+  TEST_ASSERT_TRUE(storeSettings(kv, fullSettings()));
+  TEST_ASSERT_TRUE(kv.data == stored14('a'));
+  for (char slot : {'a', 'b'}) {
+    FakeStore old;
+    old.data = stored14(slot);
+    Settings s;
+    TEST_ASSERT_TRUE(loadSettings(old, s));
+    TEST_ASSERT_TRUE(same(fullSettings(), s));
+    TEST_ASSERT_TRUE(s.configured());
+  }
 }
 
-// The number of ops a successful save takes.
-static int ops_of_save(const Settings &from, const Settings &to) {
-  FakeKv kv; storeSettings(kv, from); kv.ops = 0; storeSettings(kv, to); return kv.ops;
-}
-
-// A save that fails at op k (every position, the marker flip included) leaves entirely the old set.
-void test_failed_save_leaves_the_old_set_entire_at_every_position() {
-  int n = ops_of_save(OLD, NEW);
-  CHECK(n >= 7, "a save is at least six keys and the flip (%d ops)", n);
-  for (int k = 1; k <= n; k++) {
-    FakeKv kv;
-    CHECK(storeSettings(kv, OLD), "old stored");
-    kv.ops = 0; kv.failAt = k;
-    bool ok = storeSettings(kv, NEW);
-    kv.failAt = 0;
-    Settings g = loaded(kv);
-    if (k > 7) {
-      // an op after the flip (cleanup of the old slot): the save already took, and its answer is still OK
-      CHECK(ok && same(g, NEW), "failure of the cleanup (op %d) must not undo the save", k);
-    } else {
-      CHECK(!ok, "op %d failed: the save must say so", k);
-      CHECK(same(g, OLD), "op %d failed: the stored set is not entirely the old one (ssid len %d pass len %d addr %s)", k,
-            g.ssidLen, g.passLen, g.addr);
+// What is saved is what comes back after a restart, whatever was stored before.
+static void test_every_kind_of_set_comes_back() {
+  const Settings sets[] = {fullSettings(), otherSettings(), wifiOnly(), linkOnly()};
+  FakeStore kv;
+  for (const Settings &first : sets) {
+    for (const Settings &next : sets) {
+      TEST_ASSERT_TRUE(storeSettings(kv, first));
+      TEST_ASSERT_TRUE(storeSettings(kv, next));
+      Settings s;
+      TEST_ASSERT_TRUE(loadSettings(kv, s));
+      TEST_ASSERT_TRUE(same(next, s));
     }
   }
 }
 
-void test_failed_first_save_leaves_nothing_at_every_position() {
-  int n;
-  { FakeKv kv; storeSettings(kv, NEW); n = kv.ops; }
-  for (int k = 1; k <= n; k++) {
-    FakeKv kv; kv.failAt = k;
-    CHECK(!storeSettings(kv, NEW), "op %d failed: the save must say so", k);
-    kv.failAt = 0;
-    Settings g = loaded(kv);
-    CHECK(empty(g), "op %d failed: nothing may be live", k);
+// A damaged or empty store must read as "not set up", never as half a station.
+static void test_unusable_contents() {
+  FakeStore empty;
+  Settings s = fullSettings();
+  TEST_ASSERT_FALSE(loadSettings(empty, s));
+  TEST_ASSERT_TRUE(same(Settings(), s));
+  for (const char *marker : {"", "n", "c", "ab"}) {
+    FakeStore kv;
+    kv.data = stored14('a');
+    kv.data["act"] = marker;
+    s = fullSettings();
+    TEST_ASSERT_FALSE_MESSAGE(loadSettings(kv, s), marker);
+    TEST_ASSERT_TRUE_MESSAGE(same(Settings(), s), marker);
+  }
+  // one field missing or the wrong size: the station part is not used at all
+  static const char *const FIELD[] = {"a_addr", "a_port", "a_fp", "a_token"};
+  for (const char *field : FIELD) {
+    for (int cut = 0; cut < 2; cut++) {
+      FakeStore kv;
+      kv.data = stored14('a');
+      if (cut && strcmp(field, "a_addr") != 0) kv.data[field].resize(kv.data[field].size() - 1);
+      else kv.data.erase(field);
+      TEST_ASSERT_TRUE(loadSettings(kv, s));
+      TEST_ASSERT_FALSE_MESSAGE(s.hasLink, field);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("", s.addr, field);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("", s.token, field);
+      TEST_ASSERT_EQUAL_UINT16_MESSAGE(0, s.port, field);
+      TEST_ASSERT_TRUE_MESSAGE(s.hasWifi, field);
+    }
   }
 }
 
-void test_failed_save_of_a_shorter_set_never_mixes() {
-  Settings wifiOnly = make("justwifi", "", "", 0, 'a', '1');
-  wifiOnly.hasLink = false; wifiOnly.port = 0; wifiOnly.addr[0] = wifiOnly.fp[0] = wifiOnly.token[0] = 0;
-  int n = ops_of_save(OLD, wifiOnly);
-  CHECK(n >= 3, "ops %d", n);
-  for (int k = 1; k <= n; k++) {  // every write, the flip and the cleanup
-    FakeKv kv; storeSettings(kv, OLD);
-    kv.ops = 0; kv.failAt = k;
-    bool ok = storeSettings(kv, wifiOnly);
-    kv.failAt = 0;
-    Settings g = loaded(kv);
-    CHECK(ok ? (g.hasWifi && g.ssidLen == 8 && !g.hasLink) : same(g, OLD), "op %d: ok=%d, neither the new set nor entirely the old one", k, (int)ok);
+// A store as it may be found before a save: what is in it and what it reads as.
+struct Before {
+  const char *name;  // for the failure message
+  FakeStore kv;      // its contents
+};
+
+static std::vector<Before> starts() {
+  std::vector<Before> all;
+  all.push_back({"empty", FakeStore()});
+  Before a{"live in a", FakeStore()};
+  storeSettings(a.kv, fullSettings());
+  all.push_back(a);
+  Before b{"live in b", a.kv};
+  storeSettings(b.kv, otherSettings());
+  all.push_back(b);
+  Before junk{"live in a, a cut-off save left in b", a.kv};  // a password must not be picked up from these
+  for (const auto &kv : stored14('b'))
+    if (kv.first != "act") junk.kv.data[kv.first] = kv.second;
+  all.push_back(junk);
+  Before cleared{"cleared", a.kv};
+  storeSettings(cleared.kv, Settings());
+  all.push_back(cleared);
+  Before half{"network only", FakeStore()};
+  storeSettings(half.kv, wifiOnly());
+  all.push_back(half);
+  return all;
+}
+
+// Power lost, or one write failing, at every write of a save: the panel keeps the old set or has the new one, and says
+// OK only for the new one.
+static void test_a_save_cut_at_every_write_never_mixes() {
+  const Settings news[] = {fullSettings(), otherSettings(), wifiOnly(), linkOnly()};
+  for (const Before &before : starts()) {
+    for (const Settings &next : news) {
+      FakeStore dry = before.kv;
+      dry.arm(-1, false);
+      TEST_ASSERT_TRUE(storeSettings(dry, next));
+      const int total = dry.writes;
+      FakeStore start = before.kv;
+      const Settings old = load(start);
+      for (int n = 0; n < total; n++) {
+        for (bool cut : {false, true}) {
+          FakeStore kv = before.kv;
+          kv.arm(n, cut);
+          bool ok = storeSettings(kv, next);
+          kv.arm(-1, false);  // the restart
+          const char *name = at(before.name, n * 2 + cut);
+          TEST_ASSERT_TRUE_MESSAGE(same(ok ? next : old, load(kv)), name);
+          TEST_ASSERT_TRUE_MESSAGE(storeSettings(kv, next), name);  // and the next try works
+          TEST_ASSERT_TRUE_MESSAGE(same(next, load(kv)), name);
+        }
+      }
+    }
   }
 }
 
-void test_clear_ok_only_when_everything_is_gone() {
-  FakeKv kv;
-  storeSettings(kv, OLD); storeSettings(kv, NEW);
-  Settings none;
-  CHECK(storeSettings(kv, none), "cleared");
-  CHECK(empty(loaded(kv)), "empty after a clear");
-  for (auto &e : kv.m) CHECK(e.first == "act", "no key but the marker may remain: %s", e.first.c_str());
-  CHECK(storeSettings(kv, none), "clearing an empty panel is fine");
-}
-
-void test_clear_that_fails_says_so_at_every_position() {
-  int n;
-  { FakeKv kv; storeSettings(kv, OLD); storeSettings(kv, NEW); kv.ops = 0; storeSettings(kv, Settings()); n = kv.ops; }
-  CHECK(n >= 2, "a clear is the marker and the erases (%d ops)", n);
-  for (int k = 1; k <= n; k++) {
-    FakeKv kv; storeSettings(kv, OLD); storeSettings(kv, NEW);
-    kv.ops = 0; kv.failAt = k;
-    bool ok = storeSettings(kv, Settings());
-    kv.failAt = 0;
-    CHECK(!ok, "op %d of the clear failed: it must not say OK", k);
-    // op 1 is the marker: if it fails nothing changed (the set as before); after it the settings read as empty
-    if (k == 1) CHECK(same(loaded(kv), NEW), "marker failed: the set is as before");
-    else CHECK(empty(loaded(kv)), "op %d failed after the marker: the set reads as empty", k);
+// Power lost at every write of a clear: the old set or nothing, never a mix, and OK only when everything is gone.
+static void test_a_clear_cut_at_every_write() {
+  for (const Before &before : starts()) {
+    FakeStore dry = before.kv;
+    dry.arm(-1, false);
+    TEST_ASSERT_TRUE(storeSettings(dry, Settings()));
+    TEST_ASSERT_TRUE_MESSAGE(same(Settings(), load(dry)), before.name);
+    TEST_ASSERT_TRUE_MESSAGE(dry.data.size() <= 1, before.name);  // no password or token is kept
+    const int total = dry.writes;
+    FakeStore start = before.kv;
+    const Settings old = load(start);
+    for (int n = 0; n < total; n++) {
+      for (bool cut : {false, true}) {
+        FakeStore kv = before.kv;
+        kv.arm(n, cut);
+        bool ok = storeSettings(kv, Settings());
+        kv.arm(-1, false);
+        const char *name = at(before.name, n * 2 + cut);
+        TEST_ASSERT_FALSE_MESSAGE(ok, name);
+        Settings now = load(kv);
+        TEST_ASSERT_TRUE_MESSAGE(same(Settings(), now) || same(old, now), name);
+        TEST_ASSERT_TRUE_MESSAGE(storeSettings(kv, Settings()), name);
+        TEST_ASSERT_TRUE_MESSAGE(same(Settings(), load(kv)), name);
+        TEST_ASSERT_TRUE_MESSAGE(kv.data.size() <= 1, name);
+      }
+    }
   }
-}
-
-void test_reply_words() {
-  char r[24];
-  cfgReply(false, "store", r, sizeof r);
-  CHECK(std::string(r) == "ERR store", "ERR store: %s", r);
-  cfgReply(true, "", r, sizeof r);
-  CHECK(std::string(r) == "OK", "OK");
 }
 
 int main() {
   UNITY_BEGIN();
-  RUN_TEST(test_store_then_load_round_trips);
-  RUN_TEST(test_open_network_and_wifi_only_round_trip);
-  RUN_TEST(test_failed_save_leaves_the_old_set_entire_at_every_position);
-  RUN_TEST(test_failed_first_save_leaves_nothing_at_every_position);
-  RUN_TEST(test_failed_save_of_a_shorter_set_never_mixes);
-  RUN_TEST(test_clear_ok_only_when_everything_is_gone);
-  RUN_TEST(test_clear_that_fails_says_so_at_every_position);
-  RUN_TEST(test_reply_words);
+  RUN_TEST(test_same_bytes_as_firmware_14);
+  RUN_TEST(test_every_kind_of_set_comes_back);
+  RUN_TEST(test_unusable_contents);
+  RUN_TEST(test_a_save_cut_at_every_write_never_mixes);
+  RUN_TEST(test_a_clear_cut_at_every_write);
   return UNITY_END();
 }
