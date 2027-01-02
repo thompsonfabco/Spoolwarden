@@ -9,7 +9,8 @@
 //                 "B <hz> <ms> [count]"   beep(s) on the buzzer (an active-low module: the pin idles HIGH), 60 ms apart
 //                 "A <n>" + n raw bytes   speech for the speaker: unsigned 8-bit mono at 8 kHz (n 1-1024), each byte
 //                                         a sample, 128 = silence. The PC streams it in real time; when it stops, the
-//                                         output fades to silence over 50 ms (it never holds the last sample).
+//                                         output fades to silence over 50 ms (it never holds the last sample). On USB,
+//                                         a block that gets no byte for 500 ms is given up: lines are read again.
 //                 "V <percent>"           speaker volume 0-100 (50 until the station sends one)
 //   panel -> PC   "HELLO intake-panel <version> esp32c3"   at boot and in answer to "?"
 //                 "P H" / "P D"           the Hold / Discard button pressed: sent on release, if held under 800 ms
@@ -35,8 +36,9 @@
 // The PC resends "L" every second; with no "L" for 5 s (station service stopped) the lamps go dark and the display
 // says the station is offline ("Waiting for PC" before the first "L" since boot). The OLED (SSD1306 128x64, I2C
 // 0x3C) shares the bus with the air sensor and the PN532
-// (Elechouse NFC module V3 in I2C mode, 0x24; IRQ and RSTO unconnected, so no pin but SDA/SCL is touched for it). Line parsing, lamp and button timing and the speech sample conversion
-// live in lib/panel_core (host tests in test/test_core).
+// (Elechouse NFC module V3 in I2C mode, 0x24; IRQ and RSTO unconnected, so no pin but SDA/SCL is touched for it). Line
+// parsing, lamp and button timing, the byte rings and the speech sample conversion live in lib/panel_core (host tests in
+// test/).
 //
 // Pins follow the peripheral standard: I2C on 5/6 and the buzzer on 0 as on the reader; never the strapping pins
 // 2, 8, 9 or the USB pair 18, 19. GPIO 20/21 are the C3's default UART, unused here (serial is native USB); the
@@ -55,10 +57,12 @@
 #include "aht20.h"
 #include "bme280.h"
 #include "pn532.h"
+#include "panel_carrier.h"
 #include "panel_cfg.h"
 #include "panel_core.h"
 #include "panel_link.h"
 #include "panel_net.h"
+#include "panel_ring.h"
 
 static const char *VERSION = "14";
 static const uint8_t PIN_SDA = 5;            // I2C SDA (air sensor, OLED)
@@ -99,14 +103,12 @@ static void sendTo(Out o, const char *line) {
 // (where, with no host, they are dropped as before).
 static void emit(const char *line) { sendTo(panelLink.up() && !usbActive ? OUT_NET : OUT_USB, line); }
 
+// A lamp's pin and what it is doing.
 struct Lamp {
-  uint8_t pin, mode = 0;
-  uint32_t since = 0;
-  void set(uint8_t m) {
-    if (m > 4) return;
-    if (m != mode) { mode = m; since = millis(); }
-  }
-  void update(uint32_t now) { digitalWrite(pin, panel::lampLit(mode, now - since) ? HIGH : LOW); }
+  uint8_t pin;             // its MOSFET gate
+  panel::LampState state;  // the mode from "L"
+  void set(uint8_t mode) { state.set(mode, millis()); }
+  void update(uint32_t now) { digitalWrite(pin, state.lit(now) ? HIGH : LOW); }
 };
 
 static uint16_t beepHz = 0, beepMs = 0; static uint8_t beepsLeft = 0; static uint32_t nextBeep = 0;
@@ -116,28 +118,27 @@ static void localBeep(uint16_t hz, uint16_t ms, uint8_t count = 1) {
   beepHz = hz; beepMs = ms; beepsLeft = count; nextBeep = millis();
 }
 
+// A button's pin, the letter it is sent as and its press timing.
 struct Button {
-  uint8_t pin; char code;
+  uint8_t pin;               // to GND: low is pressed
+  char code;                 // 'H' or 'D'
   panel::ButtonTimer timer;  // "P" on a short press's release, "L" once held 800 ms
   void poll(uint32_t now, bool offline) {
     char kind = timer.poll(digitalRead(pin) == LOW, now);
-    if (kind) {
-      if (offline) localBeep(350, 180, 1);
-      else if (kind == 'L') localBeep(2400, 45, 1);
-      char l[4] = {kind, ' ', code, 0};
-      emit(l);
-    }
+    if (!kind) return;
+    // with no station a low note says the press goes nowhere; else a long press is acknowledged with a high click
+    if (offline) localBeep(350, 180);
+    else if (kind == 'L') localBeep(2400, 45);
+    const char line[] = {kind, ' ', code, 0};
+    emit(line);
   }
 };
 
 // ---------- speaker: samples from the PC through a ring buffer, played over I2S by a task above loop()'s ----------
 // The MAX98357 takes 16-bit I2S with no master clock; each sample goes to both slots, so it plays whichever channel
-// the board's SD wiring selects. The ring is single-producer (loop() moves head) single-consumer (the speech task
-// moves tail), so the volatile indices need no lock. The task blocks in i2s.write() while the DMA buffers are full,
-// which paces it at 8 kHz and leaves the rest of the time to loop().
-static const uint32_t RING = 8192;    // 1 s of audio; the PC keeps about 0.25 s queued
-static volatile uint8_t ring[RING];
-static volatile uint32_t ringHead = 0, ringTail = 0;  // head: written by loop(), tail: by the speech task
+// the board's SD wiring selects. loop() fills the ring and the speech task empties it. The task blocks in i2s.write()
+// while the DMA buffers are full, which paces it at 8 kHz and leaves the rest of the time to loop().
+static panel::ByteRing<8192> speechRing;  // 1 s of audio; the PC keeps about 0.25 s queued
 static volatile uint8_t volume = 50;  // percent, from "V"
 static const uint32_t CHUNK = 64;     // frames per i2s.write(): 8 ms
 static I2SClass i2s;
@@ -149,10 +150,9 @@ static void speechTask(void *) {
   for (;;) {
     for (uint32_t i = 0; i < CHUNK; i++) {
       int16_t s;
-      uint32_t tail = ringTail;
-      if (tail != ringHead) {
-        s = last = panel::toPcm(ring[tail], volume);
-        ringTail = (tail + 1) % RING;
+      uint8_t sample;
+      if (speechRing.pop(&sample, 1)) {
+        s = last = panel::toPcm(sample, volume);
         idle = 0;
       } else if ((s = panel::fadeTowardSilence(last, idle)) != 0) {
         idle++;
@@ -163,11 +163,6 @@ static void speechTask(void *) {
     }
     if (i2s.write((const uint8_t *)frames, sizeof frames) == 0) vTaskDelay(1);  // an I2S error: don't spin
   }
-}
-
-static void ringPush(uint8_t b) {
-  uint32_t next = (ringHead + 1) % RING;
-  if (next != ringTail) { ring[ringHead] = b; ringHead = next; }  // full: drop
 }
 
 // ---------- room air: BME280, or a BMP280 + AHT20 board (BMP280 temperature + pressure, AHT20 humidity) ----------
@@ -438,55 +433,72 @@ static Button btnHold{PIN_BTN_HOLD, 'H'}, btnDiscard{PIN_BTN_DISCARD, 'D'};
 static Air air;
 static Nfc nfc;
 static Display display;
-static uint32_t lastL = 0;
-static uint32_t lastUsb = 0;  // when the last line arrived on USB (0: none since boot)
+static panel::Heartbeat lampsFed;  // the last "L": without one for WATCHDOG_MS the lamps go dark
+static panel::Heartbeat usbHeard;  // the last line on USB
+static panel::Carrier usbIn;       // what is being read from USB
+static panel::Carrier netIn;       // and from the Wi-Fi link
 
-// What is read from one carrier: its line reader and the raw audio bytes still to come after an "A <n>" line.
-struct Carrier { panel::LineReader reader; uint16_t binLeft = 0; };
-static Carrier usbIn, netIn;
-
-// The answer to "?" goes back on the carrier that asked; the NFC state follows it.
-static void hello(Out o) {
-  char l[48];
-  panel::helloLine(l, sizeof l, VERSION, nullptr);
-  sendTo(o, l);
-  sendTo(o, nfc.ok ? "NFC ok" : "NFC none");
+// "?" is answered on the carrier that asked: who we are, then whether there is an NFC reader.
+static void hello(Out to) {
+  char line[48];
+  panel::helloLine(line, sizeof line, VERSION, nullptr);  // no token: that goes only in the link's own HELLO
+  sendTo(to, line);
+  sendTo(to, nfc.ok ? "NFC ok" : "NFC none");
 }
 
-static void handle(const char *s, Out from, Carrier &in) {
-  if (from == OUT_USB) {  // the set-up lines come over USB only
-    panel::Settings next = settings;
-    panel::CfgResult c = panel::cfgParse(s, next);
-    if (c.isCfg) {
-      const char *err = c.err;
-      bool ok = c.ok;
-      if (ok && !panelnet::storeSettings(next)) {
-        ok = false; err = "store";
-        panelnet::loadSettings(next);  // what the flash holds now (the old set, or nothing after a half-done clear)
-        settings = next;
-        panelLink.configure(settings);
-      }
-      if (ok) {
-        settings = next;
-        panelLink.configure(settings);
-        if (settings.configured()) panelnet::startLinkTask(panelLink);
-      }
-      char reply[24];
-      panel::cfgReply(ok, err, reply, sizeof reply);
-      sendTo(OUT_USB, reply);  // OK only now: the whole line was understood and stored
-      return;
+// A CFG line: stored, then answered. False when the line is not one.
+static bool takeSetupLine(const char *line) {
+  panel::Settings next = settings;
+  panel::CfgResult result = panel::cfgParse(line, next);
+  if (!result.isCfg) return false;
+  if (result.ok) {
+    result.ok = panelnet::storeSettings(next);
+    if (result.ok) {
+      settings = next;
+    } else {
+      result.err = "store";
+      panelnet::loadSettings(settings);  // what the flash holds now (the old set, or nothing after a half-done clear)
     }
+    panelLink.configure(settings);
+    if (result.ok && settings.configured()) panelnet::startLinkTask(panelLink);
   }
+  char reply[24];
+  panel::cfgReply(result.ok, result.err, reply, sizeof reply);
+  sendTo(OUT_USB, reply);  // OK only now: the whole line was understood and stored
+  return true;
+}
+
+static void obey(const char *line, Out from, panel::Carrier &in) {
+  if (from == OUT_USB && takeSetupLine(line)) return;  // the set-up lines come over USB only
   panel::Command cmd;
-  if (!panel::parseLine(s, cmd)) return;
+  if (!panel::parseLine(line, cmd)) return;
   switch (cmd.kind) {
     case '?': hello(from); break;
-    case 'L': hold.set(cmd.a); discard.set(cmd.b); lastL = millis(); display.setOffline(false); break;
+    case 'L':
+      hold.set(cmd.a);
+      discard.set(cmd.b);
+      lampsFed.mark(millis());
+      display.setOffline(false);
+      break;
     case 'D': display.set(cmd.a, cmd.text); break;
     case 'B': beepHz = cmd.a; beepMs = cmd.b; beepsLeft = cmd.c; nextBeep = millis(); break;
-    case 'A': in.binLeft = cmd.a; break;
+    case 'A': in.expectAudio(cmd.a, millis()); break;
     case 'V': volume = cmd.a; break;
   }
+}
+
+// One byte from a carrier.
+static void take(panel::Carrier &in, Out from, char c) {
+  panel::Carrier::Event event = in.feed(c, millis());
+  if (event == panel::Carrier::None) return;
+  if (event == panel::Carrier::Audio) {
+    uint8_t sample = (uint8_t)c;
+    speechRing.push(&sample, 1);  // full: dropped
+    return;
+  }
+  if (from == OUT_USB) usbHeard.mark(millis());
+  if (event == panel::Carrier::Line) obey(in.reader.buf, from, in);
+  else sendTo(from, "ERR long");  // never truncated: said once, dropped whole
 }
 
 // The buzzer module is active-low (low-level trigger, transistor-switched): pin LOW is ON, so silence is the pin held
@@ -534,40 +546,22 @@ void setup() {
   }
 }
 
-static void feed(Carrier &in, Out from, char c) {
-  if (in.binLeft) {
-    ringPush((uint8_t)c);
-    in.binLeft--;
-    return;
-  }
-  switch (in.reader.feed(c)) {
-    case panel::LineReader::Line:
-      if (from == OUT_USB) lastUsb = millis();
-      handle(in.reader.buf, from, in);
-      break;
-    case panel::LineReader::TooLong:  // never truncated: said once, dropped whole
-      if (from == OUT_USB) lastUsb = millis();
-      sendTo(from, "ERR long");
-      break;
-    default: break;
-  }
-}
-
 void loop() {
-  while (Serial.available()) feed(usbIn, OUT_USB, (char)Serial.read());
+  while (Serial.available()) take(usbIn, OUT_USB, (char)Serial.read());
+  usbIn.expire(millis());  // nothing is waiting: a station that stopped inside a speech block is given up on
   // the station's bytes over Wi-Fi, a bounded amount per pass so the buttons and lamps keep their timing
   uint8_t nb[64];
   for (int budget = 512, n; budget > 0 && (n = (int)netRx.pop(nb, sizeof nb)) > 0; budget -= n)
-    for (int i = 0; i < n; i++) feed(netIn, OUT_NET, (char)nb[i]);
+    for (int i = 0; i < n; i++) take(netIn, OUT_NET, (char)nb[i]);
   static bool wasUp = false;
   bool up = panelLink.up();
   if (up && !wasUp) nfc.say();  // a new link: the station learns the reader's state (the HELLO was the link's own)
-  if (!up && wasUp) { netIn = Carrier(); netRx.clear(); }  // a dropped link: half a line or audio is not carried over
+  if (!up && wasUp) { netIn = panel::Carrier(); netRx.clear(); }  // a dropped link: half a line or audio is not carried over
   wasUp = up;
-  // read after the serial loop: handle() stamps lastL and Lamp::since with millis(), and an earlier `now` could be
+  // read after the serial loop: obey() stamps lampsFed and LampState::since with millis(), and an earlier `now` could be
   // behind them, so the unsigned differences below would wrap to ~4.29e9
   uint32_t now = millis();
-  usbActive = lastUsb && now - lastUsb <= WATCHDOG_MS;
+  usbActive = usbHeard.within(now, WATCHDOG_MS);
   panelLink.setUsbActive(usbActive);
   {
     panel::NetView v;
@@ -581,7 +575,12 @@ void loop() {
     panel::Screen scr;
     display.setNet(panel::netScreen(v, scr), scr);
   }
-  if (lastL && now - lastL > WATCHDOG_MS) { hold.set(0); discard.set(0); lastL = 0; display.setOffline(true); }
+  if (lampsFed.heard && !lampsFed.within(now, WATCHDOG_MS)) {
+    lampsFed.forget();
+    hold.set(0);
+    discard.set(0);
+    display.setOffline(true);
+  }
   if (beeping && (int32_t)(now - beepEnd) >= 0) { buzzerIdle(); beeping = false; }
   if (beepsLeft && (int32_t)(now - nextBeep) >= 0) {
     buzzerTone(beepHz); beeping = true; beepEnd = now + beepMs;

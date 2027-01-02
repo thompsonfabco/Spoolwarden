@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "panel_cfg.h"
+#include "panel_ring.h"
 
 namespace panel {
 
@@ -30,33 +31,6 @@ static const uint32_t WIFI_RETRY_MS = 20000;  // begin the join again this often
 
 // After the nth failed connection in a row (n >= 1): 1, 2, 4, 8, then 15 s.
 uint32_t backoffMs(uint32_t failures);
-
-// A single-producer single-consumer byte ring (the producer and the consumer are different tasks; no lock).
-template <size_t N>
-struct ByteRing {
-  volatile size_t head = 0, tail = 0;  // head: written by the producer, tail: by the consumer
-  uint8_t data[N];
-  size_t used() const { size_t h = head, t = tail; return h >= t ? h - t : N - t + h; }
-  size_t room() const { return N - 1 - used(); }
-  // All or nothing: false (nothing written) when n bytes do not fit.
-  bool push(const uint8_t *p, size_t n) {
-    if (n > room()) return false;
-    size_t h = head;
-    for (size_t i = 0; i < n; i++) { data[h] = p[i]; h = (h + 1) % N; }
-    head = h;
-    return true;
-  }
-  // Copies up to n bytes out without removing them; returns the count.
-  size_t peek(uint8_t *p, size_t n) const {
-    size_t t = tail, u = used();
-    if (n > u) n = u;
-    for (size_t i = 0; i < n; i++) { p[i] = data[t]; t = (t + 1) % N; }
-    return n;
-  }
-  void drop(size_t n) { tail = (tail + n) % N; }
-  size_t pop(uint8_t *p, size_t n) { n = peek(p, n); drop(n); return n; }
-  void clear() { tail = head; }  // consumer side
-};
 
 enum class LookupState : uint8_t { Pending, Done, Failed };
 

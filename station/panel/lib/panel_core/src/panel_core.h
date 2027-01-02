@@ -1,36 +1,60 @@
-// Pure logic of the intake panel firmware: serial line parsing, lamp and button timing, speech sample conversion.
+// Pure logic of the intake panel firmware: command lines, lamp and button timing, speech sample conversion.
 // No Arduino headers, so it runs in the host tests (test/test_core). Protocol: see ../../../src/main.cpp.
 #pragma once
 #include <stdint.h>
 
 namespace panel {
 
-// One parsed serial line from the PC. kind and the fields it uses:
+// One command line from the PC. kind is the line's first letter and says which fields carry what:
 //   '?'  HELLO request
 //   'L'  lamps: a = yellow (Hold) mode, b = red (Discard) mode, each 0-4
-//   'D'  display row: a = row 0-4, text = what follows "D <row> " in the line (not a copy: it points into the
-//        line), or "" when the line is just "D <row>" (clears the row)
-//   'B'  beep: a = hz 100-10000, b = ms 1-2000, c = count (default 1, clamped to 1-5)
-//   'A'  speech frame: a = n raw bytes to follow, 1-1024
+//   'D'  display row: a = row 0-4, text = what follows "D <row> " (it points into the line, no copy), or "" for a bare
+//        "D <row>", which clears the row
+//   'B'  beep: a = hz 100-10000, b = ms 1-2000, c = count (1 when not given, clamped to 1-5)
+//   'A'  speech block: a = how many raw bytes follow, 1-1024
 //   'V'  speaker volume: a = percent 0-100
-struct Command { char kind; int a, b, c; const char *text; };  // text: 'D' only, else nullptr
+struct Command {
+  char kind;         // the command letter
+  int a, b, c;       // its numbers, as listed above
+  const char *text;  // 'D' only, else nullptr
+};
 
-// True and fills out for a valid line; false for an unknown command or an argument out of range (out is then
+// True and fills `out` for a valid line; false for an unknown command or a number out of range (`out` is then
 // unspecified).
 bool parseLine(const char *line, Command &out);
 
-// Whether a lamp in `mode` is lit `msSinceModeSet` ms after the mode was set: 0 off, 1 on, 2 flash (250 ms),
-// 3 three blinks of 90 ms then off, 4 rapid (60 ms).
-bool lampLit(uint8_t mode, uint32_t msSinceModeSet);
+// Whether a lamp in `mode` is lit `ms` after the mode was set: 0 off, 1 on, 2 flash (250 ms), 3 three blinks of 90 ms
+// then off, 4 rapid (60 ms).
+bool lampLit(uint8_t mode, uint32_t ms);
 
-// Debounced button with short and long presses, fed the raw state on every loop pass.
+// One lamp's mode and when it began.
+struct LampState {
+  uint8_t mode = 0;    // 0-4, see lampLit()
+  uint32_t since = 0;  // when the mode last changed
+  // A mode over 4 is ignored; the same mode again does not restart its blinking.
+  void set(uint8_t m, uint32_t now);
+  bool lit(uint32_t now) const { return lampLit(mode, now - since); }
+};
+
+// A debounced button with short and long presses, fed the raw state on every loop pass.
 struct ButtonTimer {
-  static const uint32_t DEBOUNCE_MS = 30;
-  static const uint32_t LONG_MS = 800;
-  bool down = false, fired = false;
-  uint32_t changed = 0, pressedAt = 0;
-  // 'P' on release after under LONG_MS, 'L' once when held LONG_MS (its release then gives nothing), else 0.
+  static const uint32_t DEBOUNCE_MS = 30;  // a new state counts this long after the old one was last seen
+  static const uint32_t LONG_MS = 800;     // held this long is a long press
+  bool down = false;                       // the debounced state
+  bool fired = false;                      // this press already gave its 'L'
+  uint32_t steadyAt = 0;                   // when the raw state last agreed with `down`
+  uint32_t pressedAt = 0;                  // when this press began
+  // 'P' on the release of a press that gave no 'L', 'L' once when held LONG_MS, else 0.
   char poll(bool pressed, uint32_t now);
+};
+
+// When something was last heard from, if ever.
+struct Heartbeat {
+  bool heard = false;  // mark() was called since the last forget()
+  uint32_t at = 0;     // when it was last called
+  void mark(uint32_t now) { heard = true; at = now; }
+  void forget() { heard = false; }
+  bool within(uint32_t now, uint32_t ms) const { return heard && now - at <= ms; }
 };
 
 // Unsigned 8-bit speech sample (128 = silence) to signed 16-bit with the volume (0-100 %) applied.

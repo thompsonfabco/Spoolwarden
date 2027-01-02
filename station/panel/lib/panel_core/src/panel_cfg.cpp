@@ -4,156 +4,151 @@
 
 namespace panel {
 
+static const size_t MAX_WORDS = 6;  // the most words a set-up line has: CFG LINK and its four fields
+
 LineReader::Event LineReader::feed(char c) {
-  if (done) { len = 0; done = false; }
-  if (c == '\n' || c == '\r') {
-    Event e = None;
-    if (overflow) e = TooLong;
-    else if (len) { buf[len] = 0; e = Line; done = true; }
-    if (e != Line) len = 0;
-    overflow = false;
-    return e;
+  if (c != '\n' && c != '\r') {
+    if (len < MAX_LINE && !overflow) buf[len++] = c;
+    else overflow = true;
+    return None;
   }
-  if (overflow) return None;
-  if (len >= MAX_LINE) { overflow = true; len = 0; return None; }  // the 257th character: drop to the end of the line
-  buf[len++] = c;
-  return None;
+  Event e = overflow ? TooLong : len ? Line : None;
+  if (e == Line) buf[len] = 0;
+  len = 0;
+  overflow = false;
+  return e;
 }
 
-static int nibble(char c) {
+// The value of a hex digit, or -1.
+static int digit(char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
 }
 
-static bool allHex(const char *s, size_t n) {
-  for (size_t i = 0; i < n; i++) if (nibble(s[i]) < 0) return false;
+static bool isHex(const char *s) {
+  while (*s && digit(*s) >= 0) s++;
+  return !*s;
+}
+
+// A field sent as hex, of min..max bytes, into `out`. Returns null, or the reason: "hex" for text that is not whole
+// bytes in hex, else `range`.
+static const char *hexBytes(const char *text, uint8_t *out, uint8_t &len, size_t min, size_t max, const char *range) {
+  size_t chars = strlen(text);
+  if (chars % 2 || !isHex(text)) return "hex";
+  size_t bytes = chars / 2;
+  if (bytes < min || bytes > max) return range;
+  for (size_t i = 0; i < bytes; i++) out[i] = (uint8_t)(digit(text[2 * i]) << 4 | digit(text[2 * i + 1]));
+  len = (uint8_t)bytes;
+  return nullptr;
+}
+
+// A field of exactly n hex digits, copied in lower case. False when it is anything else.
+static bool hexText(const char *text, char *out, size_t n) {
+  if (strlen(text) != n || !isHex(text)) return false;
+  for (size_t i = 0; i < n; i++) out[i] = "0123456789abcdef"[digit(text[i])];
+  out[n] = 0;
   return true;
 }
 
-// Decodes a hex token into out (capacity cap bytes; nothing is written past it). False when its length is odd or a
-// character is not hex; *got is the byte count, which may exceed cap.
-static bool decodeHex(const char *hex, uint8_t *out, size_t cap, size_t *got) {
-  size_t n = strlen(hex);
-  if (n % 2 || !allHex(hex, n)) return false;
-  for (size_t i = 0; i < n / 2; i++)
-    if (i < cap) out[i] = (uint8_t)(nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]));
-  *got = n / 2;
-  return true;
+// CFG WIFI <ssid hex> <password hex, or - for an open network>. Returns null or the reason.
+static const char *readWifi(char *const *word, size_t words, Settings &s) {
+  if (words < 3) return "ssid";
+  if (const char *err = hexBytes(word[2], s.ssid, s.ssidLen, 1, MAX_SSID, "ssid")) return err;
+  if (words < 4) return "password";
+  if (strcmp(word[3], "-") == 0) s.passLen = 0;
+  // a 64-digit raw key is over MAX_PASS bytes: not taken
+  else if (const char *err = hexBytes(word[3], s.pass, s.passLen, MIN_PASS, MAX_PASS, "password")) return err;
+  if (words > 4) return "password";  // more fields than the line has: not understood in full
+  s.hasWifi = true;
+  return nullptr;
 }
 
-// Splits the line (in place) on runs of spaces. Returns the token count, capped at max + 1 (more than max tokens).
-static size_t split(char *line, const char **tok, size_t max) {
-  size_t n = 0;
-  char *p = line;
-  while (*p) {
-    while (*p == ' ') *p++ = 0;
-    if (!*p) break;
-    if (n < max) tok[n] = p;
-    n++;
-    while (*p && *p != ' ') p++;
-  }
-  return n > max ? max + 1 : n;
+// 1-65535 in at most five decimal digits, else 0.
+static uint16_t readPort(const char *text) {
+  size_t n = strlen(text);
+  if (n > 5 || strspn(text, "0123456789") != n) return 0;
+  uint32_t port = 0;
+  for (size_t i = 0; i < n; i++) port = port * 10 + (uint32_t)(text[i] - '0');
+  return port <= 65535 ? (uint16_t)port : 0;
 }
 
-static CfgResult fail(const char *why) { CfgResult r; r.isCfg = true; r.err = why; return r; }
+static bool isAddress(const char *text) {
+  size_t n = strlen(text);
+  if (n > MAX_ADDR) return false;
+  for (size_t i = 0; i < n; i++)
+    if ((unsigned char)text[i] < 0x21 || (unsigned char)text[i] > 0x7e) return false;  // printable, no space
+  return n > 0;
+}
 
-static char lower(char c) { return (c >= 'A' && c <= 'F') ? (char)(c + 32) : c; }
+// CFG LINK <address> <port> <fingerprint 64 hex> <token 32 hex>. Returns null or the reason.
+static const char *readLink(char *const *word, size_t words, Settings &s) {
+  if (words < 3 || !isAddress(word[2])) return "address";
+  if (words < 4 || !(s.port = readPort(word[3]))) return "port";
+  if (words < 5 || !hexText(word[4], s.fp, FP_HEX)) return "fingerprint";
+  if (words < 6 || !hexText(word[5], s.token, TOKEN_HEX)) return "token";
+  if (words > 6) return "token";  // more fields than the line has
+  strcpy(s.addr, word[2]);
+  s.hasLink = true;
+  return nullptr;
+}
 
 CfgResult cfgParse(const char *line, Settings &out) {
-  if (strncmp(line, "CFG", 3) != 0 || (line[3] != ' ' && line[3] != 0)) return CfgResult();
-  if (strlen(line) > MAX_LINE) return fail("long");
-  char copy[MAX_LINE + 1];
+  CfgResult r;
+  if (strncmp(line, "CFG", 3) != 0 || (line[3] != ' ' && line[3] != 0)) return r;
+  r.isCfg = true;
+  if (strlen(line) > MAX_LINE) {
+    r.err = "long";
+    return r;
+  }
+  char copy[MAX_LINE + 1];  // cut into words in place
   strcpy(copy, line);
-  const char *t[8] = {};
-  size_t n = split(copy, t, 7);  // CFG LINK + four fields is 6 tokens; 8 are never needed
-  if (n < 2) return fail("cfg");
-  CfgResult r; r.isCfg = true;
+  char *word[MAX_WORDS] = {};
+  size_t words = 0;  // all of them are counted, the first MAX_WORDS are kept
+  char *rest = nullptr;
+  for (char *w = strtok_r(copy, " ", &rest); w; w = strtok_r(nullptr, " ", &rest), words++)
+    if (words < MAX_WORDS) word[words] = w;
 
-  if (strcmp(t[1], "CLEAR") == 0) {
-    if (n != 2) return fail("cfg");
-    out.clear(); r.ok = true;
-    return r;
-  }
-  if (strcmp(t[1], "WIFI") == 0) {  // CFG WIFI <ssid hex> <password hex, or - for an open network>
-    Settings s = out;
-    size_t got = 0;
-    if (n < 3) return fail("ssid");
-    if (!decodeHex(t[2], s.ssid, sizeof s.ssid, &got)) return fail("hex");
-    if (got < 1 || got > MAX_SSID) return fail("ssid");
-    s.ssidLen = (uint8_t)got;
-    if (n < 4) return fail("password");
-    if (strcmp(t[3], "-") == 0) {
-      s.passLen = 0;
-    } else {
-      if (!decodeHex(t[3], s.pass, sizeof s.pass, &got)) return fail("hex");
-      if (got < MIN_PASS || got > MAX_PASS) return fail("password");  // a 64-digit raw key is not taken either
-      s.passLen = (uint8_t)got;
+  Settings next = out;  // `out` changes only once the whole line was understood
+  const char *err = "cfg";
+  if (words >= 2) {
+    if (strcmp(word[1], "WIFI") == 0) err = readWifi(word, words, next);
+    else if (strcmp(word[1], "LINK") == 0) err = readLink(word, words, next);
+    else if (strcmp(word[1], "CLEAR") == 0 && words == 2) {
+      next.clear();
+      err = nullptr;
     }
-    if (n > 4) return fail("password");  // more fields than the line has: not understood in full
-    s.hasWifi = true;
-    out = s; r.ok = true;
+  }
+  if (err) {
+    r.err = err;
     return r;
   }
-  if (strcmp(t[1], "LINK") == 0) {  // CFG LINK <address> <port> <fingerprint 64 hex> <token 32 hex>
-    Settings s = out;
-    if (n < 3) return fail("address");
-    size_t al = strlen(t[2]);
-    if (al < 1 || al > MAX_ADDR) return fail("address");
-    for (size_t i = 0; i < al; i++)
-      if ((unsigned char)t[2][i] < 0x21 || (unsigned char)t[2][i] > 0x7e) return fail("address");
-    if (n < 4) return fail("port");
-    size_t pl = strlen(t[3]);
-    if (pl < 1 || pl > 5) return fail("port");
-    uint32_t port = 0;
-    for (size_t i = 0; i < pl; i++) {
-      if (t[3][i] < '0' || t[3][i] > '9') return fail("port");
-      port = port * 10 + (uint32_t)(t[3][i] - '0');
-    }
-    if (port < 1 || port > 65535) return fail("port");
-    if (n < 5 || strlen(t[4]) != FP_HEX || !allHex(t[4], FP_HEX)) return fail("fingerprint");
-    if (n < 6 || strlen(t[5]) != TOKEN_HEX || !allHex(t[5], TOKEN_HEX)) return fail("token");
-    if (n > 6) return fail("token");  // more fields than the line has
-    memcpy(s.addr, t[2], al); s.addr[al] = 0;
-    s.port = (uint16_t)port;
-    for (size_t i = 0; i < FP_HEX; i++) s.fp[i] = lower(t[4][i]);
-    s.fp[FP_HEX] = 0;
-    for (size_t i = 0; i < TOKEN_HEX; i++) s.token[i] = lower(t[5][i]);
-    s.token[TOKEN_HEX] = 0;
-    s.hasLink = true;
-    out = s; r.ok = true;
-    return r;
-  }
-  return fail("cfg");
+  out = next;
+  r.ok = true;
+  return r;
 }
 
+// snprintf's result as the length actually written.
+static size_t written(int w, size_t n) { return w < 0 ? 0 : (size_t)w < n ? (size_t)w : n - 1; }
+
 size_t cfgReply(bool ok, const char *err, char *out, size_t n) {
-  int w = ok ? snprintf(out, n, "OK") : snprintf(out, n, "ERR %s", err);
-  return w < 0 ? 0 : (size_t)w < n ? (size_t)w : n - 1;
+  return written(ok ? snprintf(out, n, "OK") : snprintf(out, n, "ERR %s", err), n);
 }
 
 bool fingerprintMatches(const char *hex, const uint8_t sha[32]) {
-  if (strlen(hex) != FP_HEX) return false;
-  uint8_t diff = 0;
-  for (size_t i = 0; i < 32; i++) {
-    int hi = nibble(hex[2 * i]), lo = nibble(hex[2 * i + 1]);
-    if (hi < 0 || lo < 0) return false;
-    diff |= (uint8_t)((hi << 4 | lo) ^ sha[i]);
-  }
+  if (strlen(hex) != FP_HEX || !isHex(hex)) return false;
+  uint8_t diff = 0;  // every byte is compared, wherever the first difference is
+  for (size_t i = 0; i < FP_HEX / 2; i++) diff |= (uint8_t)((digit(hex[2 * i]) << 4 | digit(hex[2 * i + 1])) ^ sha[i]);
   return diff == 0;
 }
 
 size_t helloLine(char *out, size_t n, const char *version, const char *token) {
-  int w = token ? snprintf(out, n, "HELLO intake-panel %s esp32c3 %s", version, token)
-                : snprintf(out, n, "HELLO intake-panel %s esp32c3", version);
-  return w < 0 ? 0 : (size_t)w < n ? (size_t)w : n - 1;
+  return written(snprintf(out, n, "HELLO intake-panel %s esp32c3%s%s", version, token ? " " : "", token ? token : ""), n);
 }
 
 const char *refusedReason(const char *line) {
-  static const char P[] = "REFUSED ";
-  if (strncmp(line, P, sizeof P - 1) != 0) return nullptr;
-  return line + sizeof P - 1;
+  return strncmp(line, "REFUSED ", 8) == 0 ? line + 8 : nullptr;
 }
 
 }  // namespace panel

@@ -8,46 +8,50 @@
 
 namespace panel {
 
-static const size_t MAX_LINE = 256;     // the longest line either way (the station's own limit); never truncated
-static const size_t MAX_SSID = 32;      // bytes
-static const size_t MIN_PASS = 8, MAX_PASS = 63;  // bytes; none = an open network
-static const size_t MAX_ADDR = 64;      // characters (an IP address or a name)
-static const size_t FP_HEX = 64, TOKEN_HEX = 32;
+static const size_t MAX_LINE = 256;  // the longest line either way (the station's own limit); never truncated
+static const size_t MAX_SSID = 32;   // network name, bytes
+static const size_t MIN_PASS = 8;    // password, bytes (no password: an open network)
+static const size_t MAX_PASS = 63;   // password, bytes
+static const size_t MAX_ADDR = 64;   // station address (an IP address or a name), characters
+static const size_t FP_HEX = 64;     // certificate fingerprint, hex digits
+static const size_t TOKEN_HEX = 32;  // station token, hex digits
 
 // Collects bytes into lines of at most MAX_LINE characters. A longer line is dropped whole (to its end) and reported
 // once as TooLong: nothing is ever cut short and passed on.
 struct LineReader {
   enum Event : uint8_t { None, Line, TooLong };
-  char buf[MAX_LINE + 1];
-  size_t len = 0;
-  bool overflow = false, done = false;
-  // Feed one byte. Line: buf holds the NUL-terminated line (empty lines are not reported); it stays valid until the
+  char buf[MAX_LINE + 1];  // the line; NUL-terminated once Line is returned
+  size_t len = 0;          // characters collected of the line in progress
+  bool overflow = false;   // the line in progress is too long and is being thrown away
+  // Feed one byte; CR and LF both end a line, empty lines are not reported. After Line, buf holds the line until the
   // next feed().
   Event feed(char c);
 };
 
 struct Settings {
-  uint8_t ssid[MAX_SSID] = {}; uint8_t ssidLen = 0;   // 1-32 bytes (any byte values)
-  uint8_t pass[MAX_PASS] = {}; uint8_t passLen = 0;   // 8-63 bytes, 0 = open network
-  bool hasWifi = false;
-  char addr[MAX_ADDR + 1] = "";                       // the station service's address
-  uint16_t port = 0;
-  char fp[FP_HEX + 1] = "";                           // SHA-256 of the station certificate, lower-case hex
-  char token[TOKEN_HEX + 1] = "";
-  bool hasLink = false;
+  uint8_t ssid[MAX_SSID] = {};   // network name, any byte values
+  uint8_t ssidLen = 0;           // 1-32 once set
+  uint8_t pass[MAX_PASS] = {};   // network password, any byte values
+  uint8_t passLen = 0;           // 8-63, 0 = open network
+  bool hasWifi = false;          // the network is set
+  char addr[MAX_ADDR + 1] = "";  // the station service's address
+  uint16_t port = 0;             // and its port
+  char fp[FP_HEX + 1] = "";      // SHA-256 of the station certificate, lower-case hex
+  char token[TOKEN_HEX + 1] = "";  // what the panel shows the station, lower-case hex
+  bool hasLink = false;          // the station is set
   bool configured() const { return hasWifi && hasLink; }
   void clear() { *this = Settings(); }
 };
 
 // What the panel makes of a line that begins with CFG.
 struct CfgResult {
-  bool isCfg = false;       // the line is a CFG line at all (else it is an ordinary command)
-  bool ok = false;          // understood in full: `out` changed and is to be stored before the panel says OK
-  const char *err = "";     // the reason word when !ok: long hex ssid password address port fingerprint token cfg
-                            // (the caller adds "store" when the flash write fails)
+  bool isCfg = false;    // the line is a CFG line at all (else it is an ordinary command)
+  bool ok = false;       // understood in full: the settings changed and are to be stored before the panel says OK
+  const char *err = "";  // the reason word when !ok: long hex ssid password address port fingerprint token cfg
+                         // (the caller adds "store" when the flash write fails)
 };
 
-// Parses a line. On ok the settings take the new values; otherwise `out` is untouched. CFG CLEAR leaves `out` cleared.
+// Parses a line. On ok the settings take the new values (CFG CLEAR: emptied); otherwise `out` is untouched.
 CfgResult cfgParse(const char *line, Settings &out);
 
 // "OK" or "ERR <reason>" (without its newline) into out, capacity n. Returns the length.
