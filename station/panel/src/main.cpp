@@ -66,7 +66,7 @@
 #include "panel_speech.h"
 #include "panel_wire.h"
 
-static const char *VERSION = "14";  // firmware number, sent in HELLO
+static const char *VERSION = "15";  // firmware number, sent in HELLO
 static const uint8_t PIN_SDA = 5;            // I2C SDA (air sensor, OLED)
 static const uint8_t PIN_SCL = 6;            // I2C SCL
 static const uint8_t PIN_BUZZER = 0;         // buzzer module signal
