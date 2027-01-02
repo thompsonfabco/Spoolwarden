@@ -38,7 +38,7 @@ static void test_bme280_humidity() {
   put16(h, 362);                    // H2
   h[2] = 0;                         // H3
   h[3] = 313 >> 4;                  // H4 = 313: high eight bits
-  h[4] = (313 & 0x0F) | (50 << 4);  // H4's low four, H5 = 50's low four
+  h[4] = (uint8_t)((313 & 0x0F) | (50 << 4));  // H4's low four, H5 = 50's low four
   h[5] = 50 >> 4;                   // H5's high eight
   h[6] = 30;                        // H6
   Bme280Calib cal;

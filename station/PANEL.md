@@ -144,7 +144,7 @@ Wi-Fi support has been tested on the host, but physical-panel testing, including
 
 **Requirements.**
 
-- Panel firmware **14 or later**. The Weigh Station carries firmware 15 and writes it to an ESP32-C3 panel on a different
+- Panel firmware **14 or later**. The Weigh Station carries firmware 15 and writes it to an ESP32-C3 panel on older
   firmware over USB by itself (once per version, unless `"panel_flash"` is `false`); firmware 13 and older has no Wi-Fi. A panel on
   firmware older than 14 is refused by the set-up with **This panel's firmware is too old for Wi-Fi.**
 - A 2.4 GHz Wi-Fi network (the panel's chip has no 5 GHz). The name is 1 to 32 characters. The password is 8 to 63
