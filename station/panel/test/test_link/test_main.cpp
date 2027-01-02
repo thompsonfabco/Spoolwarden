@@ -439,6 +439,54 @@ static void test_losing_an_established_link() {
   TEST_ASSERT_FALSE(w.link.wifiJoined());
 }
 
+// A link that stayed up for weeks: the last wait between two dials is more than 2^31 ms old and must not hold the next
+// dial back. With the network back, the panel dials with no time passing.
+static void test_redial_at_once_after_25_days_up() {
+  static const uint32_t DAY = 86400000u;  // ms
+  for (uint32_t start : STARTS) {
+    Rig r(start);
+    r.toUp();
+    r.net.t = start + 25 * DAY;
+    r.net.in = "V 1\n";  // the station is still there
+    r.step();
+    TEST_ASSERT_TRUE(r.link.up());
+    r.net.wifi = false;
+    r.step();
+    TEST_ASSERT_EQUAL((int)Phase::Joining, (int)r.link.phase());
+    r.net.wifi = true;
+    const int dials = r.net.lookups;
+    r.step();  // joined
+    r.step();  // dials
+    TEST_ASSERT_EQUAL_MESSAGE(dials + 1, r.net.lookups, at("not dialled at once", start));
+  }
+}
+
+// The same when a dial failed before the link came up, and the clock has since gone all the way round: the old wait
+// must not be taken for a running one.
+static void test_redial_at_once_when_the_clock_came_round() {
+  for (uint32_t start : STARTS) {
+    Rig r(start);
+    r.net.tcpOk = false;
+    r.to(Phase::Connecting);
+    r.step();
+    const uint32_t failed = r.net.t;  // a 1 s wait begins
+    r.net.tcpOk = true;
+    r.net.t = failed + 1000;
+    r.toUp();
+    r.net.t = failed + 200;  // 49.7 days later
+    r.net.in = "V 1\n";
+    r.step();
+    TEST_ASSERT_TRUE(r.link.up());
+    r.net.wifi = false;
+    r.step();
+    r.net.wifi = true;
+    const int dials = r.net.lookups;
+    r.step();
+    r.step();
+    TEST_ASSERT_EQUAL_MESSAGE(dials + 1, r.net.lookups, at("not dialled at once", start));
+  }
+}
+
 // Brings a rig to each phase the link can be in when something else happens.
 static const Phase PHASES[] = {Phase::Joining,     Phase::Waiting, Phase::Resolving, Phase::Connecting,
                                Phase::Handshaking, Phase::Hello,   Phase::Up};
@@ -700,6 +748,8 @@ int main() {
   RUN_TEST(test_keep_alive);
   RUN_TEST(test_a_silent_station);
   RUN_TEST(test_losing_an_established_link);
+  RUN_TEST(test_redial_at_once_after_25_days_up);
+  RUN_TEST(test_redial_at_once_when_the_clock_came_round);
   RUN_TEST(test_usb_takes_over_in_every_state);
   RUN_TEST(test_usb_from_the_start_never_dials);
   RUN_TEST(test_after_usb_the_dial_is_immediate);

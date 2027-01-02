@@ -126,6 +126,25 @@ static void test_heartbeat_window() {
   }
 }
 
+// A mark found too old stays forgotten: when the clock comes round to it again (49.7 days) it must not look recent, or
+// a cable long silent would count as active and close the Wi-Fi link.
+static void test_a_stale_mark_does_not_come_back_after_the_wrap() {
+  for (uint32_t start : STARTS) {
+    Heartbeat h;
+    TEST_ASSERT_FALSE(h.stillWithin(start, 5000));
+    h.mark(start);
+    TEST_ASSERT_TRUE(h.stillWithin(start, 5000));
+    TEST_ASSERT_TRUE(h.stillWithin(start + 5000, 5000));
+    TEST_ASSERT_TRUE(h.heard);
+    TEST_ASSERT_FALSE(h.stillWithin(start + 5001, 5000));
+    TEST_ASSERT_FALSE(h.heard);
+    TEST_ASSERT_FALSE(h.stillWithin(start, 5000));  // 2^32 ms after the mark
+    TEST_ASSERT_FALSE(h.stillWithin(start + 100, 5000));
+    h.mark(start + 200);  // heard again: counts again
+    TEST_ASSERT_TRUE(h.stillWithin(start + 300, 5000));
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_speech_bytes_are_not_lines);
@@ -135,5 +154,6 @@ int main() {
   RUN_TEST(test_long_lines_on_a_carrier);
   RUN_TEST(test_lamp_keeps_its_start_when_the_mode_repeats);
   RUN_TEST(test_heartbeat_window);
+  RUN_TEST(test_a_stale_mark_does_not_come_back_after_the_wrap);
   return UNITY_END();
 }

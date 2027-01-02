@@ -1,5 +1,5 @@
-// Shared by every host test: a network and clock the link can be driven with, a key store that fails on demand, and
-// the helpers that make a set-up the way the station does (by its CFG lines).
+// Shared by the host tests: a network and clock the link can be driven with, a key store that fails on demand, the
+// helpers that make a set-up the way the station does (by its CFG lines), an I2C bus with chips behind it and a display.
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
@@ -9,7 +9,9 @@
 #include <vector>
 #include <unity.h>
 #include "panel_cfg.h"
+#include "panel_i2c.h"
 #include "panel_link.h"
+#include "panel_screen.h"
 #include "panel_store.h"
 
 // ---------- the clock: start points for every timer test, two of them close to the 2^32 ms wrap ----------
@@ -141,4 +143,71 @@ struct FakeNet : panel::LinkIo {
     return (int)n;
   }
   void close() override { closes++; }
+};
+
+// ---------- the I2C bus and the chips behind it ----------
+// A chip at one address. `life` counts the transactions it still takes part in before it stops answering (unplugged).
+struct FakeChip {
+  bool present = true;  // it is plugged in
+  int life = -1;        // transactions left; -1: no end
+  int used = 0;         // transactions it answered
+  virtual ~FakeChip() {}
+  bool alive() {
+    if (!present || life == 0) return false;
+    if (life > 0) life--;
+    used++;
+    return true;
+  }
+  virtual bool write(const uint8_t *data, size_t n, uint32_t now) = 0;  // false: not acknowledged
+  virtual bool read(uint8_t *data, size_t n, uint32_t now) = 0;         // false: the bytes did not come
+};
+
+struct FakeBus : panel::I2cBus {
+  uint32_t t = 1000;                  // now, ms
+  std::map<uint8_t, FakeChip *> chips;  // what is on the bus, by address
+  int calls = 0;                      // writes and reads asked for
+  uint32_t waited = 0;                // ms spent blocking in wait()
+
+  FakeChip *chip(uint8_t addr) {
+    auto it = chips.find(addr);
+    return it == chips.end() ? nullptr : it->second;
+  }
+  bool write(uint8_t addr, const uint8_t *data, size_t n, bool = true) override {
+    calls++;
+    FakeChip *c = chip(addr);
+    return c && c->alive() && c->write(data, n, t);
+  }
+  bool read(uint8_t addr, uint8_t *data, size_t n) override {
+    calls++;
+    FakeChip *c = chip(addr);
+    return c && c->alive() && c->read(data, n, t);
+  }
+  uint32_t now() override { return t; }
+  void wait(uint32_t ms) override {
+    t += ms;
+    waited += ms;
+  }
+};
+
+// ---------- the display ----------
+// One picture as it was drawn.
+struct Picture {
+  std::string title;    // the big line
+  std::string body[4];  // rows 1-4
+  std::string air;      // the bottom line
+};
+
+struct FakeOled : panel::Oled {
+  bool present = true;        // it is plugged in
+  int probes = 0;             // times it was asked whether it answers
+  int starts = 0;             // times it was set up
+  std::vector<Picture> drawn;  // every picture, oldest first
+  bool answers() override {
+    probes++;
+    return present;
+  }
+  void start() override { starts++; }
+  void draw(const panel::ScreenView &v) override {
+    drawn.push_back(Picture{v.title, {v.body[0], v.body[1], v.body[2], v.body[3]}, v.air});
+  }
 };
