@@ -25,7 +25,7 @@ static const uint32_t KEEPALIVE_MS = 500;     // K when nothing else was sent fo
 static const uint32_t SILENCE_MS = 5000;      // nothing heard from the station for this long: the link is over
 static const uint32_t REFUSED_LONG_MS = 30000;  // after REFUSED usb or REFUSED token
 static const uint32_t REFUSED_BUSY_MS = 2000;   // after REFUSED busy
-static const uint32_t BACKOFF_MAX_MS = 15000;
+static const uint32_t BACKOFF_MAX_MS = 15000;  // the longest wait before a redial
 static const uint32_t WIFI_STALL_MS = 10000;  // joining for this long without success: "no network"
 static const uint32_t WIFI_RETRY_MS = 20000;  // begin the join again this often while it has not succeeded
 
@@ -71,54 +71,80 @@ class Link {
  public:
   Link(ByteRing<4096> &rx, ByteRing<1024> &tx, const char *version) : rx_(rx), tx_(tx), version_(version) {}
 
-  // From the main loop's side (a different task): the latest settings and whether USB is carrying the panel.
-  void configure(const Settings &s) {
-    uint32_t g = cfgGen_.load(std::memory_order_relaxed);
-    cfgGen_.store(g + 1, std::memory_order_relaxed);
+  // The main loop's side (another task than step()'s): the latest settings, and whether USB is carrying the panel.
+  void configure(const Settings &s) {  // a seqlock: the count is odd while the settings are being written
+    uint32_t count = cfgCount_.load(std::memory_order_relaxed);
+    cfgCount_.store(count + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
     pending_ = s;
-    cfgGen_.store(g + 2, std::memory_order_release);
-  }  // a seqlock: odd while writing
+    cfgCount_.store(count + 2, std::memory_order_release);
+  }
   void setUsbActive(bool on) { usb_.store(on, std::memory_order_relaxed); }
 
-  // One pass: at most one LinkIo call that waits (each with its bound), plus the non-waiting ones.
+  // One pass: at most one LinkIo call that waits (each with its bound), plus the ones that do not.
   void step(LinkIo &io);
 
   Phase phase() const { return phase_; }
   Why why() const { return why_; }
   bool up() const { return phase_ == Phase::Up; }
-  uint32_t upCount() const { return upCount_; }       // how many times the link has come up
+  uint32_t upCount() const { return upCount_; }  // how many times the link has come up
   bool wifiJoined() const { return joined_; }
-  bool wifiStalled() const { return stalled_; }       // joining for WIFI_STALL_MS or more without success
-  bool wrongCert() const { return certBad_; }         // the last connection ended on a certificate that is not the pinned one
+  bool wifiStalled() const { return stalled_; }  // joining for WIFI_STALL_MS or more without success
+  bool wrongCert() const { return certBad_; }    // the last certificate seen was not the pinned one
   bool configured() const { return cfg_.configured(); }
   const Settings &settings() const { return cfg_; }
   uint32_t failures() const { return failures_; }
   uint32_t waitUntil() const { return waitUntil_; }
 
  private:
-  void fail(LinkIo &io, Why why, uint32_t waitMs, bool count);
-  void goPhase(Phase p, uint32_t now) { phase_ = p; phaseAt_ = now; }
-  bool sendHello(LinkIo &io);
-  void helloStep(LinkIo &io);
-  void upStep(LinkIo &io);
+  static const size_t REPLY_MAX = 40;  // how much of the station's first line is looked at
 
-  ByteRing<4096> &rx_;
-  ByteRing<1024> &tx_;
-  const char *version_;
-  Settings cfg_, pending_;
-  std::atomic<uint32_t> cfgGen_{0};
-  uint32_t seenGen_ = 0;
-  std::atomic<bool> usb_{false};
-  Phase phase_ = Phase::Off;
-  Why why_ = Why::None;
-  uint32_t phaseAt_ = 0, waitUntil_ = 0, failures_ = 0, upCount_ = 0;
-  uint32_t lastTx_ = 0, lastRx_ = 0, joinAt_ = 0, beginAt_ = 0;
-  bool joined_ = false, stalled_ = false, certBad_ = false, radioOn_ = false;
-  uint8_t first_[40];       // the station's first bytes, until we know whether they are a REFUSED line
-  size_t firstLen_ = 0;
-  bool helloSent_ = false;
-  uint32_t helloAt_ = 0;
+  void takeSettings(LinkIo &io, uint32_t now);
+  void go(Phase p, uint32_t now) {
+    phase_ = p;
+    phaseAt_ = now;
+  }
+  void join(uint32_t now);
+  void joinStep(LinkIo &io, uint32_t now);
+  void waitStep(LinkIo &io, uint32_t now);
+  void resolveStep(LinkIo &io, uint32_t now);
+  void connectStep(LinkIo &io);
+  void handshakeStep(LinkIo &io);
+  void sayHello(LinkIo &io);
+  void replyStep(LinkIo &io);
+  void refused(LinkIo &io);
+  void upStep(LinkIo &io);
+  bool send(LinkIo &io, const uint8_t *data, size_t n);
+  void retryLater(LinkIo &io, Why why, uint32_t waitMs);
+  void fail(LinkIo &io, Why why);
+  void drop(LinkIo &io, Why why, uint32_t waitMs);
+
+  ByteRing<4096> &rx_;                 // the station's bytes, for the main loop
+  ByteRing<1024> &tx_;                 // the main loop's lines, for the station
+  const char *version_;                // the firmware version, for the HELLO
+  Settings cfg_;                       // the settings in use
+  Settings pending_;                   // the settings configure() wrote
+  std::atomic<uint32_t> cfgCount_{0};  // the seqlock's count
+  uint32_t cfgSeen_ = 0;               // the count of the settings in use
+  std::atomic<bool> usb_{false};       // USB is carrying the panel
+  Phase phase_ = Phase::Off;           // where the link is
+  Why why_ = Why::None;                // why the last attempt ended
+  uint32_t phaseAt_ = 0;               // when the phase began
+  uint32_t waitUntil_ = 0;             // no dial before this
+  uint32_t failures_ = 0;              // failed connections in a row
+  uint32_t upCount_ = 0;               // times the link came up
+  uint32_t lastTx_ = 0;                // when something was last written
+  uint32_t lastRx_ = 0;                // when something was last read
+  uint32_t joinAt_ = 0;                // when joining began
+  uint32_t beginAt_ = 0;               // when the join was last started
+  uint32_t helloAt_ = 0;               // when the HELLO was sent
+  bool helloSent_ = false;             // it was sent on this connection
+  bool joined_ = false;                // the network is joined
+  bool stalled_ = false;               // joining takes too long
+  bool certBad_ = false;               // the certificate was not the pinned one
+  bool radioOn_ = false;               // the radio was started
+  uint8_t reply_[REPLY_MAX];           // the station's first bytes, until it is known whether they are a refusal
+  size_t replyLen_ = 0;                // how many
 };
 
 // ---- what the OLED says while there is no station (the panel's lamps are dark) ----
@@ -126,9 +152,9 @@ class Link {
 struct Screen { char rows[5][22]; };
 struct NetView {
   bool configured = false;   // Wi-Fi settings are stored
-  Phase phase = Phase::Off;
-  Why why = Why::None;
-  bool wifiJoined = false, wifiStalled = false, wrongCert = false;
+  Phase phase = Phase::Off;  // what the link is doing
+  Why why = Why::None;       // how the last attempt ended
+  bool wifiJoined = false, wifiStalled = false, wrongCert = false;  // joined; not joining; certificate not the pinned one
   const Settings *settings = nullptr;  // for the network's name
 };
 // True and fills `out` when the Wi-Fi link has something to say instead of the USB texts ("Station offline",

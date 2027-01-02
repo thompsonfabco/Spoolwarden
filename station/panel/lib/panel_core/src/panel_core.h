@@ -55,6 +55,11 @@ struct Heartbeat {
   void mark(uint32_t now) { heard = true; at = now; }
   void forget() { heard = false; }
   bool within(uint32_t now, uint32_t ms) const { return heard && now - at <= ms; }
+  // within(), and a mark found too old is forgotten: it cannot look recent again when the clock wraps.
+  bool stillWithin(uint32_t now, uint32_t ms) {
+    if (!within(now, ms)) forget();
+    return heard;
+  }
 };
 
 // Unsigned 8-bit speech sample (128 = silence) to signed 16-bit with the volume (0-100 %) applied.
